@@ -34,7 +34,11 @@ import {
   acquire,
   type MarketplaceListingDetail,
 } from '../services/marketplace/MarketplaceService';
-import { InsufficientCreditsError } from '../services/stub/StubServiceError';
+import {
+  flowFromQuotaError,
+  hasWebUpgrade,
+  openManageSubscription,
+} from '../services/payments/paymentActions';
 import { itemTypeIcon, formatSoulPrice } from '../utils/marketTypes';
 import { purchasesEnabled } from '../services/variant/purchaseAccess';
 import type { RootStackParamList } from '../navigation/AppNavigator';
@@ -81,6 +85,17 @@ export const MarketplaceItemDetailScreen: React.FC = () => {
     load();
   }, [load]);
 
+  /**
+   * Open the Buy-Bits surface, handing over the 402 payload so the screen can
+   * cite the real remaining balance and offer the web upgrade when one exists.
+   */
+  const openBuyCoins = useCallback(
+    (quota?: { coinsAvailable: number; upgradeUrl: string } | null) => {
+      navigation.navigate('BuyCoins', quota ? { quota } : undefined);
+    },
+    [navigation],
+  );
+
   const doAcquire = async () => {
     if (!listing) return;
     setAcquiring(true);
@@ -109,12 +124,30 @@ export const MarketplaceItemDetailScreen: React.FC = () => {
       // Until then, character copies land in MyLibrary like every other asset.
       navigation.navigate('MyLibrary');
     } catch (err) {
-      if (err instanceof InsufficientCreditsError) {
-        // Honest quota error — the user is short; buying Souls is coming soon.
+      // 402 quota_exceeded (plan 09-02 contract): title 'Not enough Bits', body
+      // citing the REMAINING balance (which may be NEGATIVE post-clawback), and
+      // a primary 'Buy Bits' CTA into BuyCoinsScreen. The web upgradeUrl is
+      // offered instead when the backend supplies one.
+      const quota = flowFromQuotaError(err);
+      if (quota) {
+        const buttons: { text: string; onPress?: () => void; style?: 'cancel' }[] = [];
+        if (hasWebUpgrade(quota)) {
+          buttons.push({
+            text: t('wallet:manageSubscription'),
+            onPress: () => {
+              void openManageSubscription(quota.upgradeUrl);
+            },
+          });
+        }
+        buttons.push({
+          text: t('wallet:buyBits'),
+          onPress: () => openBuyCoins(quota),
+        });
+        buttons.push({ text: t('buyCancel'), style: 'cancel' });
         showAlert(
-          t('insufficientTitle'),
-          t('insufficientSoulsBuySoon', { available: err.soulCreditsAvailable ?? 0 }),
-          [{ text: t('common:ok') }],
+          t('wallet:negativeBalanceTitle'),
+          t('insufficientBodyCoins', { available: quota.coinsAvailable }),
+          buttons,
           { icon: 'diamond-stone' },
         );
       } else {

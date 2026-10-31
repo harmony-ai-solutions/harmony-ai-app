@@ -16,29 +16,35 @@
  *   - A load failure renders the honest error row with a Retry affordance.
  *   - A product missing `priceEurCents` / `coinsAmount` renders an explicit
  *     '—' rather than a broken or misleading card.
- *   - A `PENDING` store purchase is rendered as PENDING and NEVER as bought —
- *     the coins only exist once the backend verifies the proof.
- *   - A negative balance is shown verbatim, with an explanation, never
- *     clamped to 0.
+ *   - A `PENDING` store purchase (or a 202 + `retryAfterSeconds` verify) is
+ *     rendered as PENDING and NEVER as bought — coins only exist once the
+ *     backend verifies the proof.
+ *   - A negative balance is shown verbatim with an explanation, never clamped.
+ *   - Blocked/negative states never hide content; a 'Manage subscription'
+ *     entry sits alongside them.
  *
  * ── PURCHASE RECOVERY ─────────────────────────────────────────────────────
- * On mount (and whenever the screen regains focus) the platform wrapper's
- * silent recovery pass re-reports any unacknowledged proof. The backend dedups
- * on proof id, so a replay returns `duplicate: true, coinsGranted: 0` — a
- * success that produces NO error and NO dialog.
+ * On mount and on every focus the platform wrapper's silent recovery pass
+ * re-reports unacknowledged proofs. The backend dedups on proof id, so a
+ * replay returns `duplicate: true, coinsGranted: 0` — a success with NO error
+ * and NO dialog.
+ *
+ * ── ATTESTATION IS SIGNAL-ONLY ────────────────────────────────────────────
+ * `useAttestation` is wired here purely to emit a scoring signal. It has no
+ * blocking state and cannot gate any flow (D-PAY-15): debug builds, sideloaded
+ * APKs, scripts and API-key clients keep working with no token at all.
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Linking,
   Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   View,
 } from 'react-native';
-import { useFocusEffect, useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
 import { useTranslation } from 'react-i18next';
 import LinearGradient from 'react-native-linear-gradient';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
@@ -56,10 +62,22 @@ import { walletService } from '../services/wallet/WalletService';
 import {
   PaymentsApiError,
   getProducts,
+  getWallet,
   type PaymentProduct,
+  type PaymentProvider,
+  type WalletSnapshot,
 } from '../services/payments/paymentsService';
+import {
+  browserProviders,
+  hasWebUpgrade,
+  openBrowserCheckout,
+  openManageSubscription,
+  type QuotaExceeded,
+} from '../services/payments/paymentActions';
 import * as storeBilling from '../services/payments/storeBilling';
 import * as storeKit from '../services/payments/storeKit';
+import { useOrderPolling, formatRemaining, isExpired } from '../hooks/usePaymentsDeepLink';
+import { useAttestation } from '../hooks/useAttestation';
 
 const log = createLogger('[BuyCoins]');
 
@@ -82,12 +100,21 @@ export function getStoreChannel(): StoreChannel {
 
 /** Format EUR cents for display, e.g. 249 → '€2.49'. */
 export function formatEurCents(cents: number): string {
-  const euros = cents / 100;
-  return `€${euros.toFixed(2)}`;
+  return `€${(cents / 100).toFixed(2)}`;
+}
+
+/** Route params for the BuyCoins screen. */
+interface BuyCoinsRouteParams {
+  /** Set when returning from a browser checkout — resume polling this order. */
+  orderRef?: string;
+  /** A 402 payload handed over by a caller that hit quota_exceeded. */
+  quota?: QuotaExceeded;
 }
 
 export const BuyCoinsScreen: React.FC = () => {
   const navigation = useNavigation<any>();
+  const route = useRoute<any>();
+  const params = (route.params ?? {}) as BuyCoinsRouteParams;
   const { theme } = useAppTheme();
   const { t } = useTranslation('wallet');
   const { showAlert } = useAppAlert();
@@ -96,25 +123,33 @@ export const BuyCoinsScreen: React.FC = () => {
   const userId = user?.id ?? '';
 
   const [products, setProducts] = useState<PaymentProduct[]>([]);
+  const [wallet, setWallet] = useState<WalletSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [balance, setBalance] = useState<number | null>(null);
   const [purchasingId, setPurchasingId] = useState<string | null>(null);
   /** Product ids currently in a store PENDING state (never rendered as bought). */
   const [pendingIds, setPendingIds] = useState<Set<string>>(new Set());
-  /** True while the silent recovery pass is in flight. */
   const [recovering, setRecovering] = useState(false);
+  /** Countdown tick so the 'Expires in' label re-renders. */
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  /** The order ref being watched, seeded from the deep-link return param. */
+  const [orderRef, setOrderRef] = useState<string | undefined>(params.orderRef);
 
   const channel = useMemo(() => getStoreChannel(), []);
-  const recoveryRanRef = useRef(false);
 
-  const refreshBalance = useCallback(async () => {
+  // Signal-only attestation (D-PAY-15). Non-blocking by construction — no
+  // provider token is supplied here, so it settles on 'unattested' quietly.
+  useAttestation(true);
+
+  const polling = useOrderPolling(orderRef, Boolean(orderRef));
+
+  const refreshWallet = useCallback(async () => {
     try {
-      const bal = await walletService.getBalance();
-      setBalance(bal);
+      const snapshot = await getWallet();
+      setWallet(snapshot);
     } catch (err) {
-      // Balance failures must not blank the screen — the catalog still renders.
-      log.warn('wallet balance refresh failed', err);
+      log.warn('wallet fetch failed', err);
+      // A balance failure must not blank the screen; the catalog still renders.
     }
   }, []);
 
@@ -127,7 +162,9 @@ export const BuyCoinsScreen: React.FC = () => {
     } catch (err) {
       log.warn('product catalog load failed', err);
       setLoadError(
-        err instanceof PaymentsApiError && err.message ? err.message : t('catalogErrorBody'),
+        err instanceof PaymentsApiError && err.message
+          ? err.message
+          : t('catalogErrorBody'),
       );
     } finally {
       setLoading(false);
@@ -137,11 +174,8 @@ export const BuyCoinsScreen: React.FC = () => {
   /**
    * Silent purchase-recovery-on-launch.
    *
-   * Re-reports unacknowledged store proofs. A deduped replay
-   * (`duplicate: true, coinsGranted: 0`) is a success: no dialog, no error.
-   * Nothing outstanding → no UI at all beyond an internal flag. When this pass
-   * actually granted coins we refresh the balance, which re-emits the wallet
-   * `ready` status so the Market badge updates too.
+   * A deduped replay (`duplicate: true, coinsGranted: 0`) is a success: no
+   * dialog, no error. Nothing outstanding → no UI beyond an internal flag.
    */
   const runRecovery = useCallback(async () => {
     if (!userId) return;
@@ -149,34 +183,45 @@ export const BuyCoinsScreen: React.FC = () => {
     try {
       let granted = 0;
       if (channel === 'play') {
-        const summary = await storeBilling.runPurchaseRecovery(userId);
-        granted += summary.grantedCoins;
+        granted += (await storeBilling.runPurchaseRecovery(userId)).grantedCoins;
       } else if (channel === 'apple') {
-        const summary = await storeKit.runPurchaseRecovery(userId);
-        granted += summary.grantedCoins;
+        granted += (await storeKit.runPurchaseRecovery(userId)).grantedCoins;
       }
-      if (granted > 0) await refreshBalance();
+      if (granted > 0) await refreshWallet();
     } catch (err) {
-      // Recovery is best-effort and SILENT by contract — never surfaced.
       log.debug('purchase recovery pass failed silently', err);
     } finally {
       setRecovering(false);
     }
-  }, [channel, userId, refreshBalance]);
+  }, [channel, userId, refreshWallet]);
 
   useEffect(() => {
-    loadCatalog();
-    refreshBalance();
-  }, [loadCatalog, refreshBalance]);
+    void loadCatalog();
+    void refreshWallet();
+  }, [loadCatalog, refreshWallet]);
 
-  // Recovery on first focus (launch) and on every subsequent focus of the
-  // wallet surface.
   useFocusEffect(
     useCallback(() => {
       void runRecovery();
-      void refreshBalance();
-    }, [runRecovery, refreshBalance]),
+      void refreshWallet();
+    }, [runRecovery, refreshWallet]),
   );
+
+  // Countdown ticker — only runs while an order is being watched.
+  useEffect(() => {
+    if (!orderRef || polling.terminal) return;
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [orderRef, polling.terminal]);
+
+  // A paid order changes the balance — refresh once on transition.
+  const paidHandledRef = useRef(false);
+  useEffect(() => {
+    if (polling.order?.status === 'paid' && !paidHandledRef.current) {
+      paidHandledRef.current = true;
+      void refreshWallet();
+    }
+  }, [polling.order?.status, refreshWallet]);
 
   const markPending = useCallback((productId: string, pending: boolean) => {
     setPendingIds(prev => {
@@ -186,6 +231,84 @@ export const BuyCoinsScreen: React.FC = () => {
       return next;
     });
   }, []);
+
+  const showGranted = useCallback(
+    (coinsGranted: number) => {
+      if (coinsGranted > 0) {
+        showAlert(
+          t('purchaseSuccessTitle'),
+          t('purchaseSuccessBody', { amount: coinsGranted }),
+          [{ text: t('common:ok') }],
+          { icon: 'check-circle-outline' },
+        );
+        return;
+      }
+      // Deduped replay grants 0 — that is "already applied", not a failure.
+      showAlert(t('purchaseSuccessTitle'), t('purchaseSuccessBodyZero'), [
+        { text: t('common:ok') },
+      ]);
+    },
+    [showAlert, t],
+  );
+
+  const handleStorePurchase = useCallback(
+    async (product: PaymentProduct, outcomePromise: Promise<storeBilling.PurchaseOutcome | storeKit.StoreKitOutcome>) => {
+      const outcome = await outcomePromise;
+      if (outcome.status === 'pending') {
+        markPending(product.id, true);
+        // 202 + retryAfterSeconds lands here — honest pending, never bought.
+        showAlert(t('storePendingTitle'), t('storePendingBody'), [
+          { text: t('common:ok') },
+        ]);
+        return;
+      }
+      if (outcome.status === 'granted') {
+        markPending(product.id, false);
+        await refreshWallet();
+        showGranted(
+          outcome.result.status === 'granted' ? outcome.result.coinsGranted : 0,
+        );
+        // Emit a wallet status transition so the Market badge refreshes.
+        void walletService.getBalance().catch(() => {});
+        return;
+      }
+      if (outcome.status === 'unavailable') {
+        showAlert(t('storeUnavailableTitle'), t('storeUnavailableBody'), [
+          { text: t('common:ok') },
+        ]);
+        return;
+      }
+      if (outcome.status === 'failed') {
+        showAlert(t('purchaseFailedTitle'), t('purchaseFailedBody'), [
+          { text: t('common:ok') },
+        ]);
+      }
+    },
+    [markPending, refreshWallet, showAlert, showGranted, t],
+  );
+
+  const handleBrowserPurchase = useCallback(
+    async (product: PaymentProduct, provider: PaymentProvider) => {
+      try {
+        const { session, opened } = await openBrowserCheckout(product.id, provider);
+        if (!opened) {
+          showAlert(t('storeUnavailableTitle'), t('checkoutOpenFailed'), [
+            { text: t('common:ok') },
+          ]);
+          return;
+        }
+        // Watch the order; the hosted checkout's return link resumes the same
+        // ref via the BuyCoins route param.
+        setOrderRef(session.orderRef);
+      } catch (err) {
+        log.warn('browser checkout failed', err);
+        showAlert(t('purchaseFailedTitle'), t('purchaseFailedBody'), [
+          { text: t('common:ok') },
+        ]);
+      }
+    },
+    [showAlert, t],
+  );
 
   const handlePurchase = useCallback(
     async (product: PaymentProduct) => {
@@ -197,61 +320,29 @@ export const BuyCoinsScreen: React.FC = () => {
       }
       hapticLightPress();
       setPurchasingId(product.id);
-
       try {
         if (channel === 'play') {
-          const outcome = await storeBilling.purchaseProduct(product.id, userId);
-          if (outcome.status === 'pending') {
-            markPending(product.id, true);
-            showAlert(t('storePendingTitle'), t('storePendingBody'), [
-              { text: t('common:ok') },
-            ]);
-          } else if (outcome.status === 'granted') {
-            markPending(product.id, false);
-            await refreshBalance();
-            showPurchaseGranted(outcome.result.status === 'granted' ? outcome.result.coinsGranted : 0);
-          } else if (outcome.status === 'unavailable') {
-            showAlert(t('storeUnavailableTitle'), t('storeUnavailableBody'), [
-              { text: t('common:ok') },
-            ]);
-          } else if (outcome.status === 'failed') {
-            showAlert(t('purchaseFailedTitle'), t('purchaseFailedBody'), [
-              { text: t('common:ok') },
-            ]);
-          }
+          await handleStorePurchase(
+            product,
+            storeBilling.purchaseProduct(product.id, userId),
+          );
           return;
         }
-
         if (channel === 'apple') {
-          const outcome = await storeKit.purchaseProduct(product.id, userId);
-          if (outcome.status === 'pending') {
-            markPending(product.id, true);
-            showAlert(t('storePendingTitle'), t('storePendingBody'), [
-              { text: t('common:ok') },
-            ]);
-          } else if (outcome.status === 'granted') {
-            markPending(product.id, false);
-            await refreshBalance();
-            showPurchaseGranted(
-              outcome.result.status === 'granted' ? outcome.result.coinsGranted : 0,
-            );
-          } else if (outcome.status === 'unavailable') {
-            showAlert(t('storeUnavailableTitle'), t('storeUnavailableBody'), [
-              { text: t('common:ok') },
-            ]);
-          } else if (outcome.status === 'failed') {
-            showAlert(t('purchaseFailedTitle'), t('purchaseFailedBody'), [
-              { text: t('common:ok') },
-            ]);
-          }
+          await handleStorePurchase(
+            product,
+            storeKit.purchaseProduct(product.id, userId),
+          );
           return;
         }
-
-        // Browser (sideload) checkout — Task 3 wires the deep-link return and
-        // the pending-order card; Task 2 establishes the catalog gating.
-        showAlert(t('storeUnavailableTitle'), t('checkoutUnavailable'), [
-          { text: t('common:ok') },
-        ]);
+        const providers = browserProviders(product.providers ?? []);
+        if (providers.length === 0) {
+          showAlert(t('storeUnavailableTitle'), t('checkoutUnavailable'), [
+            { text: t('common:ok') },
+          ]);
+          return;
+        }
+        await handleBrowserPurchase(product, providers[0]);
       } catch (err) {
         log.warn('purchase failed', err);
         showAlert(t('purchaseFailedTitle'), t('purchaseFailedBody'), [
@@ -261,27 +352,24 @@ export const BuyCoinsScreen: React.FC = () => {
         setPurchasingId(null);
       }
     },
-    [channel, userId, refreshBalance, showAlert, t, markPending],
+    [channel, userId, handleStorePurchase, handleBrowserPurchase, showAlert, t],
   );
 
-  const showPurchaseGranted = useCallback(
-    (coinsGranted: number) => {
-      if (coinsGranted > 0) {
-        showAlert(
-          t('purchaseSuccessTitle'),
-          t('purchaseSuccessBody', { amount: coinsGranted }),
-          [{ text: t('common:ok') }],
-          { icon: 'check-circle-outline' },
-        );
-        return;
-      }
-      // A deduped replay grants 0 coins — report it as already applied, which
-      // is the truth, rather than as a failure.
-      showAlert(t('purchaseSuccessTitle'), t('purchaseSuccessBodyZero'), [
-        { text: t('common:ok') },
-      ]);
+  const handleManageSubscription = useCallback(async () => {
+    hapticLightPress();
+    const ok = await openManageSubscription(undefined, wallet?.upgradeUrl || undefined);
+    if (!ok) {
+      log.debug('no subscription management handler available');
+    }
+  }, [wallet?.upgradeUrl]);
+
+  const handleRecheckout = useCallback(
+    (productId: string) => {
+      const product = products.find(p => p.id === productId);
+      if (!product) return;
+      void handlePurchase(product);
     },
-    [showAlert, t],
+    [products, handlePurchase],
   );
 
   /** Providers this build may actually use for the product. */
@@ -290,7 +378,7 @@ export const BuyCoinsScreen: React.FC = () => {
       const providers = product.providers ?? [];
       if (channel === 'play') return providers.includes('play') ? ['play'] : [];
       if (channel === 'apple') return providers.includes('apple') ? ['apple'] : [];
-      return providers.filter(p => p === 'lemonsqueezy' || p === 'coingate');
+      return browserProviders(providers);
     },
     [channel],
   );
@@ -300,6 +388,16 @@ export const BuyCoinsScreen: React.FC = () => {
   const accent = theme.colors.accent.primary;
   const accentSecondary =
     theme.colors.accent.secondary ?? theme.colors.accent.primaryHover;
+  const coinsAvailable = wallet?.coinsAvailable;
+  const isNegative = coinsAvailable !== undefined && coinsAvailable < 0;
+
+  /**
+   * The 402 body handed over by a caller that hit quota_exceeded. Rendered
+   * with the remaining balance and a Buy-Bits CTA (or the web upgrade URL when
+   * one exists).
+   */
+  const quota = params.quota;
+  const quotaUpgradeUrl = quota && hasWebUpgrade(quota) ? quota.upgradeUrl : null;
 
   const renderProduct = (product: PaymentProduct) => {
     const providers = availableProviders(product);
@@ -307,7 +405,9 @@ export const BuyCoinsScreen: React.FC = () => {
     const inFlight = purchasingId === product.id;
     const isPending = pendingIds.has(product.id);
     const priceText =
-      product.priceEurCents !== undefined ? formatEurCents(product.priceEurCents) : t('unknownPrice');
+      product.priceEurCents !== undefined
+        ? formatEurCents(product.priceEurCents)
+        : t('unknownPrice');
     const amountText =
       product.coinsAmount !== undefined
         ? t('packCoins', { amount: product.coinsAmount })
@@ -344,9 +444,7 @@ export const BuyCoinsScreen: React.FC = () => {
               {product.displayName || amountText}
             </ThemedText>
             <ThemedText variant="secondary" size={13} numberOfLines={1}>
-              {product.kind === 'subscription'
-                ? t('subscriptionRow')
-                : amountText}
+              {product.kind === 'subscription' ? t('subscriptionRow') : amountText}
             </ThemedText>
             {product.billingPeriod ? (
               <ThemedText variant="muted" size={12} numberOfLines={1}>
@@ -398,9 +496,11 @@ export const BuyCoinsScreen: React.FC = () => {
               variant={purchasable ? 'primary' : 'muted'}
               size={14}
               weight="bold"
-              numberOfLines={1}
+              numberOfLines={2}
             >
-              {purchasable ? t('buyButton', { price: priceText }) : t('channelUnavailable')}
+              {purchasable
+                ? t('buyButton', { price: priceText })
+                : t('channelUnavailable')}
             </ThemedText>
           )}
         </Pressable>
@@ -408,19 +508,117 @@ export const BuyCoinsScreen: React.FC = () => {
     );
   };
 
+  const renderPendingOrder = () => {
+    if (!orderRef) return null;
+    const order = polling.order;
+    const amount = order?.payAmount ?? null;
+    const currency = order?.payCurrency ?? null;
+    const expired = order ? isExpired(order.expiresAt, nowMs) : false;
+    const remaining = formatRemaining(order?.expiresAt, nowMs);
+    const isPaid = order?.status === 'paid';
+
+    return (
+      <View
+        style={[styles.pendingCard, { borderColor: hexToRgba(accent, 0.32) }]}
+        testID="wallet-pending-order"
+      >
+        <View style={styles.pendingHeader}>
+          <Icon name="clock-outline" size={16} color={accent} />
+          <ThemedText variant="primary" size={13} weight="bold" numberOfLines={1}>
+            {t('pendingOrdersTitle')}
+          </ThemedText>
+          {polling.polling ? <ActivityIndicator size="small" color={accent} /> : null}
+        </View>
+
+        <ThemedText variant="primary" size={15} weight="bold" numberOfLines={2}>
+          {amount && currency
+            ? t('pendingOrderAmount', { amount, currency })
+            : t('unknownAmount')}
+        </ThemedText>
+
+        <ThemedText variant="muted" size={12} numberOfLines={1}>
+          {order?.orderRef ?? orderRef}
+        </ThemedText>
+
+        {isPaid ? (
+          <ThemedText variant="secondary" size={12} numberOfLines={2}>
+            {t('checkoutReturnBody')}
+          </ThemedText>
+        ) : expired ? (
+          <>
+            <ThemedText variant="secondary" size={12} numberOfLines={2}>
+              {t('pendingOrderExpired')}
+            </ThemedText>
+            <Pressable
+              onPress={() => handleRecheckout(order?.productId ?? '')}
+              accessibilityRole="button"
+              testID="wallet-recheckout"
+              style={[
+                styles.retryButton,
+                {
+                  borderColor: hexToRgba(accent, 0.5),
+                  backgroundColor: hexToRgba(accent, 0.14),
+                },
+              ]}
+            >
+              <ThemedText variant="primary" size={13} weight="bold">
+                {t('recheckout')}
+              </ThemedText>
+            </Pressable>
+          </>
+        ) : remaining ? (
+          <ThemedText variant="secondary" size={12} numberOfLines={1}>
+            {t('pendingOrderExpiresIn', { time: remaining })}
+          </ThemedText>
+        ) : (
+          <ThemedText variant="muted" size={12} numberOfLines={1}>
+            {t('unknownAmount')}
+          </ThemedText>
+        )}
+
+        <ThemedText variant="muted" size={11} numberOfLines={2} style={styles.pendingHint}>
+          {t('pendingOrdersHint')}
+        </ThemedText>
+      </View>
+    );
+  };
+
   return (
     <ThemedView variant="base" style={styles.container}>
-      <ScreenHeader
-        title={t('buyTitle')}
-        onBack={() => navigation.goBack()}
-      />
+      <ScreenHeader title={t('buyTitle')} onBack={() => navigation.goBack()} />
       <ScrollView contentContainerStyle={styles.scrollContent}>
-        {/* Balance summary — negative shown honestly, never clamped. */}
+        {/* ── 402 quota_exceeded handoff ── */}
+        {quota ? (
+          <View
+            style={[styles.banner, { borderColor: hexToRgba(accent, 0.34) }]}
+            testID="wallet-quota-banner"
+          >
+            <ThemedText variant="primary" size={14} weight="bold">
+              {t('negativeBalanceTitle')}
+            </ThemedText>
+            <ThemedText variant="secondary" size={13} style={styles.bannerText}>
+              {t('purchaseSuccessBody', { amount: quota.coinsAvailable })}
+            </ThemedText>
+            {quotaUpgradeUrl ? (
+              <Pressable
+                onPress={() => void openManageSubscription(quotaUpgradeUrl)}
+                accessibilityRole="link"
+                testID="wallet-quota-upgrade"
+              >
+                <ThemedText variant="primary" size={13} weight="bold">
+                  {t('manageSubscription')}
+                </ThemedText>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
+
+        {/* ── Balance summary — negative shown honestly, never clamped ── */}
         <View style={styles.balanceRow}>
           <ThemedText variant="muted" size={12}>
             {t('balanceLabel')}
           </ThemedText>
-          {balance === null ? (
+          {coinsAvailable === undefined ? (
             <ActivityIndicator size="small" color={accent} />
           ) : (
             <ThemedText
@@ -431,14 +629,34 @@ export const BuyCoinsScreen: React.FC = () => {
               adjustsFontSizeToFit
               testID="wallet-balance-figure"
             >
-              {balance} {t('bitsLabel')}
+              {coinsAvailable} {t('bitsLabel')}
             </ThemedText>
           )}
         </View>
 
+        {/* ── Negative balance: honest explanation, content never hidden ── */}
+        {isNegative ? (
+          <View
+            style={[styles.banner, { borderColor: hexToRgba(theme.colors.status.error, 0.4) }]}
+            testID="wallet-negative-balance"
+          >
+            <ThemedText variant="primary" size={14} weight="bold">
+              {t('negativeBalanceTitle')}
+            </ThemedText>
+            <ThemedText variant="secondary" size={13} style={styles.bannerText}>
+              {t('negativeBalanceBody')}
+            </ThemedText>
+            <ThemedText variant="muted" size={12} style={styles.bannerText}>
+              {t('negativeBalanceBodyAudit')}
+            </ThemedText>
+          </View>
+        ) : null}
+
         <ThemedText variant="secondary" size={13} style={styles.subtitle}>
           {t('buySubtitle')}
         </ThemedText>
+
+        {renderPendingOrder()}
 
         {loading ? (
           <View style={styles.centerBlock}>
@@ -462,7 +680,10 @@ export const BuyCoinsScreen: React.FC = () => {
               testID="wallet-catalog-retry"
               style={[
                 styles.retryButton,
-                { borderColor: hexToRgba(accent, 0.5), backgroundColor: hexToRgba(accent, 0.14) },
+                {
+                  borderColor: hexToRgba(accent, 0.5),
+                  backgroundColor: hexToRgba(accent, 0.14),
+                },
               ]}
             >
               <ThemedText variant="primary" size={14} weight="bold">
@@ -484,6 +705,20 @@ export const BuyCoinsScreen: React.FC = () => {
           products.map(renderProduct)
         )}
 
+        {/* ── Manage subscription (D-PAY-33): navigational link, no dialog ── */}
+        <Pressable
+          onPress={() => void handleManageSubscription()}
+          accessibilityRole="link"
+          testID="wallet-manage-subscription"
+          style={styles.manageRow}
+        >
+          <Icon name="credit-card-settings-outline" size={18} color={accent} />
+          <ThemedText variant="primary" size={14} weight="medium" numberOfLines={1}>
+            {t('manageSubscription')}
+          </ThemedText>
+          <Icon name="chevron-right" size={18} color={theme.colors.text.muted} />
+        </Pressable>
+
         {recovering ? (
           <ThemedText variant="muted" size={11} style={styles.centerText}>
             {t('loading')}
@@ -503,6 +738,23 @@ const styles = StyleSheet.create({
   scrollContent: { paddingHorizontal: 16, paddingBottom: 40 },
   subtitle: { marginBottom: 18, marginTop: 4 },
   balanceRow: { marginTop: 8, gap: 2 },
+  banner: {
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 12,
+    gap: 4,
+  },
+  bannerText: { marginTop: 2 },
+  pendingCard: {
+    borderWidth: 1,
+    borderRadius: 14,
+    padding: 14,
+    marginBottom: 16,
+    gap: 6,
+  },
+  pendingHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  pendingHint: { marginTop: 2 },
   card: {
     borderRadius: 16,
     borderWidth: 1,
@@ -535,6 +787,15 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     paddingVertical: 9,
     paddingHorizontal: 22,
+    alignSelf: 'flex-start',
+  },
+  manageRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 14,
+    paddingHorizontal: 4,
+    marginTop: 8,
   },
   footer: { textAlign: 'center', marginTop: 24 },
 });
