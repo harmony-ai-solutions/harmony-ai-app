@@ -5,7 +5,7 @@
  *   - status transitions: idle → syncing → ready (and EventEmitter delivery)
  *   - seeded balance (50 souls) + getSubscription tier shape
  *   - debit: success, InsufficientCreditsError (402 quota_exceeded with
- *     soulCreditsAvailable), invalid amounts
+ *     coinsAvailable), invalid amounts
  *   - EventEmitter subscription + cleanup (listenerCount / off)
  *
  * Mocks `src/services/stub/stubBackendUtils` so latency is instant and
@@ -93,7 +93,7 @@ describe('WalletService — balance & subscription', () => {
     const subscription = await walletService.getSubscription();
     expect(subscription).toMatchObject({
       tier: 'free',
-      soulCreditsAvailable: 50,
+      coinsAvailable: 50,
       currentTier: 'free',
     });
   });
@@ -122,7 +122,7 @@ describe('WalletService — debit (internal, used by MarketplaceService.acquire)
     const quotaErr = err as InsufficientCreditsError;
     expect(quotaErr.status).toBe(402);
     expect(quotaErr.code).toBe('quota_exceeded');
-    expect(quotaErr.soulCreditsAvailable).toBe(50);
+    expect(quotaErr.coinsAvailable).toBe(50);
     expect(quotaErr.isQuotaError).toBe(true);
 
     // Balance unchanged — the error is a business error, not a wallet failure.

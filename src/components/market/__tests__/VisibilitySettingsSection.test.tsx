@@ -66,12 +66,12 @@ jest.mock('../../../utils/colorUtils', () => ({
   hexToRgba: (hex: string, alpha: number) => hex,
 }));
 
-// SoulIcon uses the (mocked) ThemeContext only — safe to render as-is.
+// CoinIcon uses the (mocked) ThemeContext only — safe to render as-is.
 
 const baseProps = {
   value: 'marketplace' as const,
   onChange: jest.fn(),
-  priceSouls: 120,
+  priceCoins: 120,
   onPriceChange: jest.fn(),
 };
 

@@ -990,9 +990,9 @@ export const AIProfileScreen: React.FC = () => {
                   >
                     {listing
                       ? `${t('market:chatPriceLabel', {
-                          price: Number.isInteger(listing.priceSouls)
-                            ? String(listing.priceSouls)
-                            : listing.priceSouls.toFixed(2),
+                          price: Number.isInteger(listing.priceCoins)
+                            ? String(listing.priceCoins)
+                            : listing.priceCoins.toFixed(2),
                         })}`
                       : t('aiChatButton')}
                   </ThemedText>

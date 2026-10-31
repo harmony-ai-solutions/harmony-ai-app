@@ -50,7 +50,7 @@ export function flowFromQuotaError(err: unknown): QuotaExceeded | null {
     return {
       error: 'quota_exceeded',
       message: err.message,
-      coinsAvailable: err.soulCreditsAvailable ?? 0,
+      coinsAvailable: err.coinsAvailable ?? 0,
       upgradeUrl: err.upgradeUrl ?? '',
     };
   }

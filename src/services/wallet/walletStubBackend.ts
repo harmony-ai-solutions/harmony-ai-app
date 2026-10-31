@@ -7,7 +7,7 @@
  *
  * `debit` is the mutation used by MarketplaceService.acquire — it validates
  * the amount and throws `InsufficientCreditsError` (402 quota_exceeded with
- * `soulCreditsAvailable` = remaining balance) when the balance is short.
+ * `coinsAvailable` = remaining balance) when the balance is short.
  * Honest errors only — never fake success.
  *
  * `__resetForTests()` restores the seeded balance so test suites are
@@ -44,7 +44,7 @@ export async function getSubscription(): Promise<SubscriptionStatus> {
   await simulateLatency();
   return {
     tier: TIER,
-    soulCreditsAvailable: balance,
+    coinsAvailable: balance,
     currentTier: TIER,
   };
 }
@@ -53,7 +53,7 @@ export async function getSubscription(): Promise<SubscriptionStatus> {
  * Debit the wallet (used by MarketplaceService.acquire).
  * @throws {WalletError} 400 `invalid_amount` for a negative/non-finite amount.
  * @throws {InsufficientCreditsError} 402 `quota_exceeded` when the balance is
- *   short (carries `soulCreditsAvailable` = remaining balance; balance is NOT
+ *   short (carries `coinsAvailable` = remaining balance; balance is NOT
  *   modified on failure).
  */
 export async function debit(amount: number): Promise<void> {

@@ -89,7 +89,7 @@ export function contentKindIcon(kind: 'character_card' | 'text' | 'theme'): stri
  * Format a SOUL price for badges/labels. Moved here from the pay-gate helper
  * service deleted in Phase 2.
  */
-export function formatSoulPrice(price: number): string {
+export function formatCoinPrice(price: number): string {
   const n = Number(price) || 0;
   return Number.isInteger(n) ? String(n) : n.toFixed(2);
 }

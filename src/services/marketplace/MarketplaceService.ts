@@ -61,7 +61,7 @@ export interface MarketplaceListingSummary {
   title: string;
   creatorName: string;
   creatorAvatarText?: string;
-  priceSouls: number;
+  priceCoins: number;
   thumbnailText?: string;
   status: MarketplaceListingStatus;
   /** Internal popularity counter — drives the 'popular' sort. */
@@ -105,7 +105,7 @@ export interface MarketplaceListingQuery {
 export interface PublishListingDraft {
   title: string;
   description: string;
-  priceSouls: number;
+  priceCoins: number;
   tags?: string[];
   cardSnapshot: CharacterSnapshot;
   /** Asset family — defaults to 'character_card'. */
@@ -122,7 +122,7 @@ export interface PublishListingDraft {
 export interface ListingUpdateChanges {
   title?: string;
   description?: string;
-  priceSouls?: number;
+  priceCoins?: number;
   tags?: string[];
   /** Pass null to clear the teaser. */
   previewText?: string | null;
@@ -200,7 +200,7 @@ export async function getListings(
 
   switch (query?.sort) {
     case 'price':
-      records = [...records].sort((a, b) => a.priceSouls - b.priceSouls);
+      records = [...records].sort((a, b) => a.priceCoins - b.priceCoins);
       break;
     case 'popular':
       records = [...records].sort((a, b) => b.salesCount - a.salesCount);
@@ -244,7 +244,7 @@ export async function publishListing(
   if (!title) {
     throw new MarketplaceError(400, 'listing title is required', { code: 'invalid_draft' });
   }
-  if (!Number.isFinite(draft.priceSouls) || draft.priceSouls < 0) {
+  if (!Number.isFinite(draft.priceCoins) || draft.priceCoins < 0) {
     throw new MarketplaceError(400, 'listing price must be a non-negative number of souls', {
       code: 'invalid_draft',
     });
@@ -261,7 +261,7 @@ export async function publishListing(
   const record = await marketplaceBackend.insertListing({
     title,
     description: draft.description.trim(),
-    priceSouls: draft.priceSouls,
+    priceCoins: draft.priceCoins,
     tags: draft.tags ?? [],
     snapshot: draft.cardSnapshot,
     kind,
@@ -301,8 +301,8 @@ export async function updateListing(
     throw new MarketplaceError(400, 'listing title is required', { code: 'invalid_draft' });
   }
   if (
-    changes.priceSouls !== undefined &&
-    (!Number.isFinite(changes.priceSouls) || changes.priceSouls < 0)
+    changes.priceCoins !== undefined &&
+    (!Number.isFinite(changes.priceCoins) || changes.priceCoins < 0)
   ) {
     throw new MarketplaceError(400, 'listing price must be a non-negative number of souls', {
       code: 'invalid_draft',
@@ -312,7 +312,7 @@ export async function updateListing(
   const record = await marketplaceBackend.updateListingRecord(id, {
     title: changes.title?.trim(),
     description: changes.description?.trim(),
-    priceSouls: changes.priceSouls,
+    priceCoins: changes.priceCoins,
     tags: changes.tags ? [...changes.tags] : undefined,
     previewText: changes.previewText,
   });
@@ -380,7 +380,7 @@ export async function isChatLocked(profileId: string): Promise<boolean> {
  * @throws {MarketplaceError} 404 `not_found` | 409 `listing_not_available`
  *   when the listing is not `active`.
  * @throws {InsufficientCreditsError} 402 `quota_exceeded` when the wallet
- *   balance is below the price (carries `soulCreditsAvailable`).
+ *   balance is below the price (carries `coinsAvailable`).
  */
 export async function acquire(listingId: string): Promise<AcquireResult> {
   const record = await marketplaceBackend.getListingRecord(listingId);
@@ -404,13 +404,13 @@ export async function acquire(listingId: string): Promise<AcquireResult> {
   }
 
   const balance = await walletService.getBalance();
-  if (balance < record.priceSouls) {
+  if (balance < record.priceCoins) {
     throw new InsufficientCreditsError(balance);
   }
 
-  await walletService.debit(record.priceSouls);
+  await walletService.debit(record.priceCoins);
   const entry = await marketplaceBackend.acquireListingRecord(listingId);
-  log.info(`Acquired "${record.title}" (${listingId}) for ${record.priceSouls} souls`);
+  log.info(`Acquired "${record.title}" (${listingId}) for ${record.priceCoins} souls`);
   return {
     ok: true,
     listingId,
@@ -455,7 +455,7 @@ function toSummary(record: ListingRecord): MarketplaceListingSummary {
     title: record.title,
     creatorName: record.creatorName,
     creatorAvatarText: record.creatorAvatarText,
-    priceSouls: record.priceSouls,
+    priceCoins: record.priceCoins,
     thumbnailText: record.thumbnailText,
     status: record.status,
     salesCount: record.salesCount,

@@ -130,7 +130,7 @@ export const MyListingsScreen: React.FC = () => {
           <ListingManageRow
             title={item.title}
             itemType="character"
-            priceSouls={item.priceSouls}
+            priceCoins={item.priceCoins}
             status={item.status}
             salesCount={item.salesCount}
             t={t}

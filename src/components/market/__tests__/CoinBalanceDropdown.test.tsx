@@ -1,5 +1,5 @@
 /**
- * SoulBalanceDropdown — variant gating (plan 7-14 V4).
+ * CoinBalanceDropdown — variant gating (plan 7-14 V4).
  *
  * Full: the balance badge is a button that opens the wallet action dropdown
  * ("Buy Souls" / "Sell Souls"). Store: purchases are disabled at launch, so the
@@ -8,7 +8,7 @@
 
 import React from 'react';
 import { cleanup, render, screen } from '@testing-library/react-native';
-import { SoulBalanceDropdown } from '../SoulBalanceDropdown';
+import { CoinBalanceDropdown } from '../CoinBalanceDropdown';
 import { setAppVariantForTests } from '../../../config/appVariant';
 
 afterEach(() => {
@@ -50,32 +50,32 @@ jest.mock('../../../utils/colorUtils', () => ({
   hexToRgba: (hex: string) => hex,
 }));
 
-describe('SoulBalanceDropdown — variant gating (7-14 V4)', () => {
+describe('CoinBalanceDropdown — variant gating (7-14 V4)', () => {
   it('full: renders the interactive balance badge (wallet actions available)', async () => {
     setAppVariantForTests('full');
-    await render(<SoulBalanceDropdown balance={50} />);
+    await render(<CoinBalanceDropdown balance={50} />);
 
-    const badge = screen.getByTestId('soul-balance-badge');
+    const badge = screen.getByTestId('coin-balance-badge');
     expect(badge).toBeTruthy();
     expect(badge.props.accessibilityRole).toBe('button');
     expect(screen.getByText('50')).toBeTruthy();
-    expect(screen.getByText('souls')).toBeTruthy();
+    expect(screen.getByText('bits')).toBeTruthy();
   });
 
   it('store: renders a static balance pill with no wallet actions', async () => {
     setAppVariantForTests('store');
-    await render(<SoulBalanceDropdown balance={50} />);
+    await render(<CoinBalanceDropdown balance={50} />);
 
-    const badge = screen.getByTestId('soul-balance-badge');
+    const badge = screen.getByTestId('coin-balance-badge');
     expect(badge).toBeTruthy();
     // Not a button — there is no dropdown to open.
     expect(badge.props.accessibilityRole).toBeUndefined();
     // Balance stays visible.
     expect(screen.getByText('50')).toBeTruthy();
-    expect(screen.getByText('souls')).toBeTruthy();
+    expect(screen.getByText('bits')).toBeTruthy();
     // No purchase / cash-out affordances anywhere.
     expect(screen.queryByTestId('wallet-action-buy')).toBeNull();
     expect(screen.queryByTestId('wallet-action-sell')).toBeNull();
-    expect(screen.queryByTestId('soul-wallet-dropdown')).toBeNull();
+    expect(screen.queryByTestId('coin-wallet-dropdown')).toBeNull();
   });
 });

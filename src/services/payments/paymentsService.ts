@@ -281,7 +281,7 @@ function baseUrl(): string {
   return CLOUD_HOSTS.session.replace(/\/$/, '');
 }
 
-function url(path: string): string {
+function apiUrl(path: string): string {
   return `${baseUrl()}${path}`;
 }
 
@@ -349,7 +349,7 @@ async function toApiError(res: Response, fallbackMessage: string): Promise<Payme
 }
 
 async function getJson<T>(path: string, what: string, fetcher: PaymentsFetch): Promise<T> {
-  const res = await fetcher(url(path), {
+  const res = await fetcher(apiUrl(path), {
     method: 'GET',
     headers: { Accept: 'application/json' },
   });
@@ -363,7 +363,7 @@ async function postJson<T>(
   what: string,
   opts: { expect?: readonly number[] } = {},
 ): Promise<{ status: number; body: T }> {
-  const res = await fetchImpl(url(path), {
+  const res = await fetchImpl(apiUrl(path), {
     method: 'POST',
     headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -418,7 +418,7 @@ export async function getWalletHistory(cursor?: string): Promise<WalletHistoryPa
  * the endpoint is public and the list must render for signed-out browsers too.
  */
 export async function getProducts(): Promise<PaymentProduct[]> {
-  const res = await publicFetchImpl(url(PAYMENTS_PATHS.products), {
+  const res = await publicFetchImpl(apiUrl(PAYMENTS_PATHS.products), {
     method: 'GET',
     headers: { Accept: 'application/json' },
   });
@@ -490,7 +490,7 @@ export async function getOrder(orderRef: string): Promise<PaymentOrder> {
  * The proof is passed straight into the request body and is never logged.
  */
 export async function storeVerify(req: StoreVerifyRequest): Promise<StoreVerifyResult> {
-  const res = await fetchImpl(url(PAYMENTS_PATHS.storeVerify), {
+  const res = await fetchImpl(apiUrl(PAYMENTS_PATHS.storeVerify), {
     method: 'POST',
     headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
     body: JSON.stringify(req),
@@ -534,7 +534,7 @@ export async function storeVerify(req: StoreVerifyRequest): Promise<StoreVerifyR
  */
 export async function getAttestChallenge(): Promise<AttestChallenge | null> {
   try {
-    const res = await fetchImpl(url(PAYMENTS_PATHS.attestChallenge), {
+    const res = await fetchImpl(apiUrl(PAYMENTS_PATHS.attestChallenge), {
       method: 'POST',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
       body: JSON.stringify({}),
@@ -565,7 +565,7 @@ export async function submitAttestVerdict(
   token: string,
 ): Promise<void> {
   try {
-    await fetchImpl(url(PAYMENTS_PATHS.attestVerdict), {
+    await fetchImpl(apiUrl(PAYMENTS_PATHS.attestVerdict), {
       method: 'POST',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
       body: JSON.stringify({ nonce, token }),

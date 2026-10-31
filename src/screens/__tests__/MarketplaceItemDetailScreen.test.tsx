@@ -120,7 +120,7 @@ const paidListing: MarketplaceListingDetail = {
   title: 'Luna',
   creatorName: 'Aurora Vale',
   creatorAvatarText: 'AV',
-  priceSouls: 120,
+  priceCoins: 120,
   thumbnailText: 'Luna',
   status: 'active',
   salesCount: 42,
@@ -147,7 +147,7 @@ const paidListing: MarketplaceListingDetail = {
 
 const freeListing: MarketplaceListingDetail = {
   ...paidListing,
-  priceSouls: 0,
+  priceCoins: 0,
   salesCount: 3,
 };
 

@@ -17,7 +17,7 @@ function makeListing(partial: Partial<MarketFilterableListing>): MarketFilterabl
     id: 'x',
     title: 'T',
     creatorName: 'Creator',
-    priceSouls: 0,
+    priceCoins: 0,
     status: 'active',
     salesCount: 0,
     createdAt: '2026-01-01T00:00:00.000Z',
@@ -48,15 +48,15 @@ describe('market filters', () => {
 
   it('free filter keeps only price 0', () => {
     const rows = [
-      makeListing({ id: '1', priceSouls: 0 }),
-      makeListing({ id: '2', priceSouls: 50 }),
+      makeListing({ id: '1', priceCoins: 0 }),
+      makeListing({ id: '2', priceCoins: 50 }),
     ];
     expect(applyMarketFilters(rows, { freeOnly: true }).map(r => r.id)).toEqual(['1']);
     expect(applyMarketFilters(rows, { itemType: 'free' }).map(r => r.id)).toEqual(['1']);
   });
 
   it('isFreeListing is true only at price 0', () => {
-    expect(isFreeListing(makeListing({ priceSouls: 0 }))).toBe(true);
-    expect(isFreeListing(makeListing({ priceSouls: 1 }))).toBe(false);
+    expect(isFreeListing(makeListing({ priceCoins: 0 }))).toBe(true);
+    expect(isFreeListing(makeListing({ priceCoins: 1 }))).toBe(false);
   });
 });

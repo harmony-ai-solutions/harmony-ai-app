@@ -89,8 +89,8 @@ export const DiscoverScreen: React.FC = () => {
       setPriceMap(
         Object.fromEntries(
           details
-            .filter(d => d.priceSouls > 0)
-            .map(d => [d.id, d.priceSouls]),
+            .filter(d => d.priceCoins > 0)
+            .map(d => [d.id, d.priceCoins]),
         ),
       );
     } catch (err) {
@@ -395,7 +395,7 @@ export const DiscoverScreen: React.FC = () => {
                   profile={item}
                   imageUri={primaryImages[item.id] ?? null}
                   imageCount={imageCounts[item.id] ?? 0}
-                  priceSouls={priceMap[item.id] ?? undefined}
+                  priceCoins={priceMap[item.id] ?? undefined}
                   onPress={() => handleOpenProfile(item)}
                   onLongPress={() => handleOpenProfile(item)}
                   onChatPress={() => handleChat(item)}

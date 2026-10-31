@@ -39,7 +39,7 @@ import {
   hasWebUpgrade,
   openManageSubscription,
 } from '../services/payments/paymentActions';
-import { itemTypeIcon, formatSoulPrice } from '../utils/marketTypes';
+import { itemTypeIcon, formatCoinPrice } from '../utils/marketTypes';
 import { purchasesEnabled } from '../services/variant/purchaseAccess';
 import type { RootStackParamList } from '../navigation/AppNavigator';
 
@@ -161,15 +161,15 @@ export const MarketplaceItemDetailScreen: React.FC = () => {
   const handleAcquire = async () => {
     if (!listing) return;
     // Paid items → confirm first; free items → straight in.
-    if (listing.priceSouls > 0) {
+    if (listing.priceCoins > 0) {
       showAlert(
         t('acquireTitle').replace('{{name}}', listing.title),
         t('acquireBody')
           .replace('{{name}}', listing.title)
-          .replace('{{priceText}}', `${formatSoulPrice(listing.priceSouls)} Souls`),
+          .replace('{{priceText}}', `${formatCoinPrice(listing.priceCoins)} Bits`),
         [
           { text: t('buyCancel'), style: 'cancel' },
-          { text: t('acquireConfirm').replace('{{price}}', formatSoulPrice(listing.priceSouls)), onPress: doAcquire },
+          { text: t('acquireConfirm').replace('{{price}}', formatCoinPrice(listing.priceCoins)), onPress: doAcquire },
         ],
         { icon: 'storefront-outline', blockBackdropDismiss: true },
       );
@@ -204,8 +204,8 @@ export const MarketplaceItemDetailScreen: React.FC = () => {
   }
 
   const typeIcon = itemTypeIcon('character'); // stub feed = character cards
-  const priceText = listing.priceSouls > 0 ? formatSoulPrice(listing.priceSouls) : t('priceFree');
-  const isFree = listing.priceSouls === 0;
+  const priceText = listing.priceCoins > 0 ? formatCoinPrice(listing.priceCoins) : t('priceFree');
+  const isFree = listing.priceCoins === 0;
 
   return (
     <ThemedView variant="base" style={styles.container}>
@@ -245,7 +245,7 @@ export const MarketplaceItemDetailScreen: React.FC = () => {
               </Text>
             </View>
           </View>
-          <Text style={[styles.price, { color: listing.priceSouls > 0 ? accent : '#2ea043' }]}>
+          <Text style={[styles.price, { color: listing.priceCoins > 0 ? accent : '#2ea043' }]}>
             {priceText}
           </Text>
           {isFree ? <FreeBadge label={t('listFree')} /> : null}
@@ -282,9 +282,9 @@ export const MarketplaceItemDetailScreen: React.FC = () => {
           >
             <Text style={[{ color: theme.colors.text.muted, fontSize: 14 }]}>
               {listing.previewText}
-              {!owned && listing.priceSouls > 0 ? '…' : ''}
+              {!owned && listing.priceCoins > 0 ? '…' : ''}
             </Text>
-            {!owned && listing.priceSouls > 0 && canPurchase ? (
+            {!owned && listing.priceCoins > 0 && canPurchase ? (
               <Text style={[styles.unlockHint, { color: theme.colors.text.disabled }]}>
                 {t('unlockHint')}
               </Text>
@@ -315,7 +315,7 @@ export const MarketplaceItemDetailScreen: React.FC = () => {
                   ? '...'
                   : isFree
                     ? t('acquireFreeConfirm')
-                    : t('acquireConfirm').replace('{{price}}', formatSoulPrice(listing.priceSouls))
+                    : t('acquireConfirm').replace('{{price}}', formatCoinPrice(listing.priceCoins))
               }
               variant={isFree ? 'secondary' : 'primary'}
               icon={isFree ? 'gift-outline' : 'cart-outline'}

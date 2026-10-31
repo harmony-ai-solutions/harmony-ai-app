@@ -279,7 +279,7 @@ export const SOCIAL_NOTIFICATIONS: readonly StubNotificationSeed[] = [
     type: 'listing_sold',
     actorUserId: null,
     actorDisplayName: 'Marketplace',
-    text: 'Your listing "Companion: Echo" was acquired — 0 souls to you, many smiles to them.',
+    text: 'Your listing "Companion: Echo" was acquired — 0 Bits to you, many smiles to them.',
     createdAt: '2026-08-23T15:00:00.000Z',
     isRead: true,
   },

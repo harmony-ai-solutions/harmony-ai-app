@@ -7,7 +7,7 @@ import React from 'react';
 import { Pressable, View, Text, StyleSheet } from 'react-native';
 import { useAppTheme } from '../../contexts/ThemeContext';
 import { hexToRgba } from '../../utils/colorUtils';
-import { itemTypeIcon, formatSoulPrice } from '../../utils/marketTypes';
+import { itemTypeIcon, formatCoinPrice } from '../../utils/marketTypes';
 import { FreeBadge } from './FreeBadge';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import type { MarketplaceItemType } from '../../utils/marketTypes';
@@ -18,7 +18,7 @@ type TranslateFn = (key: string, opts?: Record<string, unknown>) => string;
 interface ListingManageRowProps {
   title: string;
   itemType: MarketplaceItemType;
-  priceSouls: number;
+  priceCoins: number;
   status: 'active' | 'pending' | 'removed';
   salesCount?: number;
   t: TranslateFn;
@@ -29,7 +29,7 @@ interface ListingManageRowProps {
 export const ListingManageRow: React.FC<ListingManageRowProps> = ({
   title,
   itemType,
-  priceSouls,
+  priceCoins,
   status,
   salesCount,
   t,
@@ -68,8 +68,8 @@ export const ListingManageRow: React.FC<ListingManageRowProps> = ({
         <Text style={[styles.meta, { color: theme.colors.text.muted }]}>
           {statusLabel}
           {salesCount != null ? ` · ${t('salesCountLabel', { count: salesCount })}` : ''}
-          {priceSouls > 0 ? ` · ${formatSoulPrice(priceSouls)}` : ''}
-          {priceSouls === 0 ? <FreeBadge /> : null}
+          {priceCoins > 0 ? ` · ${formatCoinPrice(priceCoins)}` : ''}
+          {priceCoins === 0 ? <FreeBadge /> : null}
         </Text>
       </View>
 

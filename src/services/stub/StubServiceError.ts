@@ -11,7 +11,7 @@
  * seam stays app-owned).
  *
  * Wire-shape parity (binding, A1 directive):
- *   - 402 `quota_exceeded`  → `upgradeUrl` + `soulCreditsAvailable` present
+ *   - 402 `quota_exceeded`  → `upgradeUrl` + `coinsAvailable` present
  *   - 504 `gateway_timeout` → `taskId` present
  *   - `isAuthError`   → status 401 | 403
  *   - `isQuotaError`  → status 402
@@ -32,7 +32,7 @@ export interface StubServiceErrorOptions {
   currentTier?: string;
   requiredTier?: string;
   /** Present on 402 quota_exceeded — remaining wallet balance. */
-  soulCreditsAvailable?: number;
+  coinsAvailable?: number;
   /** Present on 504 gateway_timeout — id of the async gateway task. */
   taskId?: string;
 }
@@ -55,7 +55,7 @@ export class StubServiceError extends Error {
   readonly currentTier?: string;
   readonly requiredTier?: string;
   /** Present on 402 quota_exceeded — remaining wallet balance. */
-  readonly soulCreditsAvailable?: number;
+  readonly coinsAvailable?: number;
   /** Present on 504 gateway_timeout — async gateway task id. */
   readonly taskId?: string;
 
@@ -67,7 +67,7 @@ export class StubServiceError extends Error {
     this.upgradeUrl = opts.upgradeUrl;
     this.currentTier = opts.currentTier;
     this.requiredTier = opts.requiredTier;
-    this.soulCreditsAvailable = opts.soulCreditsAvailable;
+    this.coinsAvailable = opts.coinsAvailable;
     this.taskId = opts.taskId;
   }
 
@@ -129,17 +129,17 @@ export class NotificationError extends StubServiceError {
  * `MarketplaceService.acquire` on a listing priced above the current balance.
  *
  * Per the phase-1 wire contract this is a MarketplaceError (status 402, code
- * `'quota_exceeded'`, with the remaining `soulCreditsAvailable`) so the UI
+ * `'quota_exceeded'`, with the remaining `coinsAvailable`) so the UI
  * can present the buy-souls upgrade path using the shared quota getters.
  */
 export class InsufficientCreditsError extends MarketplaceError {
-  constructor(soulCreditsAvailable: number, message?: string) {
+  constructor(coinsAvailable: number, message?: string) {
     super(
       402,
-      message ?? `insufficient soul credits (${soulCreditsAvailable} available)`,
+      message ?? `insufficient soul credits (${coinsAvailable} available)`,
       {
         code: 'quota_exceeded',
-        soulCreditsAvailable,
+        coinsAvailable,
         upgradeUrl: CREDITS_UPGRADE_URL,
       },
     );

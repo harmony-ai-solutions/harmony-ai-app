@@ -11,7 +11,7 @@ import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useAppTheme } from '../../contexts/ThemeContext';
 import { useTranslation } from 'react-i18next';
 import { ThemedText } from '../themed/ThemedText';
-import { SoulIcon } from '../market/SoulIcon';
+import { CoinIcon } from '../market/CoinIcon';
 import { hexToRgba } from '../../utils/colorUtils';
 import { hapticLightPress } from '../../utils/haptics';
 import { CharacterProfile } from '../../database/models';
@@ -38,7 +38,7 @@ interface CharacterProfileCardProps {
    * SOUL price — renders a price pill over the portrait so Discover shows
    * the paid state (chat requires a purchase).
    */
-  priceSouls?: number;
+  priceCoins?: number;
 }
 
 /**
@@ -70,7 +70,7 @@ export const CharacterProfileCard: React.FC<CharacterProfileCardProps> = ({
   onCreatorPress,
   isFavorite = false,
   onFavoriteToggle,
-  priceSouls,
+  priceCoins,
 }) => {
   const { theme } = useAppTheme();
   const { t } = useTranslation('characters');
@@ -177,17 +177,17 @@ export const CharacterProfileCard: React.FC<CharacterProfileCardProps> = ({
               {/* Marketplace price pill — shown when the character is listed
                   for sale. The chat button on this card (and the AI profile)
                   runs the purchase gate. */}
-              {priceSouls != null && priceSouls > 0 && (
+              {priceCoins != null && priceCoins > 0 && (
                 <View style={styles.priceBadge}>
-                  <SoulIcon size={12} />
+                  <CoinIcon size={12} />
                   <ThemedText
                     size={11}
                     weight="bold"
                     style={styles.priceBadgeText}
                   >
-                    {Number.isInteger(priceSouls)
-                      ? String(priceSouls)
-                      : priceSouls.toFixed(2)}
+                    {Number.isInteger(priceCoins)
+                      ? String(priceCoins)
+                      : priceCoins.toFixed(2)}
                   </ThemedText>
                 </View>
               )}

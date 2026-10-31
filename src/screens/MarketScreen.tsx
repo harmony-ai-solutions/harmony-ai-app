@@ -27,7 +27,7 @@ import { useAppTheme } from '../contexts/ThemeContext';
 import { ThemedView } from '../components/themed/ThemedView';
 import { ThemedEmptyState } from '../components/themed/ThemedEmptyState';
 import { ScreenHeader } from '../components/themed/ScreenHeader';
-import { SoulBalanceDropdown } from '../components/market/SoulBalanceDropdown';
+import { CoinBalanceDropdown } from '../components/market/CoinBalanceDropdown';
 import { FreeBadge } from '../components/market/FreeBadge';
 import { MarketFilterDropdown } from '../components/market/MarketFilterDropdown';
 import { MarketActionsMenu } from '../components/market/MarketActionsMenu';
@@ -41,7 +41,7 @@ import {
   applyMarketFilters,
   type MarketFilterableListing,
 } from '../utils/marketFilters';
-import { itemTypeIcon, formatSoulPrice } from '../utils/marketTypes';
+import { itemTypeIcon, formatCoinPrice } from '../utils/marketTypes';
 
 const log = createLogger('[MarketScreen]');
 
@@ -143,7 +143,7 @@ export const MarketScreen: React.FC = () => {
             onMyLibrary={() => navigation.navigate('MyLibrary')}
           />
         }
-        titleRight={<SoulBalanceDropdown balance={balance} />}
+        titleRight={<CoinBalanceDropdown balance={balance} />}
       >
         <View
           style={[
@@ -248,8 +248,8 @@ function GenericListingCard({
 }) {
   const { theme } = useAppTheme();
   if (!theme) return null;
-  const isFree = listing.priceSouls === 0;
-  const priceText = formatSoulPrice(listing.priceSouls);
+  const isFree = listing.priceCoins === 0;
+  const priceText = formatCoinPrice(listing.priceCoins);
   const typeIcon = itemTypeIcon(listing.itemType ?? 'character');
 
   return (

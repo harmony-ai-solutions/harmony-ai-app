@@ -20,8 +20,8 @@ export interface MarketFilters {
   freeOnly?: boolean;
 }
 
-export function isFreeListing(listing: Pick<MarketplaceListingSummary, 'priceSouls'>): boolean {
-  return listing.priceSouls === 0;
+export function isFreeListing(listing: Pick<MarketplaceListingSummary, 'priceCoins'>): boolean {
+  return listing.priceCoins === 0;
 }
 
 /**

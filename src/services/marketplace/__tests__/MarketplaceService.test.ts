@@ -9,7 +9,7 @@
  *     plus throwing jest.mock factories on the repo modules as a backstop
  *   - acquire: success path (wallet debit + library delivery), idempotent
  *     re-acquire, InsufficientCreditsError (402 quota_exceeded with
- *     soulCreditsAvailable) when the balance is short, and 409 for
+ *     coinsAvailable) when the balance is short, and 409 for
  *     non-active listings
  *   - delist honest-failure: the seeded simulateTransientFailure is forced via
  *     jest.mock so the stub THROWS instead of faking success
@@ -100,7 +100,7 @@ describe('MarketplaceService — listing reads', () => {
       id: expect.any(String),
       title: expect.any(String),
       creatorName: expect.any(String),
-      priceSouls: expect.any(Number),
+      priceCoins: expect.any(Number),
       createdAt: expect.any(String),
     });
   });
@@ -123,7 +123,7 @@ describe('MarketplaceService — listing reads', () => {
 
   it('sorts by price ascending', async () => {
     const listings = await MarketplaceService.getListings({ sort: 'price' });
-    const prices = listings.map(l => l.priceSouls);
+    const prices = listings.map(l => l.priceCoins);
     expect([...prices].sort((a, b) => a - b)).toEqual(prices);
     expect(listings[0].id).toBe('listing-echo'); // free listing
   });
@@ -171,7 +171,7 @@ describe('MarketplaceService — publish = upload-copy (A4)', () => {
     const draft = {
       title: 'My Original Character',
       description: 'An original card built for the market.',
-      priceSouls: 25,
+      priceCoins: 25,
       tags: ['original', 'test'],
       cardSnapshot: makeSnapshot('My OC'),
     };
@@ -200,7 +200,7 @@ describe('MarketplaceService — publish = upload-copy (A4)', () => {
       MarketplaceService.publishListing({
         title: '   ',
         description: 'd',
-        priceSouls: 10,
+        priceCoins: 10,
         cardSnapshot: makeSnapshot(),
       }),
     ).rejects.toMatchObject({ status: 400, code: 'invalid_draft' });
@@ -209,7 +209,7 @@ describe('MarketplaceService — publish = upload-copy (A4)', () => {
       MarketplaceService.publishListing({
         title: 'Bad Price',
         description: 'd',
-        priceSouls: -5,
+        priceCoins: -5,
         cardSnapshot: makeSnapshot(),
       }),
     ).rejects.toMatchObject({ status: 400, code: 'invalid_draft' });
@@ -222,7 +222,7 @@ describe('MarketplaceService — publish = upload-copy (A4)', () => {
       MarketplaceService.publishListing({
         title: 'Doomed Listing',
         description: 'Should fail to publish.',
-        priceSouls: 10,
+        priceCoins: 10,
         cardSnapshot: makeSnapshot(),
       }),
     ).rejects.toMatchObject({ status: 503, code: 'stub_backend_unavailable' });
@@ -282,7 +282,7 @@ describe('MarketplaceService — acquire', () => {
     const quotaErr = err as InsufficientCreditsError;
     expect(quotaErr.status).toBe(402);
     expect(quotaErr.code).toBe('quota_exceeded');
-    expect(quotaErr.soulCreditsAvailable).toBe(50);
+    expect(quotaErr.coinsAvailable).toBe(50);
     expect(quotaErr.isQuotaError).toBe(true);
     expect(quotaErr.isAuthError).toBe(false);
     expect(quotaErr.isServerError).toBe(false);
@@ -352,7 +352,7 @@ describe('MarketplaceService — refresh', () => {
     await MarketplaceService.publishListing({
       title: 'Ephemeral Listing',
       description: 'Will be wiped by refresh.',
-      priceSouls: 10,
+      priceCoins: 10,
       cardSnapshot: makeSnapshot(),
     });
     await MarketplaceService.delistListing('listing-nyx');
@@ -392,7 +392,7 @@ describe('MarketplaceService — wire extensions (salesCount, preview, text/them
     const published = await MarketplaceService.publishListing({
       title: 'My Field Notes',
       description: 'Notes on companion design.',
-      priceSouls: 15,
+      priceCoins: 15,
       tags: ['notes'],
       cardSnapshot: makeSnapshot('Field Notes'),
       kind: 'text',
@@ -409,7 +409,7 @@ describe('MarketplaceService — wire extensions (salesCount, preview, text/them
       MarketplaceService.publishListing({
         title: 'Empty Body',
         description: 'd',
-        priceSouls: 5,
+        priceCoins: 5,
         cardSnapshot: makeSnapshot(),
         kind: 'text',
         text: '   ',
@@ -421,7 +421,7 @@ describe('MarketplaceService — wire extensions (salesCount, preview, text/them
     const record = await MarketplaceBackend.insertListing({
       title: 'Stored Payload',
       description: 'd',
-      priceSouls: 7,
+      priceCoins: 7,
       tags: ['t'],
       snapshot: makeSnapshot(),
       kind: 'theme',
@@ -462,7 +462,7 @@ describe('MarketplaceService — updateListing (owner-only)', () => {
     const published = await MarketplaceService.publishListing({
       title: 'Original Title',
       description: 'Original description.',
-      priceSouls: 10,
+      priceCoins: 10,
       tags: ['old'],
       cardSnapshot: makeSnapshot(),
     });
@@ -471,13 +471,13 @@ describe('MarketplaceService — updateListing (owner-only)', () => {
     const updated = await MarketplaceService.updateListing(published.id, {
       title: '  New Title  ',
       description: '  New description.  ',
-      priceSouls: 33,
+      priceCoins: 33,
       tags: ['new', 'tags'],
       previewText: 'A fresh teaser.',
     });
     expect(updated.title).toBe('New Title');
     expect(updated.description).toBe('New description.');
-    expect(updated.priceSouls).toBe(33);
+    expect(updated.priceCoins).toBe(33);
     expect(updated.tags).toEqual(['new', 'tags']);
     expect(updated.previewText).toBe('A fresh teaser.');
     expect(updated.status).toBe('pending'); // update NEVER changes status
@@ -503,7 +503,7 @@ describe('MarketplaceService — updateListing (owner-only)', () => {
     const published = await MarketplaceService.publishListing({
       title: 'Valid',
       description: 'd',
-      priceSouls: 10,
+      priceCoins: 10,
       cardSnapshot: makeSnapshot(),
     });
 
@@ -511,7 +511,7 @@ describe('MarketplaceService — updateListing (owner-only)', () => {
       MarketplaceService.updateListing(published.id, { title: '   ' }),
     ).rejects.toMatchObject({ status: 400, code: 'invalid_draft' });
     await expect(
-      MarketplaceService.updateListing(published.id, { priceSouls: -5 }),
+      MarketplaceService.updateListing(published.id, { priceCoins: -5 }),
     ).rejects.toMatchObject({ status: 400, code: 'invalid_draft' });
   });
 
@@ -519,7 +519,7 @@ describe('MarketplaceService — updateListing (owner-only)', () => {
     const published = await MarketplaceService.publishListing({
       title: 'Doomed Edit',
       description: 'd',
-      priceSouls: 10,
+      priceCoins: 10,
       cardSnapshot: makeSnapshot(),
     });
 
@@ -539,7 +539,7 @@ describe('MarketplaceService — relistListing', () => {
     const published = await MarketplaceService.publishListing({
       title: 'Comeback Listing',
       description: 'd',
-      priceSouls: 10,
+      priceCoins: 10,
       cardSnapshot: makeSnapshot(),
     });
     await MarketplaceService.delistListing(published.id);
@@ -557,7 +557,7 @@ describe('MarketplaceService — relistListing', () => {
     const published = await MarketplaceService.publishListing({
       title: 'Already Live',
       description: 'd',
-      priceSouls: 10,
+      priceCoins: 10,
       cardSnapshot: makeSnapshot(),
     });
     await MarketplaceService.delistListing(published.id);
@@ -571,7 +571,7 @@ describe('MarketplaceService — relistListing', () => {
     const pending = await MarketplaceService.publishListing({
       title: 'Still Pending',
       description: 'd',
-      priceSouls: 10,
+      priceCoins: 10,
       cardSnapshot: makeSnapshot(),
     });
     await expect(MarketplaceService.relistListing(pending.id)).rejects.toMatchObject({
@@ -599,7 +599,7 @@ describe('MarketplaceService — relistListing', () => {
     const published = await MarketplaceService.publishListing({
       title: 'Doomed Relist',
       description: 'd',
-      priceSouls: 10,
+      priceCoins: 10,
       cardSnapshot: makeSnapshot(),
     });
     await MarketplaceService.delistListing(published.id);
@@ -655,7 +655,7 @@ describe('MarketplaceService — profile linkage + chat-lock', () => {
     const published = await MarketplaceService.publishListing({
       title: 'My Own Character',
       description: 'd',
-      priceSouls: 10,
+      priceCoins: 10,
       cardSnapshot: makeSnapshot('My OC'),
       sourceProfileId: 'profile-mine',
     });

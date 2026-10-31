@@ -97,7 +97,7 @@ export async function getSubscription(): Promise<SubscriptionStatus> {
     return {
       tier: wallet.tier,
       // Renamed to `coinsAvailable` in Task 4 (wire `coins_available` parity).
-      soulCreditsAvailable: wallet.coinsAvailable,
+      coinsAvailable: wallet.coinsAvailable,
       currentTier: wallet.currentTier,
       upgradeUrl: wallet.upgradeUrl,
     };

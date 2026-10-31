@@ -27,7 +27,7 @@ import { useTranslation } from 'react-i18next';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useAppTheme } from '../../contexts/ThemeContext';
 import { hexToRgba } from '../../utils/colorUtils';
-import { SoulIcon } from './SoulIcon';
+import { CoinIcon } from './CoinIcon';
 
 /** Availability classification — mirrors the future backend contract. */
 export type VisibilityValue = 'private' | 'public' | 'marketplace';
@@ -38,7 +38,7 @@ interface VisibilitySettingsSectionProps {
   /** Fired when the user taps a segment. */
   onChange: (next: VisibilityValue) => void;
   /** Current SOUL price (marketplace mode). */
-  priceSouls: number;
+  priceCoins: number;
   /** Fired when the marketplace price is edited (already clamped ≥ 0). */
   onPriceChange: (next: number) => void;
   /** Disable the whole control (e.g. while a save is in flight). */
@@ -74,7 +74,7 @@ const SEGMENTS: {
 export const VisibilitySettingsSection: React.FC<VisibilitySettingsSectionProps> = ({
   value,
   onChange,
-  priceSouls,
+  priceCoins,
   onPriceChange,
   disabled = false,
 }) => {
@@ -182,10 +182,10 @@ export const VisibilitySettingsSection: React.FC<VisibilitySettingsSectionProps>
               },
             ]}
           >
-            <SoulIcon size={18} />
+            <CoinIcon size={18} />
             <TextInput
               style={[styles.priceInput, { color: theme.colors.text.primary }]}
-              value={String(priceSouls)}
+              value={String(priceCoins)}
               onChangeText={handlePriceText}
               placeholder="100"
               placeholderTextColor={theme.colors.text.muted}

@@ -53,7 +53,7 @@ export interface ListingRecord {
   creatorUserId: string;
   creatorName: string;
   creatorAvatarText?: string;
-  priceSouls: number;
+  priceCoins: number;
   thumbnailText?: string;
   status: 'active' | 'pending' | 'removed';
   /** ISO 8601 timestamp. */
@@ -109,7 +109,7 @@ function reseed(): void {
       creatorUserId: `user-${seed.creatorName.toLowerCase().replace(/[^a-z]/g, '-')}`,
       creatorName: seed.creatorName,
       creatorAvatarText: seed.creatorAvatarText,
-      priceSouls: seed.priceSouls,
+      priceCoins: seed.priceCoins,
       thumbnailText: seed.thumbnailText,
       status: seed.status,
       createdAt: seed.createdAt,
@@ -211,7 +211,7 @@ export async function getMyListingsRecords(): Promise<ListingRecord[]> {
 export async function insertListing(input: {
   title: string;
   description: string;
-  priceSouls: number;
+  priceCoins: number;
   tags: string[];
   snapshot: CharacterSnapshot;
   kind: 'character_card' | 'text' | 'theme';
@@ -232,7 +232,7 @@ export async function insertListing(input: {
     title: input.title,
     creatorUserId: CURRENT_USER_ID,
     creatorName: CURRENT_USER_DISPLAY_NAME,
-    priceSouls: input.priceSouls,
+    priceCoins: input.priceCoins,
     thumbnailText: input.title.slice(0, 12),
     status: 'pending',
     createdAt: new Date().toISOString(),
@@ -322,7 +322,7 @@ export async function updateListingRecord(
   changes: {
     title?: string;
     description?: string;
-    priceSouls?: number;
+    priceCoins?: number;
     tags?: string[];
     previewText?: string | null;
   },
@@ -344,7 +344,7 @@ export async function updateListingRecord(
   }
   if (changes.title !== undefined) record.title = changes.title;
   if (changes.description !== undefined) record.description = changes.description;
-  if (changes.priceSouls !== undefined) record.priceSouls = changes.priceSouls;
+  if (changes.priceCoins !== undefined) record.priceCoins = changes.priceCoins;
   if (changes.tags !== undefined) record.tags = [...changes.tags];
   if (changes.previewText !== undefined) record.previewText = changes.previewText;
   return record;
@@ -450,7 +450,7 @@ export function __seedForeignListingForTest(input: {
   sourceProfileId: string;
   status?: ListingRecord['status'];
   creatorName?: string;
-  priceSouls?: number;
+  priceCoins?: number;
   salesCount?: number;
 }): void {
   const creatorName = input.creatorName ?? 'Foreign Creator';
@@ -459,7 +459,7 @@ export function __seedForeignListingForTest(input: {
     title: input.title,
     creatorUserId: `user-${creatorName.toLowerCase().replace(/[^a-z]/g, '-')}`,
     creatorName,
-    priceSouls: input.priceSouls ?? 0,
+    priceCoins: input.priceCoins ?? 0,
     status: input.status ?? 'active',
     createdAt: new Date().toISOString(),
     description: `Test listing: ${input.title}.`,

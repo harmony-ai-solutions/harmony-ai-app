@@ -33,11 +33,11 @@
  */
 
 import EventEmitter from 'eventemitter3';
-import { createLogger } from '../../utils/logger';
 import * as walletBackend from './cloudWalletBackend';
 import { InsufficientCreditsError } from '../stub/StubServiceError';
 
-const log = createLogger('[Wallet]');
+// The swapped backend (`cloudWalletBackend`) owns its own logging, so this
+// class needs no instance-level logger.
 
 // ── Types ─────────────────────────────────────────────────────────────────
 
@@ -47,21 +47,20 @@ export type WalletStatus = 'idle' | 'syncing' | 'ready' | 'failed';
  * Subscription/tier status — the PRE-DESIGNED seam contract (20-Backend-Concept
  * §2/§6), now populated from `GET /v1/payments/wallet` (09-03).
  *
- * Field-by-field mapping from the wire:
- *   - `tier`                ← `tier`         (e.g. `core`)
- *   - `soulCreditsAvailable`← `coinsAvailable` (int64 coins; MAY BE NEGATIVE
- *                             after a clawback — never clamped)
- *   - `currentTier`         ← `currentTier`  (e.g. `Core`)
- *   - `upgradeUrl`          ← `upgradeUrl`   (EMPTY STRING = "no upgrade action",
- *                             which is a normal state and not an error)
+ * Field-by-field mapping from the wire (all camelCase; coins are int64):
+ *   - `tier`           ← `tier`           (e.g. `core`)
+ *   - `coinsAvailable` ← `coinsAvailable` (MAY BE NEGATIVE after a clawback —
+ *                        never clamped by the client)
+ *   - `currentTier`    ← `currentTier`    (e.g. `Core`)
+ *   - `upgradeUrl`     ← `upgradeUrl`     (EMPTY STRING = "no upgrade action",
+ *                        which is a normal state and not an error)
  *
- * The balance field is renamed `coinsAvailable` in plan 09-12 Task 4 for wire
- * parity with `coins_available`; until then the pre-designed name is kept so
- * the swap stays a genuinely internals-only change.
+ * Renamed from `soulCreditsAvailable` to `coinsAvailable` in plan 09-12 Task 4
+ * for wire parity with the backend's `coins_available` field.
  */
 export interface SubscriptionStatus {
   tier: string;
-  soulCreditsAvailable: number;
+  coinsAvailable: number;
   currentTier?: string;
   upgradeUrl?: string;
 }
@@ -114,7 +113,7 @@ export class WalletServiceClass extends EventEmitter<WalletEvents> {
 
   /**
    * Subscription/tier status for the current user (stub: tier `free`, balance
-   * as `soulCreditsAvailable`). Same status transitions as `getBalance`.
+   * as `coinsAvailable`). Same status transitions as `getBalance`.
    */
   async getSubscription(): Promise<SubscriptionStatus> {
     this.setStatus('syncing');

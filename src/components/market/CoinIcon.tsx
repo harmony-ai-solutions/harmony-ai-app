@@ -1,5 +1,5 @@
 /**
- * SoulIcon — Professional glowing "S" currency monogram.
+ * CoinIcon — Professional glowing "S" currency monogram.
  *
  * A dependency-free, professional currency mark for the "Soul" currency,
  * rendered with pure React Native primitives (no react-native-svg):
@@ -16,7 +16,7 @@ import { View, Text, StyleSheet, ViewStyle } from 'react-native';
 import { useAppTheme } from '../../contexts/ThemeContext';
 import { hexToRgba } from '../../utils/colorUtils';
 
-interface SoulIconProps {
+interface CoinIconProps {
   /** Diameter of the icon in dp (default 24) */
   size?: number;
   /** Optional style overrides for the outer wrapper */
@@ -25,7 +25,7 @@ interface SoulIconProps {
   color?: string;
 }
 
-export const SoulIcon: React.FC<SoulIconProps> = ({
+export const CoinIcon: React.FC<CoinIconProps> = ({
   size = 24,
   style,
   color,
@@ -138,4 +138,4 @@ const styles = StyleSheet.create({
   },
 });
 
-export default SoulIcon;
+export default CoinIcon;

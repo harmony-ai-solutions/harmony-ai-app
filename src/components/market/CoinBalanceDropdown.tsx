@@ -1,5 +1,5 @@
 /**
- * SoulBalanceDropdown — tappable SOUL balance badge with a wallet action dropdown.
+ * CoinBalanceDropdown — tappable SOUL balance badge with a wallet action dropdown.
  *
  * The Market header shows the user's SOUL balance as a compact pill. Tapping it
  * opens a small dropdown offering "Buy Souls" and "Sell Souls". Both actions are
@@ -30,14 +30,14 @@ import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useAppTheme } from '../../contexts/ThemeContext';
 import { useAppAlert } from '../../contexts/AppAlertContext';
 import { ThemedText } from '../themed/ThemedText';
-import { SoulIcon } from './SoulIcon';
+import { CoinIcon } from './CoinIcon';
 import { hexToRgba } from '../../utils/colorUtils';
 import { hapticLightPress } from '../../utils/haptics';
 import { purchasesEnabled } from '../../services/variant/purchaseAccess';
 
 const DROPDOWN_WIDTH = 190;
 
-interface SoulBalanceDropdownProps {
+interface CoinBalanceDropdownProps {
   /** Current SOUL wallet balance */
   balance: number;
 }
@@ -49,7 +49,7 @@ interface DropdownAnchor {
   height: number;
 }
 
-export const SoulBalanceDropdown: React.FC<SoulBalanceDropdownProps> = ({
+export const CoinBalanceDropdown: React.FC<CoinBalanceDropdownProps> = ({
   balance,
 }) => {
   const navigation = useNavigation<any>();
@@ -90,7 +90,7 @@ export const SoulBalanceDropdown: React.FC<SoulBalanceDropdownProps> = ({
     // backend cash-out capability, so we say so rather than implying one.
     showAlert(
       t('comingSoonTitle'),
-      t('sellSoulsComingSoon'),
+      t('sellCoinsComingSoon'),
       [{ text: t('common:ok') }],
       { icon: 'hammer-wrench' },
     );
@@ -110,9 +110,9 @@ export const SoulBalanceDropdown: React.FC<SoulBalanceDropdownProps> = ({
           styles.badge,
           { borderColor: hexToRgba(accent, 0.35), backgroundColor: 'rgba(0,0,0,0.22)' },
         ]}
-        testID="soul-balance-badge"
+        testID="coin-balance-badge"
       >
-        <SoulIcon size={18} />
+        <CoinIcon size={18} />
         <ThemedText
           variant="primary"
           size={14}
@@ -130,7 +130,7 @@ export const SoulBalanceDropdown: React.FC<SoulBalanceDropdownProps> = ({
           numberOfLines={1}
           style={styles.balanceLabel}
         >
-          {t('souls')}
+          {t('bits')}
         </ThemedText>
       </View>
     );
@@ -167,9 +167,9 @@ export const SoulBalanceDropdown: React.FC<SoulBalanceDropdownProps> = ({
         accessibilityRole="button"
         accessibilityLabel={t('walletAccessibilityLabel')}
         accessibilityState={{ expanded: open }}
-        testID="soul-balance-badge"
+        testID="coin-balance-badge"
       >
-        <SoulIcon size={18} />
+        <CoinIcon size={18} />
         <ThemedText
           variant="primary"
           size={14}
@@ -187,7 +187,7 @@ export const SoulBalanceDropdown: React.FC<SoulBalanceDropdownProps> = ({
           numberOfLines={1}
           style={styles.balanceLabel}
         >
-          {t('souls')}
+          {t('bits')}
         </ThemedText>
         <Icon
           name={open ? 'chevron-up' : 'chevron-down'}
@@ -204,7 +204,7 @@ export const SoulBalanceDropdown: React.FC<SoulBalanceDropdownProps> = ({
         onRequestClose={() => setOpen(false)}
       >
         <TouchableWithoutFeedback onPress={() => setOpen(false)}>
-          <View style={styles.overlay} testID="soul-wallet-dropdown-overlay">
+          <View style={styles.overlay} testID="coin-wallet-dropdown-overlay">
             {anchor && (
               <TouchableWithoutFeedback>
                 <View
@@ -216,7 +216,7 @@ export const SoulBalanceDropdown: React.FC<SoulBalanceDropdownProps> = ({
                       width: DROPDOWN_WIDTH,
                     },
                   ]}
-                  testID="soul-wallet-dropdown"
+                  testID="coin-wallet-dropdown"
                 >
                   {/* Glass background */}
                   <LinearGradient
@@ -257,7 +257,7 @@ export const SoulBalanceDropdown: React.FC<SoulBalanceDropdownProps> = ({
                     activeOpacity={0.7}
                     style={styles.actionRow}
                     accessibilityRole="button"
-                    accessibilityLabel={t('buySouls')}
+                    accessibilityLabel={t('buyCoins')}
                     testID="wallet-action-buy"
                   >
                     <View
@@ -274,7 +274,7 @@ export const SoulBalanceDropdown: React.FC<SoulBalanceDropdownProps> = ({
                       weight="medium"
                       style={styles.actionLabel}
                     >
-                      {t('buySouls')}
+                      {t('buyCoins')}
                     </ThemedText>
                   </TouchableOpacity>
 
@@ -291,7 +291,7 @@ export const SoulBalanceDropdown: React.FC<SoulBalanceDropdownProps> = ({
                     activeOpacity={0.7}
                     style={styles.actionRow}
                     accessibilityRole="button"
-                    accessibilityLabel={t('sellSouls')}
+                    accessibilityLabel={t('sellCoins')}
                     testID="wallet-action-sell"
                   >
                     <View
@@ -312,7 +312,7 @@ export const SoulBalanceDropdown: React.FC<SoulBalanceDropdownProps> = ({
                       weight="medium"
                       style={styles.actionLabel}
                     >
-                      {t('sellSouls')}
+                      {t('sellCoins')}
                     </ThemedText>
                   </TouchableOpacity>
                 </View>
@@ -394,4 +394,4 @@ const styles = StyleSheet.create({
   },
 });
 
-export default SoulBalanceDropdown;
+export default CoinBalanceDropdown;

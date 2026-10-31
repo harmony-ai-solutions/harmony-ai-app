@@ -152,8 +152,8 @@ export const MarketplacePublishScreen: React.FC = () => {
         setTitle(listing.title);
         setSummary(listing.description);
         setTags(listing.tags.join(', '));
-        setPrice(listing.priceSouls > 0 ? String(listing.priceSouls) : '');
-        setIsFree(listing.priceSouls === 0);
+        setPrice(listing.priceCoins > 0 ? String(listing.priceCoins) : '');
+        setIsFree(listing.priceCoins === 0);
         setPhotoData(listing.snapshot?.image_data ?? null);
         setPhotoMime(listing.snapshot?.image_mime ?? null);
       } catch {
@@ -170,8 +170,8 @@ export const MarketplacePublishScreen: React.FC = () => {
     if (!itemType) return;
 
     // ── Honest validation (no fake success — block before calling out) ──
-    const priceSouls = isFree ? 0 : Number(price) || 0;
-    if (!isFree && (!Number.isFinite(priceSouls) || priceSouls < 0)) {
+    const priceCoins = isFree ? 0 : Number(price) || 0;
+    if (!isFree && (!Number.isFinite(priceCoins) || priceCoins < 0)) {
       showToast(t('publishFailed'));
       return;
     }
@@ -190,7 +190,7 @@ export const MarketplacePublishScreen: React.FC = () => {
         await updateListing(editListingId, {
           title: title.trim(),
           description: summary.trim(),
-          priceSouls,
+          priceCoins,
           tags: parseTags(tags),
           previewText: summary.trim().slice(0, 200) || null,
         });
@@ -210,7 +210,7 @@ export const MarketplacePublishScreen: React.FC = () => {
         await publishListing({
           title: title.trim() || snapshot.name,
           description,
-          priceSouls,
+          priceCoins,
           tags: parseTags(tags),
           cardSnapshot: snapshot,
           kind: 'character_card',
@@ -230,7 +230,7 @@ export const MarketplacePublishScreen: React.FC = () => {
         await publishListing({
           title: title.trim() || defaultTextTitle(itemType),
           description,
-          priceSouls,
+          priceCoins,
           tags: parseTags(tags),
           cardSnapshot: emptySnapshot(),
           kind: 'text',
@@ -245,7 +245,7 @@ export const MarketplacePublishScreen: React.FC = () => {
         await publishListing({
           title: title.trim() || label,
           description,
-          priceSouls,
+          priceCoins,
           tags: parseTags(tags),
           cardSnapshot: emptySnapshot(),
           kind: 'theme',
@@ -496,7 +496,7 @@ export const MarketplacePublishScreen: React.FC = () => {
           <Text style={[styles.freeText, { color: '#2ea043' }]}>{t('listFree')}</Text>
         ) : (
           <Text style={[styles.priceText, { color: accent }]}>
-            {t('souls')}: {price || '0'}
+            {t('bits')}: {price || '0'}
           </Text>
         )}
       </View>
@@ -534,7 +534,7 @@ export const MarketplacePublishScreen: React.FC = () => {
       <VisibilitySettingsSection
         value={visibility}
         onChange={setVisibility}
-        priceSouls={isFree ? 0 : Number(price) || 0}
+        priceCoins={isFree ? 0 : Number(price) || 0}
         onPriceChange={n => {
           setPrice(String(n));
           if (n > 0) setIsFree(false);
