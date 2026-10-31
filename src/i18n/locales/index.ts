@@ -11,6 +11,7 @@ export { default as database } from './en/database.json';
 export { default as config } from './en/config.json';
 export { default as development } from './en/development.json';
 export { default as market } from './en/market.json';
+export { default as wallet } from './en/wallet.json';
 export { default as persona } from './en/persona.json';
 export { default as desktopSync } from './en/desktopSync.json';
 export { default as lifecycle } from './en/lifecycle.json';

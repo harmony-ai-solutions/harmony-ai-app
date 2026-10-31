@@ -439,6 +439,13 @@ dependencies {
     // (`fresco = "3.6.0"`); keep these two in lockstep with react-android.
     implementation("com.facebook.fresco:animated-gif:3.6.0")
     implementation("com.facebook.fresco:animated-webp:3.6.0")
+
+    // Google Play Billing — plan 09-12 / PBL 8 deadline (31 Aug 2026) has
+    // already passed: releases built against Billing Library <= 7 are rejected
+    // by Play, so 8.x is a hard requirement, not an upgrade nicety. The JS
+    // wrapper (src/services/payments/storeBilling.ts) embeds
+    // obfuscatedAccountId/obfuscatedProfileId at launch (D-PAY-09).
+    implementation("com.android.billingclient:billing-ktx:8.0.0")
 }
 
 // Copy react-native-vector-icons fonts to Android assets

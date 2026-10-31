@@ -33,7 +33,7 @@
   "buySouls": "Buy Souls",
   "sellSouls": "Sell Souls",
   "comingSoonTitle": "Coming Soon",
-  "buySoulsComingSoon": "Buying Souls will be available soon.\nYou'll be able to top up your balance right here.",
+  "_deprecated_buySoulsComingSoon": "DEPRECATED (09-12): the buy branch now opens BuyCoinsScreen; kept only so no stale key breaks a cached build.",
   "sellSoulsComingSoon": "Selling Souls will be available soon.\nYou'll be able to cash out your balance right here.",
 
   "buyTitle": "Purchase {{name}}",

@@ -49,6 +49,7 @@ import { MarketplaceItemDetailScreen } from '../screens/MarketplaceItemDetailScr
 import { MyLibraryScreen } from '../screens/MyLibraryScreen';
 import { MyListingsScreen } from '../screens/MyListingsScreen';
 import { ContentAssetScreen } from '../screens/ContentAssetScreen';
+import { BuyCoinsScreen } from '../screens/BuyCoinsScreen';
 import { AuthGate } from '../components/auth/AuthGate';
 
 export type RootStackParamList = {
@@ -176,6 +177,12 @@ export type RootStackParamList = {
   MyListings: undefined;
   /** Content asset viewer (read / copy / apply / remove) */
   ContentAsset: { entryId: string };
+  /**
+   * Buy Bits — the coin top-up surface (plan 09-12, D-PAY-32).
+   * `orderRef` is set when returning from a browser (sideload) checkout so the
+   * screen resumes polling that order instead of showing a fresh catalog.
+   */
+  BuyCoins: { orderRef?: string } | undefined;
 };
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
@@ -275,6 +282,8 @@ export const AppNavigator: React.FC<AppNavigatorProps> = ({
           <Stack.Screen name="MyLibrary" component={MyLibraryScreen} />
           <Stack.Screen name="MyListings" component={MyListingsScreen} />
           <Stack.Screen name="ContentAsset" component={ContentAssetScreen} />
+          {/* Buy Bits — coin top-up surface (plan 09-12, D-PAY-32) */}
+          <Stack.Screen name="BuyCoins" component={BuyCoinsScreen} />
           <Stack.Screen
             name="ComingSoon"
             component={ComingSoonScreen}

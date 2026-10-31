@@ -23,6 +23,7 @@ import {
   TouchableWithoutFeedback,
   useWindowDimensions,
 } from 'react-native';
+import { useNavigation } from '@react-navigation/native';
 import { useTranslation } from 'react-i18next';
 import LinearGradient from 'react-native-linear-gradient';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
@@ -51,6 +52,7 @@ interface DropdownAnchor {
 export const SoulBalanceDropdown: React.FC<SoulBalanceDropdownProps> = ({
   balance,
 }) => {
+  const navigation = useNavigation<any>();
   const { theme } = useAppTheme();
   const { showAlert } = useAppAlert();
   const { t } = useTranslation('market');
@@ -77,9 +79,18 @@ export const SoulBalanceDropdown: React.FC<SoulBalanceDropdownProps> = ({
   const handleAction = (action: 'buy' | 'sell') => {
     setOpen(false);
     hapticLightPress();
+    // Buy branch (plan 09-12 / D-PAY-32): open the real Buy-Bits surface. The
+    // "coming soon" alert is GONE from this branch — the catalog, store SDK
+    // wrappers and honest pending/error states live in BuyCoinsScreen.
+    if (action === 'buy') {
+      navigation.navigate('BuyCoins');
+      return;
+    }
+    // Sell branch stays an honest, copy-reviewed placeholder: there is no
+    // backend cash-out capability, so we say so rather than implying one.
     showAlert(
       t('comingSoonTitle'),
-      t(action === 'buy' ? 'buySoulsComingSoon' : 'sellSoulsComingSoon'),
+      t('sellSoulsComingSoon'),
       [{ text: t('common:ok') }],
       { icon: 'hammer-wrench' },
     );

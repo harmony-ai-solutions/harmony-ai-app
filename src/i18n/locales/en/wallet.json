@@ -1,0 +1,86 @@
+{
+  "walletTitle": "Soulbits Wallet",
+  "balanceLabel": "Balance",
+  "bitsLabel": "Bits",
+  "bitSingular": "Bit",
+
+  "buyBits": "Buy Bits",
+  "buyTitle": "Buy Bits",
+  "buySubtitle": "Top up your balance. Bits are spent on marketplace items and image generation.",
+  "buyButton": "Pay {{price}}",
+  "buyFreeButton": "Get it free",
+
+  "loading": "Loading your wallet...",
+  "loadingCatalog": "Loading products...",
+  "retry": "Retry",
+
+  "errorTitle": "Couldn't load your wallet",
+  "errorBody": "We couldn't reach the wallet service. Your balance is unchanged — try again.",
+  "catalogErrorTitle": "Couldn't load products",
+  "catalogErrorBody": "The product list is unavailable right now. Please try again in a moment.",
+
+  "emptyTitle": "Nothing available yet",
+  "emptyBody": "There are no products available for this store on this build right now.",
+
+  "unknownPrice": "—",
+  "unknownAmount": "—",
+
+  "packCoins": "{{amount}} Bits",
+  "subscriptionRow": "Subscription",
+  "perPeriod": "per {{period}}",
+  "bestValue": "Best value",
+
+  "channelPlay": "Google Play",
+  "channelApple": "App Store",
+  "channelBrowser": "Web checkout",
+
+  "channelUnavailable": "This product can't be purchased in this build.",
+  "storeUnavailableTitle": "Store unavailable",
+  "storeUnavailableBody": "The app store isn't reachable on this device right now. Try again later, or use the web checkout.",
+  "storePendingTitle": "Payment pending",
+  "storePendingBody": "Your payment is still being processed by the store. Bits will appear once it completes — this usually takes a few minutes.",
+
+  "purchaseSuccessTitle": "Bits added",
+  "purchaseSuccessBody": "{{amount}} Bits were added to your wallet.",
+  "purchaseSuccessBodyZero": "Your purchase is already applied — no new Bits were needed.",
+  "purchaseFailedTitle": "Purchase not completed",
+  "purchaseFailedBody": "The purchase didn't go through and nothing was charged. You can try again.",
+  "purchaseUnavailableBody": "In-app purchases aren't available on this device build. Use the web checkout instead.",
+
+  "pendingOrdersTitle": "Pending orders",
+  "pendingOrdersHint": "Crypto orders confirm on-chain. We'll update this automatically.",
+  "pendingOrderAmount": "Send {{amount}} {{currency}}",
+  "pendingOrderExpiresIn": "Expires in {{time}}",
+  "pendingOrderExpired": "This order expired before payment arrived.",
+  "recheckout": "Re-checkout",
+  "recheckFailed": "Couldn't start a new checkout. Please try again.",
+
+  "negativeBalanceTitle": "Your balance is negative",
+  "negativeBalanceBody": "A refund or chargeback left your balance below zero. Your content stays available — new purchases and generation are paused until the balance is settled.",
+  "negativeBalanceBodyAudit": "Every adjustment is recorded in your wallet history, so you can see exactly what happened.",
+  "viewHistory": "View history",
+
+  "blockedTitle": "Purchases are paused",
+  "blockedBody": "A payment on this account needs review. Your existing content stays available; new purchases and generation are paused until it's resolved.",
+  "blockedContact": "Contact support",
+  "manageSubscription": "Manage subscription",
+
+  "historyTitle": "Wallet history",
+  "historyEmpty": "No activity yet",
+  "historyEmptyBody": "Purchases, spends and adjustments will appear here.",
+  "historyLoadMore": "Load more",
+  "historyKindPurchase": "Purchase",
+  "historyKindSpend": "Spend",
+  "historyKindRefund": "Refund",
+  "historyKindAdjustment": "Adjustment",
+  "historyKindGrant": "Grant",
+  "historyBalanceAfter": "Balance after: {{balance}}",
+
+  "checkoutReturnTitle": "Checking your order",
+  "checkoutReturnBody": "We're confirming your payment with the provider. This can take a moment.",
+
+  "checkoutOpenFailed": "Couldn't open the checkout page.",
+  "checkoutUnavailable": "Checkout isn't available for this product right now.",
+
+  "footerSecurePayment": "Payments are processed by the store. Your wallet updates automatically."
+}
