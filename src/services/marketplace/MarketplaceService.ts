@@ -81,6 +81,8 @@ export interface MarketplaceListingSummary {
   priceCoins: number;
   thumbnailText?: string;
   status: MarketplaceListingStatus;
+  /** Asset family — the six-kind wire taxonomy (the wire summary carries it). */
+  kind?: MarketplaceListingKind;
   /** Internal popularity counter — drives the 'popular' sort. */
   salesCount: number;
   /** ISO 8601 timestamp. */

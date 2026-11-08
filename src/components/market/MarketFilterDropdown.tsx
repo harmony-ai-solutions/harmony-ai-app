@@ -1,6 +1,12 @@
 /**
- * MarketFilterDropdown — compact type filter for the marketplace catalog.
- * A single tappable pill that opens a modal dropdown list (All | types | Free).
+ * MarketFilterDropdown — compact kind filter for the marketplace catalog.
+ * A single tappable pill that opens a modal dropdown list.
+ *
+ * Vocabulary is the SIX-KIND wire taxonomy (D-MKT-15) plus the Free chip:
+ *   All · Characters · Themes · Text Packs · Image Packs · Voices · Presets · Free
+ *
+ * `value` is a `MarketFilterKey`; the legacy item-type ids remain accepted so a
+ * cached value from an older build still resolves to a visible option.
  */
 import React, { useState } from 'react';
 import {
@@ -16,9 +22,21 @@ import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useAppTheme } from '../../contexts/ThemeContext';
 import { hexToRgba } from '../../utils/colorUtils';
 import { hapticLightPress } from '../../utils/haptics';
-import { MARKETPLACE_ITEM_TYPES, itemTypeIcon, itemTypeLabelKey } from '../../utils/marketTypes';
+import {
+  MARKETPLACE_LISTING_KINDS,
+  listingKindIcon,
+  listingKindLabelKey,
+  type MarketplaceListingKind,
+} from '../../utils/marketTypes';
 
-export type MarketFilterKey = 'all' | 'free' | (typeof MARKETPLACE_ITEM_TYPES)[number];
+/** The filter's selectable ids: every kind, plus All and Free. */
+export type MarketFilterKey = 'all' | 'free' | MarketplaceListingKind;
+
+export const MARKET_FILTER_KEYS: readonly MarketFilterKey[] = [
+  'all',
+  'free',
+  ...MARKETPLACE_LISTING_KINDS,
+];
 
 interface MarketFilterDropdownProps {
   value: string;
@@ -26,7 +44,17 @@ interface MarketFilterDropdownProps {
   t: (key: string, opts?: Record<string, unknown>) => string;
 }
 
-export const MarketFilterDropdown: React.FC<MarketFilterDropdownProps> = ({ value, onChange, t }) => {
+interface FilterOption {
+  id: MarketFilterKey;
+  label: string;
+  icon: string;
+}
+
+export const MarketFilterDropdown: React.FC<MarketFilterDropdownProps> = ({
+  value,
+  onChange,
+  t,
+}) => {
   const { theme } = useAppTheme();
   const [open, setOpen] = useState(false);
   if (!theme) return null;
@@ -34,12 +62,12 @@ export const MarketFilterDropdown: React.FC<MarketFilterDropdownProps> = ({ valu
   const accent = theme.colors.accent.primary;
   const baseHex = theme.colors.background.base;
 
-  const options: { id: MarketFilterKey; label: string; icon: string }[] = [
+  const options: FilterOption[] = [
     { id: 'all', label: t('allItems'), icon: 'view-grid-outline' },
-    ...MARKETPLACE_ITEM_TYPES.map(type => ({
-      id: type as MarketFilterKey,
-      label: t(itemTypeLabelKey(type)),
-      icon: itemTypeIcon(type),
+    ...MARKETPLACE_LISTING_KINDS.map(kind => ({
+      id: kind as MarketFilterKey,
+      label: t(listingKindLabelKey(kind)),
+      icon: listingKindIcon(kind),
     })),
     { id: 'free', label: t('freeItems'), icon: 'gift-outline' },
   ];
@@ -54,7 +82,10 @@ export const MarketFilterDropdown: React.FC<MarketFilterDropdownProps> = ({ valu
           setOpen(true);
         }}
         activeOpacity={0.7}
-        style={[styles.trigger, { backgroundColor: hexToRgba(baseHex, 0.6), borderColor: hexToRgba(accent, 0.3) }]}
+        style={[
+          styles.trigger,
+          { backgroundColor: hexToRgba(baseHex, 0.6), borderColor: hexToRgba(accent, 0.3) },
+        ]}
       >
         <Icon
           name={selected?.icon ?? 'view-grid-outline'}
@@ -75,7 +106,10 @@ export const MarketFilterDropdown: React.FC<MarketFilterDropdownProps> = ({ valu
               <View
                 style={[
                   styles.sheet,
-                  { backgroundColor: theme.colors.background.surface, borderColor: hexToRgba(accent, 0.3) },
+                  {
+                    backgroundColor: theme.colors.background.surface,
+                    borderColor: hexToRgba(accent, 0.3),
+                  },
                 ]}
               >
                 <FlatList
@@ -109,9 +143,7 @@ export const MarketFilterDropdown: React.FC<MarketFilterDropdownProps> = ({ valu
                         >
                           {item.label}
                         </Text>
-                        {active ? (
-                          <Icon name="check" size={16} color={accent} />
-                        ) : null}
+                        {active ? <Icon name="check" size={16} color={accent} /> : null}
                       </TouchableOpacity>
                     );
                   }}

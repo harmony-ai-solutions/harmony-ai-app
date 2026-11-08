@@ -229,6 +229,10 @@ function toSummary(wire: WireSummary): MarketplaceListingSummary {
     // caption. There is no separate thumbnail text on the wire.
     thumbnailText: wire.previewText,
     status: toStatus(wire.status),
+    // The wire summary carries the kind; the feed's filter vocabulary needs it
+    // (plan 09.1-10). An absent kind degrades to `character_card` via toKind,
+    // matching every other kind read on this boundary.
+    kind: toKind(wire.kind),
     salesCount: wire.salesCount ?? 0,
     createdAt: wire.createdAt,
   };

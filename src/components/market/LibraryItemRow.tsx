@@ -1,15 +1,29 @@
 /**
- * LibraryItemRow — a row in My Library showing an owned asset (purchase /
- * free / own badge + content-kind icon + title). Operates on the stub
- * `ContentAsset` kind vocabulary (Phase-1 service type).
+ * LibraryItemRow — a row in My Library showing an owned asset.
+ *
+ * Renders the SIX-KIND wire taxonomy (Phase 09.1, D-MKT-15): the kind icon chip
+ * comes from `contentKindIcon`, the kind label from `listingKindLabelKey`, and
+ * the acquisition badge from the ownership row (`purchase` / `free` / `own`).
+ *
+ * Layout contract (UI-SPEC Surface 2 §B, row chrome unchanged):
+ *   [icon chip] [title (1 line, ellipsized) + kind label] [acquisition badge]
+ *
+ * A long title ellipsizes on ONE line so it can never displace the badge.
  */
 import React from 'react';
 import { Pressable, View, Text, StyleSheet } from 'react-native';
 import { useAppTheme } from '../../contexts/ThemeContext';
 import { hexToRgba } from '../../utils/colorUtils';
-import { contentKindIcon, type MarketplaceListingKind } from '../../utils/marketTypes';
+import {
+  contentKindIcon,
+  listingKindLabelKey,
+  type MarketplaceListingKind,
+} from '../../utils/marketTypes';
 import { FreeBadge } from './FreeBadge';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
+
+/** How the entry was obtained — the wire's `OwnedLibraryEntry.kind`. */
+export type LibraryAcquisitionKind = 'purchase' | 'free' | 'own';
 
 interface LibraryItemRowProps {
   title: string;
@@ -20,10 +34,18 @@ interface LibraryItemRowProps {
    */
   kind: MarketplaceListingKind | 'text';
   /** How the entry was obtained (badge). */
-  acquiredKind?: 'purchase' | 'free' | 'own';
+  acquiredKind?: LibraryAcquisitionKind;
+  /** Secondary line under the title (usually the acquisition date). */
   acquiredLabel?: string;
   onPress?: () => void;
   t?: (key: string) => string;
+}
+
+/** The acquisition badge copy key for a given ownership kind. */
+function acquisitionBadgeKey(kind: LibraryAcquisitionKind | undefined): string {
+  if (kind === 'purchase') return 'purchaseBadge';
+  if (kind === 'free') return 'freeBadge';
+  return 'ownedBadge';
 }
 
 export const LibraryItemRow: React.FC<LibraryItemRowProps> = ({
@@ -38,12 +60,11 @@ export const LibraryItemRow: React.FC<LibraryItemRowProps> = ({
   if (!theme) return null;
   const accent = theme.colors.accent.primary;
 
-  const kindLabel =
-    acquiredKind === 'purchase'
-      ? t?.('purchaseBadge') ?? 'Purchase'
-      : acquiredKind === 'free'
-        ? 'FREE'
-        : t?.('ownedBadge') ?? 'Owned';
+  const kindKey = listingKindLabelKey(
+    (kind === 'text' ? 'text_pack' : kind) as MarketplaceListingKind,
+  );
+  const kindLabel = t?.(kindKey) ?? '';
+  const badgeLabel = t?.(acquisitionBadgeKey(acquiredKind)) ?? '';
 
   return (
     <Pressable onPress={onPress}>
@@ -67,19 +88,19 @@ export const LibraryItemRow: React.FC<LibraryItemRowProps> = ({
             <Text style={[styles.title, { color: theme.colors.text.primary }]} numberOfLines={1}>
               {title}
             </Text>
-            {acquiredLabel ? (
-              <Text style={[styles.meta, { color: theme.colors.text.muted }]}>
-                {acquiredLabel}
-              </Text>
-            ) : null}
+            <Text style={[styles.meta, { color: theme.colors.text.muted }]} numberOfLines={1}>
+              {[kindLabel, acquiredLabel].filter(Boolean).join(' · ')}
+            </Text>
           </View>
 
           {acquiredKind === 'free' ? (
             <FreeBadge />
           ) : (
-            <View style={styles.badgeWrap}>
-              <Text style={[styles.kindText, { color: theme.colors.text.muted }]}>
-                {kindLabel}
+            <View
+              style={[styles.badgeWrap, { borderColor: hexToRgba(accent, 0.3) }]}
+            >
+              <Text style={[styles.badgeText, { color: theme.colors.text.muted }]}>
+                {badgeLabel}
               </Text>
             </View>
           )}
@@ -110,6 +131,8 @@ const styles = StyleSheet.create({
   },
   body: {
     flex: 1,
+    // Keeps the title/badge from fighting: the body yields space to the badge.
+    minWidth: 0,
   },
   title: {
     fontSize: 15,
@@ -120,9 +143,15 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   badgeWrap: {
-    alignItems: 'flex-end',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginLeft: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    borderWidth: 1,
   },
-  kindText: {
+  badgeText: {
     fontSize: 11,
     fontWeight: '600',
   },

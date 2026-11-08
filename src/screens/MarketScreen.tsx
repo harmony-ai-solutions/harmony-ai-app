@@ -41,7 +41,12 @@ import {
   applyMarketFilters,
   type MarketFilterableListing,
 } from '../utils/marketFilters';
-import { itemTypeIcon, formatCoinPrice } from '../utils/marketTypes';
+import {
+  formatCoinPrice,
+  listingKindIcon,
+  listingKindLabelKey,
+  type MarketplaceListingKind,
+} from '../utils/marketTypes';
 
 const log = createLogger('[MarketScreen]');
 
@@ -60,15 +65,15 @@ export const MarketScreen: React.FC = () => {
 
   const loadMarket = useCallback(async () => {
     try {
-      const rows = (await getListings()).map(l => ({
-        ...l,
-        // The stub feed only ships character-card listings.
-        itemType: 'character' as const,
-      }));
+      // The feed now carries the six-kind taxonomy on each summary; no
+      // client-side type invention. `kind` is mapped by the cloud backend.
+      const rows = await getListings();
       setListings(rows);
       const bal = await walletService.getBalance();
       setBalance(bal);
     } catch (err) {
+      // A failed read must not leave stale entries behind (E10).
+      setListings([]);
       log.error('Failed to load marketplace:', err);
     } finally {
       setIsLoading(false);
@@ -120,11 +125,12 @@ export const MarketScreen: React.FC = () => {
   const baseHex = theme.colors.background.base;
   const inputBg = hexToRgba(baseHex, 0.55);
 
+  // `activeChip` is a six-kind `MarketFilterKey`: 'all' | 'free' | a kind.
   const filtered = applyMarketFilters(listings, {
     query,
-    itemType:
+    kind:
       activeChip !== 'all' && activeChip !== 'free'
-        ? (activeChip as any)
+        ? (activeChip as MarketplaceListingKind)
         : undefined,
     freeOnly: activeChip === 'free',
   });
@@ -228,6 +234,7 @@ export const MarketScreen: React.FC = () => {
             listing={item}
             accent={accent}
             onPress={() => handleOpen(item)}
+            t={t}
           />
         )}
       />
@@ -241,16 +248,20 @@ function GenericListingCard({
   listing,
   accent,
   onPress,
+  t,
 }: {
   listing: MarketFilterableListing;
   accent: string;
   onPress: () => void;
+  t: (key: string, opts?: Record<string, unknown>) => string;
 }) {
   const { theme } = useAppTheme();
   if (!theme) return null;
   const isFree = listing.priceCoins === 0;
   const priceText = formatCoinPrice(listing.priceCoins);
-  const typeIcon = itemTypeIcon(listing.itemType ?? 'character');
+  const kind = listing.kind ?? 'character_card';
+  const typeIcon = listingKindIcon(kind);
+  const typeLabel = t(listingKindLabelKey(kind));
 
   return (
     <Pressable onPress={onPress} style={styles.card}>
@@ -262,12 +273,10 @@ function GenericListingCard({
       >
         {/* Stub listings carry no image payload — icon placeholder only. */}
         <Icon name={typeIcon} size={34} color={accent} />
-        {/* Type tag always over the card media */}
+        {/* Kind tag always over the card media */}
         <View style={[styles.cardTag, { backgroundColor: 'rgba(11,11,16,0.78)' }]}>
           <Icon name={typeIcon} size={10} color={accent} />
-          <Text style={[styles.cardTagText, { color: accent }]}>
-            {capType(listing.itemType ?? 'character')}
-          </Text>
+          <Text style={[styles.cardTagText, { color: accent }]}>{typeLabel}</Text>
         </View>
       </View>
       <View style={styles.cardMeta}>
@@ -300,10 +309,6 @@ function GenericListingCard({
   );
 }
 
-// Pretty type label for the tag overlay (e.g. "Backstory", "Prompt").
-function capType(type: string): string {
-  return type.charAt(0).toUpperCase() + type.slice(1);
-}
 
 const styles = StyleSheet.create({
   container: { flex: 1 },

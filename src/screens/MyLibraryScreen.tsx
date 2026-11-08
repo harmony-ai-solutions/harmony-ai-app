@@ -1,31 +1,47 @@
 /**
- * MyLibraryScreen — everything the user has acquired (purchases + free +
- * own). Loads from MarketplaceService.getLibrary() (in-memory stub) on focus.
+ * MyLibraryScreen — everything the user has acquired (purchases + free + own).
+ *
+ * Data path: MarketplaceService.getLibrary() on focus (live network read).
+ *
+ * Honest states (E10):
+ *   loading  → accent ActivityIndicator
+ *   error    → honest message + Retry (never stale entries, never a silent empty)
+ *   empty    → ThemedEmptyState with the extended libraryEmptyHint copy
+ *   populated→ virtualized FlatList of LibraryItemRow across ALL SIX KINDS
  */
 import React, { useCallback, useState } from 'react';
 import { FlatList, View, StyleSheet, ActivityIndicator } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAppTheme } from '../contexts/ThemeContext';
 import { ThemedView } from '../components/themed/ThemedView';
 import { ScreenHeader } from '../components/themed/ScreenHeader';
 import { ThemedEmptyState } from '../components/themed/ThemedEmptyState';
+import { ThemedButton } from '../components/themed/ThemedButton';
 import { LibraryItemRow } from '../components/market/LibraryItemRow';
+import { TAB_BAR_CONTENT_PAD } from '../components/navigation/GlassTabBar';
 import { getLibrary, type OwnedLibraryEntry } from '../services/marketplace/MarketplaceService';
 
 export const MyLibraryScreen: React.FC = () => {
   const navigation = useNavigation<any>();
   const { t } = useTranslation('market');
   const { theme } = useAppTheme();
+  const { bottom: safeBottom } = useSafeAreaInsets();
 
   const [assets, setAssets] = useState<OwnedLibraryEntry[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
 
   const load = useCallback(async () => {
+    setLoadError(false);
     try {
       setAssets(await getLibrary());
     } catch {
+      // A failed read must never leave the previous entries on screen — that
+      // would be stale data pretending to be current.
       setAssets([]);
+      setLoadError(true);
     } finally {
       setIsLoading(false);
     }
@@ -37,6 +53,11 @@ export const MyLibraryScreen: React.FC = () => {
     }, [load]),
   );
 
+  const retry = useCallback(() => {
+    setIsLoading(true);
+    void load();
+  }, [load]);
+
   if (!theme) return null;
 
   return (
@@ -46,12 +67,29 @@ export const MyLibraryScreen: React.FC = () => {
         style={styles.list}
         data={assets}
         keyExtractor={item => item.id}
-        contentContainerStyle={styles.listContent}
+        contentContainerStyle={[
+          styles.listContent,
+          { flexGrow: 1, paddingBottom: TAB_BAR_CONTENT_PAD + safeBottom },
+        ]}
         ListEmptyComponent={
           isLoading ? (
             <View style={styles.centered}>
               <ActivityIndicator size="large" color={theme.colors.accent.primary} />
             </View>
+          ) : loadError ? (
+            <ThemedEmptyState
+              icon="cloud-off-outline"
+              title={t('libraryLoadFailed')}
+              subtitle={t('libraryLoadFailedHint')}
+              action={
+                <ThemedButton
+                  label={t('retryAction')}
+                  variant="secondary"
+                  icon="reload"
+                  onPress={retry}
+                />
+              }
+            />
           ) : (
             <ThemedEmptyState
               icon="bookmark-outline"
@@ -66,6 +104,7 @@ export const MyLibraryScreen: React.FC = () => {
             kind={item.asset.kind}
             acquiredKind={item.kind}
             acquiredLabel={new Date(item.acquiredAt).toLocaleDateString()}
+            t={t}
             onPress={() => navigation.navigate('ContentAsset', { entryId: item.asset.id })}
           />
         )}
