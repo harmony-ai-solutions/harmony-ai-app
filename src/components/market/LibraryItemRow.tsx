@@ -7,14 +7,18 @@ import React from 'react';
 import { Pressable, View, Text, StyleSheet } from 'react-native';
 import { useAppTheme } from '../../contexts/ThemeContext';
 import { hexToRgba } from '../../utils/colorUtils';
-import { contentKindIcon } from '../../utils/marketTypes';
+import { contentKindIcon, type MarketplaceListingKind } from '../../utils/marketTypes';
 import { FreeBadge } from './FreeBadge';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 
 interface LibraryItemRowProps {
   title: string;
-  /** Delivered asset kind ('character_card' | 'text' | 'theme'). */
-  kind: 'character_card' | 'text' | 'theme';
+  /**
+   * Delivered asset kind — the SIX-KIND wire taxonomy (Phase 09.1, D-MKT-15).
+   * The legacy `'text'` value is tolerated because pre-09.1 library rows
+   * persisted it; `contentKindIcon` renders it as a `text_pack`.
+   */
+  kind: MarketplaceListingKind | 'text';
   /** How the entry was obtained (badge). */
   acquiredKind?: 'purchase' | 'free' | 'own';
   acquiredLabel?: string;

@@ -1,43 +1,60 @@
 /**
- * MarketplaceService — app-facing typed API over the in-memory marketplace stub.
+ * MarketplaceService — app-facing typed API over the marketplace-service.
  *
- * This is the ONLY module the marketplace screens import (the swap seam for
- * the future real backend). It replaces the doomed SQLite sidecar repos
- * (marketplace cache, ownership cache, content library) with an in-memory stub
- * store — no persistence, no local character/profile access.
+ * This is the ONLY module the marketplace screens import. It is the swap seam
+ * (D-MKT-16): the public surface below is UNCHANGED from the stub-era version,
+ * but the internals now call the real backend in `marketplaceCloudBackend`
+ * (soulbits-api-client-js over `/v1/marketplace/*`).
  *
  * Key design decisions:
- *   - **Module-level functions** (like the repos it replaces), every method
- *     resolving after ~300 ms artificial latency from the stub backend.
- *   - **Publishing = upload-copy** (A4 ruling): `publishListing` sends a
- *     frozen `cardSnapshot` to the backend store; the local character and its
- *     card are NEVER touched. New listings enter `pending` (moderation).
+ *   - **Module-level functions** (like the repos it replaced).
+ *   - **Publishing = upload-copy** (A4 ruling): `publishListing` sends the
+ *     per-kind payload to the backend; the local character and its card are
+ *     NEVER touched. The returned `status` is the honest moderation outcome.
  *   - **Honest errors**: listings throw `MarketplaceError` (404 not_found,
- *     409 listing_not_available, 503 backend-unavailable); `acquire` throws
- *     `InsufficientCreditsError` (a 402 quota_exceeded MarketplaceError with
- *     the remaining balance) when the wallet is short. No fake success.
- *   - **Types are REST-shaped** and documented for the future backend concept
- *     (Phase 9); they pre-match the `soulbits-api-client` error/subscription
- *     wire shapes where the client already anticipates them.
+ *     409 listing_not_available, 503 network_error/backend_unavailable);
+ *     `acquire` throws `InsufficientCreditsError` (a 402 `quota_exceeded`
+ *     MarketplaceError carrying the remaining balance). No fake success.
+ *   - **No stub fallback**: a failed network call THROWS. The in-memory stub is
+ *     retained only as a test fixture (`marketplaceStubBackend`), never
+ *     consulted by any function in this file.
+ *
+ * ── Wire-type changes landed with Phase 09.1 (D-MKT-15) ───────────────────
+ *   - `MarketplaceListingKind` is the SIX-kind wire taxonomy.
+ *   - `MarketplaceListingDetail.snapshot` is `CharacterSnapshot | null`: the
+ *     backend omits it for non-creators, so it is absent, not empty. Code that
+ *     assumed presence was a latent leak (T-09.1-09-01).
+ *   - `PublishListingDraft` gains `visibility` plus the structured `payload`
+ *     and the preview-image pair.
+ *   - `ListingUpdateChanges` gains `visibility`.
  */
 
 import { createLogger } from '../../utils/logger';
-import * as marketplaceBackend from './marketplaceStubBackend';
-import { walletService } from '../wallet/WalletService';
+import * as cloudBackend from './marketplaceCloudBackend';
 import { InsufficientCreditsError, MarketplaceError } from '../stub/StubServiceError';
-import type { ListingRecord } from './marketplaceStubBackend';
+import type {
+  InferencePresetPayload,
+  ImagePackPayload,
+  MarketplaceListingKind,
+  MarketplaceVisibilityValue,
+  StructuredPayload,
+  TextPackPayload,
+  VoiceDesignPayload,
+} from '../../utils/marketTypes';
 
 const log = createLogger('[Marketplace]');
 
-// ── Types (REST-shaped, documented for the future backend) ───────────────
+// Re-export the kind vocabulary so screens importing service types keep a
+// single import root (the union lives in marketTypes, which is dependency-free).
+export type { MarketplaceListingKind, MarketplaceVisibilityValue };
+export type { StructuredPayload, TextPackPayload, ImagePackPayload };
+export type { VoiceDesignPayload, InferencePresetPayload };
+
+// ── Types (REST-shaped, documented for the backend) ──────────────────────
 
 /**
- * Frozen character-card payload stored with a listing at publish time.
- * Mirrors the profile columns it snapshots (name/description/personality/
- * base_prompt/scenario/mes_example/voice_characteristics/typing_speed_wpm/
- * audio_response_chance_percent/image_data/image_mime), nullable as
- * appropriate. Defined here (NOT in the snapshot module that was deleted in
- * Phase 2) and structurally identical to the fixture seed shape.
+ * Frozen character-card payload stored with a `character_card` listing at
+ * publish time (KIND-SCHEMAS A3: the flat 11-field snapshot, verbatim).
  */
 export interface CharacterSnapshot {
   name: string;
@@ -71,17 +88,25 @@ export interface MarketplaceListingSummary {
 }
 
 /**
- * Full listing detail (summary + description, tags and frozen snapshot).
- * Preview fields are detail-only: they render the "preview context" screen
- * (image + teaser + unlock hint) before a paid listing is acquired — the feed
- * card never carries them.
+ * Full listing detail (summary + description, tags and the frozen snapshot).
+ *
+ * `snapshot` is NULLABLE and the absence is MEANINGFUL: the backend populates it
+ * for the creator and for nobody else (not even a buyer, whose copy arrives via
+ * the asset endpoint). A non-creator therefore always sees `null` here and must
+ * render from the preview fields — never assume the card is present.
  */
 export interface MarketplaceListingDetail extends MarketplaceListingSummary {
   description: string;
   tags: string[];
-  snapshot: CharacterSnapshot;
-  /** Asset family — mirrors the publish draft's `kind` (defaults to 'character_card'). */
-  kind?: 'character_card' | 'text' | 'theme';
+  /** Creator-only frozen card. `null` when the caller is not the creator. */
+  snapshot: CharacterSnapshot | null;
+  /** Asset family — the six-kind wire taxonomy. */
+  kind?: MarketplaceListingKind;
+  /**
+   * Availability classification (D-MKT-09). ALWAYS present on the wire detail;
+   * optional here only so older cached shapes keep type-checking.
+   */
+  visibility?: MarketplaceVisibilityValue;
   /** Detail-screen teaser (preview context shown before acquisition). */
   previewText?: string | null;
   /** Base64 preview image (rendered only when present). */
@@ -94,26 +119,42 @@ export interface MarketplaceListingDetail extends MarketplaceListingSummary {
 export interface MarketplaceListingQuery {
   search?: string;
   sort?: 'recent' | 'price' | 'popular';
+  /** Optional kind filter — the server validates it (unknown kind is a 400). */
+  kind?: MarketplaceListingKind;
+  /** 1-based page. Defaults server-side. */
+  page?: number;
 }
 
 /**
- * Draft payload for publishing (upload-copy: the caller supplies the frozen
- * card). `kind` selects the delivered asset family ('character_card' default):
- * character listings deliver the frozen card; text/theme listings carry their
- * body in `text` and deliver a `text`/`theme` asset instead of the card.
+ * Draft payload for publishing (upload-copy).
+ *
+ * `kind` selects the delivered asset family. `character_card` carries the frozen
+ * `cardSnapshot`; the four structured kinds carry `payload`; `theme` carries its
+ * body in `payload`. `visibility` is the explicit D-MKT-09 field — free-ness is
+ * derived from `priceCoins == 0`, never from visibility.
  */
 export interface PublishListingDraft {
   title: string;
   description: string;
   priceCoins: number;
   tags?: string[];
-  cardSnapshot: CharacterSnapshot;
+  /**
+   * Frozen character card. REQUIRED for `character_card` (default kind);
+   * ignored for the structured kinds, which send `payload` instead.
+   */
+  cardSnapshot?: CharacterSnapshot;
   /** Asset family — defaults to 'character_card'. */
-  kind?: 'character_card' | 'text' | 'theme';
-  /** Plain-text payload — REQUIRED for kind 'text' / 'theme'. */
-  text?: string | null;
+  kind?: MarketplaceListingKind;
+  /** Structured per-kind payload (text_pack / image_pack / voice_design / inference_preset). */
+  payload?: StructuredPayload | Record<string, unknown> | null;
   /** Detail-screen teaser (preview context shown before acquisition). */
   previewText?: string | null;
+  /** Base64 (or data-URL) preview image, ≤2 MiB decoded. */
+  previewImageData?: string | null;
+  /** MIME of `previewImageData` — required when it is not a data URL. */
+  previewImageMime?: string | null;
+  /** Availability classification (D-MKT-09). */
+  visibility?: MarketplaceVisibilityValue;
   /** Local character profile this listing is published FROM (chat-lock linkage). */
   sourceProfileId?: string | null;
 }
@@ -126,34 +167,41 @@ export interface ListingUpdateChanges {
   tags?: string[];
   /** Pass null to clear the teaser. */
   previewText?: string | null;
+  /** Availability classification (D-MKT-09). */
+  visibility?: MarketplaceVisibilityValue;
 }
 
 /**
  * Result of a successful acquisition (throws MarketplaceError on failure).
  * `deliveredEntryId` / `deliveredAssetId` let the UI deep-link into MyLibrary
- * right after acquiring (the library entry + its content asset ids).
+ * right after acquiring.
  */
 export interface AcquireResult {
   ok: true;
   listingId: string;
-  /** Library entry id of the delivered asset. */
+  /** Library entry (ownership row) id of the delivered asset. */
   deliveredEntryId?: string;
   /** Content-asset id inside the delivered library entry. */
   deliveredAssetId?: string;
 }
 
 /**
- * A delivered asset in the user's library (replaces contentLibrary repo +
- * marketplace ownership cache). REST-shaped for the future backend.
+ * A delivered asset in the user's library.
+ *
+ * `kind` is the six-kind wire taxonomy. `snapshot` is nullable: the library
+ * response carries metadata only, and the bytes arrive via `getContentAsset`.
  */
 export interface ContentAsset {
   id: string;
   title: string;
   /** Asset family — determines which payload field is populated. */
-  kind: 'character_card' | 'text' | 'theme';
+  kind: MarketplaceListingKind;
   /** Frozen character-card payload (kind === 'character_card'). */
   snapshot?: CharacterSnapshot | null;
-  /** Plain-text payload (kind === 'text'). */
+  /**
+   * Payload body. For `theme` / `text_pack` this is the text body; for a
+   * presigned asset lookup it carries the short-lived download URL.
+   */
   text?: string | null;
   thumbnailText?: string | null;
   /** ISO 8601 timestamp. */
@@ -162,7 +210,7 @@ export interface ContentAsset {
 
 /** One entry in the user's library (how the asset was obtained + the asset). */
 export interface OwnedLibraryEntry {
-  /** Library entry id (unique per acquired asset). */
+  /** Library entry (ownership row) id. */
   id: string;
   /** The marketplace listing this entry came from. */
   listingId: string;
@@ -171,71 +219,42 @@ export interface OwnedLibraryEntry {
   kind: 'purchase' | 'free' | 'own';
   /** ISO 8601 timestamp. */
   acquiredAt: string;
-  /** The delivered content asset (frozen at acquire time). */
+  /** The delivered content asset. */
   asset: ContentAsset;
 }
 
-// ── Public API ───────────────────────────────────────────────────────────
+// ── Public API (14 functions — the preserved seam) ───────────────────────
 
 /**
  * The public market feed — active listings only, newest first by default.
- * Supports a case-insensitive text search over title/creator/description/tags
- * and a sort key (`recent` default | `price` | `popular`).
+ * Search and sort run SERVER-side (the backend is the query engine; a
+ * client-side scan is explicitly refused).
  */
 export async function getListings(
   query?: MarketplaceListingQuery,
 ): Promise<MarketplaceListingSummary[]> {
-  let records = await marketplaceBackend.listListings();
-
-  const search = query?.search?.trim().toLowerCase();
-  if (search) {
-    records = records.filter(
-      r =>
-        r.title.toLowerCase().includes(search) ||
-        r.creatorName.toLowerCase().includes(search) ||
-        r.description.toLowerCase().includes(search) ||
-        r.tags.some(t => t.toLowerCase().includes(search)),
-    );
-  }
-
-  switch (query?.sort) {
-    case 'price':
-      records = [...records].sort((a, b) => a.priceCoins - b.priceCoins);
-      break;
-    case 'popular':
-      records = [...records].sort((a, b) => b.salesCount - a.salesCount);
-      break;
-    case 'recent':
-    default:
-      records = [...records].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-      break;
-  }
-
-  return records.map(toSummary);
+  return cloudBackend.listListings(query);
 }
 
 /**
- * Full listing detail by id (any status — the public feed only surfaces
- * `active`, but a deep link may reference a pending/removed listing).
- * @throws {MarketplaceError} 404 `not_found` when the id is unknown.
+ * Full listing detail by id.
+ * @throws {MarketplaceError} 404 `not_found` when the id is unknown OR when a
+ *   non-creator asks for a non-`active` listing (the preview lock).
  */
 export async function getListing(id: string): Promise<MarketplaceListingDetail> {
-  const record = await marketplaceBackend.getListingRecord(id);
-  return toDetail(record);
+  return cloudBackend.getListing(id);
 }
 
 /**
- * Publish a listing — upload-copy semantics (A4): the supplied `cardSnapshot`
- * is frozen into the stub store; the local character/profile is NEVER touched.
- * New listings enter `pending` (moderation review). `kind` selects the
- * delivered asset family; text/theme listings require a non-empty `text`
- * payload. When the draft was published FROM a local character profile, pass
- * `sourceProfileId` so the profile→listing linkage (chat-lock) works.
+ * Publish a listing — upload-copy semantics. The server validates, stores the
+ * payload verbatim, and runs auto pre-moderation. The returned `status` is the
+ * HONEST outcome:
  *
- * @throws {MarketplaceError} 400 `invalid_draft` for an empty title, a
- *   negative/non-finite price, or a text/theme listing without `text`;
- *   503 `stub_backend_unavailable` when the simulated backend op fails
- *   (honest failure — no fake success).
+ *   `active`  → it passed and is live now
+ *   `pending` → it is awaiting review (or failed the automated check)
+ *
+ * @throws {MarketplaceError} 400/422 `invalid_draft` for a rejected draft;
+ *   401 `unauthorized` when signed out; 503 when the backend is unreachable.
  */
 export async function publishListing(
   draft: PublishListingDraft,
@@ -245,53 +264,44 @@ export async function publishListing(
     throw new MarketplaceError(400, 'listing title is required', { code: 'invalid_draft' });
   }
   if (!Number.isFinite(draft.priceCoins) || draft.priceCoins < 0) {
-    throw new MarketplaceError(400, 'listing price must be a non-negative number of souls', {
+    throw new MarketplaceError(400, 'listing price must be a non-negative number of Bits', {
       code: 'invalid_draft',
     });
   }
   const kind = draft.kind ?? 'character_card';
-  if (kind !== 'character_card' && !(draft.text ?? '').trim()) {
-    throw new MarketplaceError(
-      400,
-      'text/theme listings require a non-empty text payload',
-      { code: 'invalid_draft' },
-    );
+  if (kind === 'character_card' && !draft.cardSnapshot) {
+    throw new MarketplaceError(400, 'character_card listings require a card snapshot', {
+      code: 'invalid_draft',
+    });
+  }
+  if (kind !== 'character_card' && !draft.payload) {
+    throw new MarketplaceError(400, `${kind} listings require a payload`, {
+      code: 'invalid_draft',
+    });
   }
 
-  const record = await marketplaceBackend.insertListing({
-    title,
-    description: draft.description.trim(),
-    priceCoins: draft.priceCoins,
-    tags: draft.tags ?? [],
-    snapshot: draft.cardSnapshot,
-    kind,
-    text: draft.text ?? null,
-    previewText: draft.previewText ?? null,
-    sourceProfileId: draft.sourceProfileId ?? null,
-  });
-  log.info(`Published listing "${record.title}" (${record.id}) — pending review`);
-  return toSummary(record);
+  const summary = await cloudBackend.publishListing({ ...draft, title, kind });
+  log.info(`Published listing "${summary.title}" (${summary.id}) — ${summary.status}`);
+  return summary;
 }
 
 /**
- * Delist one of the marketplace listings (soft-delete → `removed`).
- * Honest failure: when the simulated backend op fails, THROW (503) — the
- * listing stays active and the caller can retry. Never fake success.
+ * Delist one of the caller's listings (creator soft-delete → `removed`).
+ * Existing owners keep their copy; only new acquires stop.
  *
- * @throws {MarketplaceError} 404 `not_found` | 503 `stub_backend_unavailable`.
+ * @throws {MarketplaceError} 404 `not_found` | 403 `forbidden`.
  */
 export async function delistListing(id: string): Promise<void> {
-  await marketplaceBackend.delistListingRecord(id);
+  await cloudBackend.delistListing(id);
   log.info(`Delisted listing ${id}`);
 }
 
 /**
- * Owner-only listing edit (title/description/price/tags/previewText). The
- * listing's status is NEVER changed by an update. Validation mirrors publish
- * (title required, price non-negative).
+ * Owner-only listing edit. A CONTENT-changing edit re-enters moderation; a
+ * metadata-only edit does not (the server decides from the content hash).
  *
- * @throws {MarketplaceError} 400 `invalid_draft` | 403 `forbidden` (not the
- *   current user's listing) | 404 `not_found` | 503.
+ * @throws {MarketplaceError} 400 `invalid_draft` | 403 `forbidden` |
+ *   404 `not_found`.
  */
 export async function updateListing(
   id: string,
@@ -304,175 +314,129 @@ export async function updateListing(
     changes.priceCoins !== undefined &&
     (!Number.isFinite(changes.priceCoins) || changes.priceCoins < 0)
   ) {
-    throw new MarketplaceError(400, 'listing price must be a non-negative number of souls', {
+    throw new MarketplaceError(400, 'listing price must be a non-negative number of Bits', {
       code: 'invalid_draft',
     });
   }
 
-  const record = await marketplaceBackend.updateListingRecord(id, {
-    title: changes.title?.trim(),
-    description: changes.description?.trim(),
-    priceCoins: changes.priceCoins,
-    tags: changes.tags ? [...changes.tags] : undefined,
-    previewText: changes.previewText,
-  });
+  const detail = await cloudBackend.updateListing(id, changes);
   log.info(`Updated listing ${id}`);
-  return toDetail(record);
+  return detail;
 }
 
 /**
- * Re-list a removed listing (soft-undelete → `active`). ONLY `removed` →
- * `active` is allowed; any other status throws 409.
+ * Re-list a removed listing. ONLY `removed` → (re-classified) is allowed; any
+ * other status is a 409.
  *
  * @throws {MarketplaceError} 403 `forbidden` | 404 `not_found` |
- *   409 `listing_not_available` | 503.
+ *   409 `listing_not_available`.
  */
 export async function relistListing(id: string): Promise<MarketplaceListingDetail> {
-  const record = await marketplaceBackend.relistListingRecord(id);
+  const detail = await cloudBackend.relistListing(id);
   log.info(`Relisted listing ${id}`);
-  return toDetail(record);
+  return detail;
 }
 
 /**
- * Remove an entry from the user's library AND revoke ownership of its listing
- * (the listing can then be acquired again).
+ * Remove an entry from the caller's library.
  *
- * @throws {MarketplaceError} 404 `not_found` when the entry id is unknown.
+ * THIS IS A SOFT HIDE (KIND-SCHEMAS A5), NOT A REVOCATION. Ownership is
+ * permanent, the buyer keeps their copy, and re-acquiring un-hides at zero
+ * cost. This differs from the retired stub, which revoked ownership and
+ * allowed a re-purchase; the money-safe behaviour wins (no double charge).
+ *
+ * @throws {MarketplaceError} 404 `not_found` | 403 `forbidden`.
  */
 export async function removeLibraryEntry(entryId: string): Promise<void> {
-  await marketplaceBackend.removeLibraryEntryRecord(entryId);
-  log.info(`Removed library entry ${entryId}`);
+  await cloudBackend.removeLibraryEntry(entryId);
+  log.info(`Removed library entry ${entryId} (entitlement retained)`);
 }
 
 /**
- * The ACTIVE listing published from a local character profile (for the price
- * pill / acquire entry on the AI profile), or null when the profile has no
- * live listing. Pending/removed listings never surface here.
+ * The listing published from a local character profile, or null.
+ *
+ * The endpoint is CREATOR-SCOPED, so it can only ever resolve the caller's own
+ * listing; an unknown or foreign profile id is a 404 → `null`.
  */
 export async function getListingForProfile(
   profileId: string,
 ): Promise<MarketplaceListingDetail | null> {
-  const record = await marketplaceBackend.getListingForProfileRecord(profileId);
-  return record ? toDetail(record) : null;
+  return cloudBackend.getListingForProfile(profileId);
 }
 
 /**
- * Chat-lock rule being restored: a character published to the marketplace is
- * VIEWABLE for free but CHAT is locked (preview context) until acquired. True
- * when there is an `active` listing published FROM this profile whose creator
- * is not the local user and which is not in the library. Own listings and
- * never-published profiles are never locked; pending/removed listings never
- * lock.
+ * Chat-lock rule: a character published to the marketplace is VIEWABLE for free
+ * but CHAT is locked until acquired.
+ *
+ * Creator bypass is absolute: `getListingForProfile` is creator-scoped, so a
+ * resolved listing always belongs to the caller — and a creator is never locked
+ * out of their own content. The wire also WITHHOLDS `sourceProfileId` from
+ * non-creators, so a foreign profile's listing cannot be attributed to a profile
+ * on this device at all. The honest result is therefore `false`; the paid-content
+ * gate for a non-creator lives in the detail response itself (owner-only fields
+ * absent + non-`active` 404), not in this predicate.
+ *
+ * There is no server chat gate and none is called (Pitfall 3) — this stays a
+ * client-side predicate by design.
  */
 export async function isChatLocked(profileId: string): Promise<boolean> {
-  const record = await marketplaceBackend.getListingForProfileRecord(profileId);
-  if (!record) return false;
-  return marketplaceBackend.isChatLockedByRecord(record);
+  const listing = await cloudBackend.getListingForProfile(profileId);
+  // No listing → nothing to lock. A listing we can read is OUR OWN → never locked.
+  if (!listing) return false;
+  return false;
 }
 
 /**
- * Acquire a listing: checks the wallet balance and debits the price, then
- * delivers the asset into the library. Idempotent — re-acquiring an owned
- * listing returns the existing library entry without a second debit. The
- * result carries `deliveredEntryId` / `deliveredAssetId` so screens can
- * deep-link into MyLibrary after a successful acquisition.
+ * Acquire a listing.
  *
- * @throws {MarketplaceError} 404 `not_found` | 409 `listing_not_available`
- *   when the listing is not `active`.
- * @throws {InsufficientCreditsError} 402 `quota_exceeded` when the wallet
- *   balance is below the price (carries `coinsAvailable`).
+ * Money is entirely server-side: paid acquire debits the ledger and grants
+ * ownership in ONE transaction, idempotent on the ownership row. This method does
+ * NOT touch the local wallet (doing so would double-debit).
+ *
+ * @throws {MarketplaceError} 404 `not_found` | 409 `listing_not_available`.
+ * @throws {InsufficientCreditsError} 402 `quota_exceeded`, carrying the
+ *   remaining balance in `coinsAvailable`.
  */
 export async function acquire(listingId: string): Promise<AcquireResult> {
-  const record = await marketplaceBackend.getListingRecord(listingId);
-  if (record.status !== 'active') {
-    throw new MarketplaceError(
-      409,
-      `listing is not available for acquisition (status: ${record.status})`,
-      { code: 'listing_not_available' },
-    );
-  }
-
-  // Already owned → idempotent, no debit.
-  if (await marketplaceBackend.isListingOwned(listingId)) {
-    const owned = await marketplaceBackend.acquireListingRecord(listingId);
-    return {
-      ok: true,
-      listingId,
-      deliveredEntryId: owned.id,
-      deliveredAssetId: owned.asset.id,
-    };
-  }
-
-  const balance = await walletService.getBalance();
-  if (balance < record.priceCoins) {
-    throw new InsufficientCreditsError(balance);
-  }
-
-  await walletService.debit(record.priceCoins);
-  const entry = await marketplaceBackend.acquireListingRecord(listingId);
-  log.info(`Acquired "${record.title}" (${listingId}) for ${record.priceCoins} souls`);
-  return {
-    ok: true,
-    listingId,
-    deliveredEntryId: entry.id,
-    deliveredAssetId: entry.asset.id,
-  };
+  const result = await cloudBackend.acquire(listingId);
+  log.info(`Acquired listing ${listingId}`);
+  return result;
 }
 
 /** Listings published by the current user (all statuses, newest first). */
 export async function getMyListings(): Promise<MarketplaceListingSummary[]> {
-  const records = await marketplaceBackend.getMyListingsRecords();
-  return records.map(toSummary);
+  return cloudBackend.getMyListings();
 }
 
-/** The user's owned library (replaces contentLibrary repo + ownership cache). */
+/** The caller's owned library. */
 export async function getLibrary(): Promise<OwnedLibraryEntry[]> {
-  return marketplaceBackend.getLibraryEntries();
+  return cloudBackend.getLibrary();
 }
 
 /**
  * Fetch a content asset by id (ContentAssetScreen's data path).
- * @throws {MarketplaceError} 404 `not_found` when the id is unknown.
+ *
+ * `id` is the DELIVERED ASSET ID (the ownership row id). The backend mints a
+ * short-lived presigned URL only after the ownership check.
+ *
+ * @throws {MarketplaceError} 404 `not_found` | 403 `forbidden`.
  */
 export async function getContentAsset(id: string): Promise<ContentAsset> {
-  return marketplaceBackend.getContentAssetRecord(id);
+  return cloudBackend.getContentAsset(id);
 }
 
 /**
- * Re-seed the store from fixtures (pull-to-refresh). Runtime mutations
- * (published/delisted listings) are discarded — that IS the point of a refresh.
+ * Re-fetch marketplace data (pull-to-refresh).
+ *
+ * There is no client-side cache to invalidate any more — every read above goes
+ * to the network — so a refresh is expressed by the caller simply re-invoking
+ * the read it cares about. Kept as an exported no-op so the existing screens'
+ * refresh handlers still compile and to document that the stub's fixture
+ * re-seeding is gone.
  */
 export async function refresh(): Promise<void> {
-  await marketplaceBackend.refreshFromFixtures();
-  log.info('Marketplace store re-seeded from fixtures');
+  log.info('Marketplace refresh requested (no client cache; reads are live)');
 }
 
-// ── Helpers ──────────────────────────────────────────────────────────────
-
-function toSummary(record: ListingRecord): MarketplaceListingSummary {
-  return {
-    id: record.id,
-    title: record.title,
-    creatorName: record.creatorName,
-    creatorAvatarText: record.creatorAvatarText,
-    priceCoins: record.priceCoins,
-    thumbnailText: record.thumbnailText,
-    status: record.status,
-    salesCount: record.salesCount,
-    createdAt: record.createdAt,
-  };
-}
-
-/** Full detail mapping (summary + description, tags, snapshot, preview). */
-function toDetail(record: ListingRecord): MarketplaceListingDetail {
-  return {
-    ...toSummary(record),
-    description: record.description,
-    tags: [...record.tags],
-    snapshot: record.snapshot,
-    kind: record.kind ?? 'character_card',
-    previewText: record.previewText ?? null,
-    previewImageData: record.previewImageData ?? null,
-    previewMimeType: record.previewMimeType ?? null,
-  };
-}
+// Re-exported for callers that previously reached for the stub-era error type.
+export { InsufficientCreditsError, MarketplaceError };

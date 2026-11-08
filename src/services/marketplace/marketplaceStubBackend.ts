@@ -24,6 +24,7 @@
 import { simulateLatency, simulateTransientFailure } from '../stub/stubBackendUtils';
 import { MarketplaceError } from '../stub/StubServiceError';
 import { generateId } from '../../utils/uuid';
+import type { MarketplaceListingKind } from '../../utils/marketTypes';
 import {
   MARKETPLACE_LISTING_FIXTURES,
   MARKETPLACE_CONTENT_ASSET_FIXTURES,
@@ -63,8 +64,15 @@ export interface ListingRecord {
   snapshot: CharacterSnapshot;
   /** Internal popularity counter (drives the 'popular' sort in the service). */
   salesCount: number;
-  /** Asset family — determines how the delivered asset is built. */
-  kind: 'character_card' | 'text' | 'theme';
+  /**
+   * Asset family — the SIX-KIND wire taxonomy (Phase 09.1, D-MKT-15).
+   *
+   * NOTE: this module is now a TEST FIXTURE ONLY. It is no longer imported by
+   * `MarketplaceService` (the runtime path is `marketplaceCloudBackend`); it is
+   * retained so `__resetForTests()` can seed deterministic records. The legacy
+   * `'text'` value was superseded by `'text_pack'`.
+   */
+  kind: MarketplaceListingKind;
   /** Plain-text payload (the delivered body for kind 'text' / 'theme'). */
   text?: string | null;
   /** Detail-screen teaser (preview context shown before acquisition). */
@@ -117,7 +125,8 @@ function reseed(): void {
       tags: [...seed.tags],
       snapshot: { ...seed.snapshot },
       salesCount: seed.salesCount,
-      kind: seed.kind ?? 'character_card',
+      // Legacy fixture rows say 'text'; the wire supersedes it with 'text_pack'.
+      kind: normalizeSeedKind(seed.kind),
       text: seed.text ?? null,
       previewText: seed.previewText ?? null,
       previewImageData: seed.previewImageData ?? null,
@@ -130,7 +139,7 @@ function reseed(): void {
     contentAssets.set(seed.id, {
       id: seed.id,
       title: seed.title,
-      kind: seed.kind,
+      kind: normalizeSeedKind(seed.kind),
       thumbnailText: seed.thumbnailText ?? null,
       createdAt: seed.createdAt,
       text: seed.text ?? null,
@@ -214,7 +223,7 @@ export async function insertListing(input: {
   priceCoins: number;
   tags: string[];
   snapshot: CharacterSnapshot;
-  kind: 'character_card' | 'text' | 'theme';
+  kind: MarketplaceListingKind;
   text: string | null;
   previewText: string | null;
   sourceProfileId: string | null;
@@ -531,6 +540,17 @@ function assetFromListing(record: ListingRecord): ContentAsset {
     kind: record.kind,
     text: record.text ?? null,
   };
+}
+
+/**
+ * Normalise a fixture's legacy kind onto the six-kind wire taxonomy.
+ * The pre-09.1 fixtures still say `'text'`, which `text_pack` supersedes.
+ */
+function normalizeSeedKind(
+  kind: 'character_card' | 'text' | 'theme' | undefined,
+): MarketplaceListingKind {
+  if (kind === 'text') return 'text_pack';
+  return kind ?? 'character_card';
 }
 
 /** Build a library entry wrapping the listing's derived asset. */
