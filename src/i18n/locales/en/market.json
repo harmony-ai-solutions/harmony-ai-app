@@ -217,6 +217,8 @@
 
   "assetLoadFailed": "Couldn't load this item",
   "assetLoadFailedHint": "The download link may have expired. Try again.",
+  "assetKindUnknownTitle": "We couldn't determine this item's type",
+  "assetKindUnknownHint": "This item's type isn't recorded for this download. Try again, or open it from My Library.",
   "assetSectionEntries": "Entries",
   "assetSectionImages": "Images",
   "assetSectionVoiceConfig": "Voice configuration",

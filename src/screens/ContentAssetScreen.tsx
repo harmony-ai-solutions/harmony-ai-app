@@ -79,7 +79,7 @@ const APPLICABLE_KINDS = new Set([
 export const ContentAssetScreen: React.FC = () => {
   const navigation = useNavigation<any>();
   const route = useRoute<RouteParams>();
-  const { entryId } = route.params;
+  const { entryId, kind: routeKind, title: routeTitle } = route.params;
   const { t } = useTranslation('market');
   const { theme } = useAppTheme();
   const { showToast } = useToast();
@@ -90,22 +90,69 @@ export const ContentAssetScreen: React.FC = () => {
   const [decoded, setDecoded] = useState<DecodedAsset | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
+  /** No kind could be established from the route, the asset, or the library. */
+  const [kindUnresolved, setKindUnresolved] = useState(false);
   const [applyOpen, setApplyOpen] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     setLoadError(false);
+    setKindUnresolved(false);
     try {
       const asset = await getContentAsset(entryId);
-      setEntry(asset);
       if (!asset.text) {
         // No presigned URL on the response: the body genuinely is not available
         // to this caller, which is not an error state — the screen still renders
         // the asset metadata and the kind's empty body.
+        setEntry(asset);
         setDecoded(null);
         return;
       }
-      const result = await fetchAndDecodeAsset(asset.kind, asset.text);
+
+      // ── Resolve the kind, in order of authority ────────────────────────
+      //
+      //  1. the ROUTE (the library put it there — see MyLibraryScreen)
+      //  2. the ASSET response (only the stub ever populates this)
+      //  3. the LIBRARY record, looked up by entryId
+      //
+      // The presigned asset endpoint returns only {url, expiresAt}, so a
+      // deep link or a pre-existing entry lands here without a kind. A guessed
+      // default is EXACTLY the bug this replaces: it silently decoded text
+      // packs / themes / voices / presets as character cards (creating a junk
+      // profile on apply). When nothing resolves, say so — never guess.
+      let kind = routeKind ?? asset.kind;
+
+      let libraryTitle = '';
+      if (!kind || !(routeTitle ?? asset.title)) {
+        try {
+          const library = await getLibrary();
+          const record = library.find(e => e.asset.id === entryId);
+          if (!kind) kind = record?.asset.kind;
+          libraryTitle = record?.title ?? '';
+        } catch {
+          // A failed library read only removes a fallback — it is not fatal.
+        }
+      }
+
+      if (!kind) {
+        // Honest dead end: we cannot name this item's family, so we must not
+        // render a body for it. The entry metadata is still shown.
+        setEntry({
+          ...asset,
+          title: routeTitle ?? asset.title ?? libraryTitle,
+        });
+        setDecoded(null);
+        setKindUnresolved(true);
+        return;
+      }
+
+      setEntry({
+        ...asset,
+        kind,
+        title: routeTitle || asset.title || libraryTitle,
+      });
+
+      const result = await fetchAndDecodeAsset(kind, asset.text);
       setDecoded(result);
     } catch {
       // A failed read never leaves a previously decoded body on screen.
@@ -115,7 +162,7 @@ export const ContentAssetScreen: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [entryId]);
+  }, [entryId, routeKind, routeTitle]);
 
   React.useEffect(() => {
     void load();
@@ -199,8 +246,35 @@ export const ContentAssetScreen: React.FC = () => {
     );
   }
 
-  const kindLabel = t(listingKindLabelKey(entry.kind));
-  const canApply = APPLICABLE_KINDS.has(entry.kind);
+  if (kindUnresolved || !entry.kind) {
+    // HONEST DEAD END. The wire carries no kind, the route carried none, and
+    // the library lookup could not name one. Rendering a body here would mean
+    // guessing — and a guess is what produced junk characters on apply.
+    return (
+      <ThemedView variant="base" style={styles.flex}>
+        <ScreenHeader title={entry.title || t('myLibrary')} onBack={() => navigation.goBack()} />
+        <ThemedEmptyState
+          icon="help-circle-outline"
+          title={t('assetKindUnknownTitle')}
+          subtitle={t('assetKindUnknownHint')}
+          action={
+            <ThemedButton
+              label={t('retryAction')}
+              variant="secondary"
+              icon="reload"
+              onPress={() => void load()}
+            />
+          }
+        />
+      </ThemedView>
+    );
+  }
+
+  // Past the guard above, `entry.kind` is a real kind. Bind it once so the
+  // render body below never has to re-narrow.
+  const kind = entry.kind;
+  const kindLabel = t(listingKindLabelKey(kind));
+  const canApply = APPLICABLE_KINDS.has(kind);
 
   return (
     <ThemedView variant="base" style={styles.flex}>
@@ -216,7 +290,7 @@ export const ContentAssetScreen: React.FC = () => {
         </View>
 
         <AssetBody
-          kind={entry.kind}
+          kind={kind}
           decoded={decoded}
           t={t}
           kindLabel={kindLabel}
@@ -233,9 +307,9 @@ export const ContentAssetScreen: React.FC = () => {
         />
         {canApply ? (
           <ThemedButton
-            label={applyButtonLabel(entry.kind, t)}
+            label={applyButtonLabel(kind, t)}
             variant="secondary"
-            icon={applyButtonIcon(entry.kind)}
+            icon={applyButtonIcon(kind)}
             onPress={() => setApplyOpen(true)}
             style={styles.actionBtn}
           />
@@ -251,7 +325,7 @@ export const ContentAssetScreen: React.FC = () => {
 
       <ApplyImportSheet
         visible={applyOpen}
-        kind={entry.kind}
+        kind={kind}
         title={entry.title}
         decoded={decoded}
         onClose={() => setApplyOpen(false)}

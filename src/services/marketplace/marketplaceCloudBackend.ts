@@ -652,11 +652,18 @@ export async function removeLibraryEntry(entryId: string): Promise<void> {
  * not the listing id. The server mints the presigned GET only AFTER the
  * ownership check, and the URL lives only in this body.
  *
- * The seam's `ContentAsset` return type predates the presign model and expects
- * decoded payload fields. The honest mapping is to surface the URL as `text`
- * (the screen renders it as a link/copyable string) and carry the expiry in
- * `thumbnailText` — inventing payload bytes here would fabricate content the
- * caller may not be entitled to. The screen-level rework is plan 09.1-10.
+ * ── WHY kind/title ARE ABSENT HERE ───────────────────────────────────────
+ *
+ * `AssetResponse` is `{url, expiresAt}` on the wire (assets.go). The presigned
+ * endpoint deliberately carries NEITHER the kind nor the listing title: both
+ * live on the ownership/library row, not on the asset response.
+ *
+ * This function therefore returns `kind: undefined` and `title: ''`. It must
+ * NEVER fabricate a kind — a hardcoded `'character_card'` here made every
+ * non-card asset decode as a character card (creating a junk profile on apply)
+ * and made image packs undecodable. Callers carry the kind down the route from
+ * `getLibrary`; `ContentAssetScreen` falls back to a by-entryId library lookup
+ * and shows an honest unknown-kind state when even that cannot resolve one.
  */
 export async function getContentAsset(id: string): Promise<ContentAsset> {
   try {
@@ -665,7 +672,8 @@ export async function getContentAsset(id: string): Promise<ContentAsset> {
     return {
       id,
       title: '',
-      kind: 'character_card',
+      // Honest absence: the wire has no kind. See getLibrary for the real one.
+      kind: undefined,
       snapshot: null,
       text: data.url,
       thumbnailText: data.expiresAt,

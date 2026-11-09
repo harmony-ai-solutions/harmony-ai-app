@@ -219,8 +219,17 @@ export interface AcquireResult {
 export interface ContentAsset {
   id: string;
   title: string;
-  /** Asset family — determines which payload field is populated. */
-  kind: MarketplaceListingKind;
+  /**
+   * Asset family — which payload shape the body decodes as.
+   *
+   * OPTIONAL BY THE WIRE, and deliberately so: the presigned asset endpoint
+   * (`GET /v1/marketplace/assets/{id}`) returns only `{url, expiresAt}`. The
+   * kind lives on the OWNERSHIP/LIBRARY row, which `getLibrary` populates.
+   * `getContentAsset` therefore returns `undefined` here rather than guessing —
+   * a guessed kind silently decoded text packs / themes / voices / presets as
+   * character cards and created junk profiles on apply.
+   */
+  kind?: MarketplaceListingKind;
   /** Frozen character-card payload (kind === 'character_card'). */
   snapshot?: CharacterSnapshot | null;
   /**

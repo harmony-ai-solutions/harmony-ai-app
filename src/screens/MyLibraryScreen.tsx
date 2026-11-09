@@ -105,7 +105,16 @@ export const MyLibraryScreen: React.FC = () => {
             acquiredKind={item.kind}
             acquiredLabel={new Date(item.acquiredAt).toLocaleDateString()}
             t={t}
-            onPress={() => navigation.navigate('ContentAsset', { entryId: item.asset.id })}
+            onPress={() =>
+              // Carry the delivered kind AND the listing title into the route:
+              // the presigned asset endpoint returns only {url, expiresAt}, so
+              // the screen cannot recover either one from its own data path.
+              navigation.navigate('ContentAsset', {
+                entryId: item.asset.id,
+                kind: item.asset.kind,
+                title: item.title,
+              })
+            }
           />
         )}
       />

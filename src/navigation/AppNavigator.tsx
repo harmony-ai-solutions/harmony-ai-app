@@ -33,6 +33,7 @@ import { BackupSettingsScreen } from '../screens/settings/BackupSettingsScreen';
 import { RestoreOnboardingScreen } from '../screens/setup/RestoreOnboardingScreen';
 import { RestoreOfferScreen } from '../screens/setup/RestoreOfferScreen';
 import type { RestoreOffer } from '../services/backup/restoreOnboarding';
+import type { MarketplaceListingKind } from '../utils/marketTypes';
 import { IOSLifecycleInfoScreen } from '../screens/settings/IOSLifecycleInfoScreen';
 import { HelpSupportSettingsScreen } from '../screens/settings/HelpSupportSettingsScreen';
 import { EngineLogScreen } from '../screens/settings/EngineLogScreen';
@@ -175,8 +176,16 @@ export type RootStackParamList = {
   MyLibrary: undefined;
   /** Marketplace — the user's published items */
   MyListings: undefined;
-  /** Content asset viewer (read / copy / apply / remove) */
-  ContentAsset: { entryId: string };
+  /**
+   * Content asset viewer (read / copy / apply / remove).
+   *
+   * `kind` and `title` are CARRIED BY THE CALLER because the presigned asset
+   * endpoint returns only `{url, expiresAt}` — it deliberately carries neither
+   * (the ownership/library row owns them). Optional so a deep link or a
+   * pre-existing entry still routes; the screen then resolves the kind from the
+   * library record and shows an honest unknown-kind state when it cannot.
+   */
+  ContentAsset: { entryId: string; kind?: MarketplaceListingKind; title?: string };
   /**
    * Buy Bits — the coin top-up surface (plan 09-12, D-PAY-32).
    * `orderRef` is set when returning from a browser (sideload) checkout so the

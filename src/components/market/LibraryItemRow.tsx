@@ -31,8 +31,12 @@ interface LibraryItemRowProps {
    * Delivered asset kind — the SIX-KIND wire taxonomy (Phase 09.1, D-MKT-15).
    * The legacy `'text'` value is tolerated because pre-09.1 library rows
    * persisted it; `contentKindIcon` renders it as a `text_pack`.
+   *
+   * Optional because `ContentAsset.kind` is optional on the seam (the presigned
+   * asset endpoint carries no kind). A library row that genuinely cannot name
+   * its kind renders the title with NO kind label rather than a guessed one.
    */
-  kind: MarketplaceListingKind | 'text';
+  kind?: MarketplaceListingKind | 'text';
   /** How the entry was obtained (badge). */
   acquiredKind?: LibraryAcquisitionKind;
   /** Secondary line under the title (usually the acquisition date). */
@@ -60,10 +64,11 @@ export const LibraryItemRow: React.FC<LibraryItemRowProps> = ({
   if (!theme) return null;
   const accent = theme.colors.accent.primary;
 
-  const kindKey = listingKindLabelKey(
-    (kind === 'text' ? 'text_pack' : kind) as MarketplaceListingKind,
-  );
-  const kindLabel = t?.(kindKey) ?? '';
+  const resolvedKind = kind === 'text' ? 'text_pack' : kind;
+  // Never guess a family. An unresolvable kind renders no label at all — an
+  // empty string is honest; "Characters" would not be.
+  const kindKey = resolvedKind ? listingKindLabelKey(resolvedKind) : '';
+  const kindLabel = kindKey ? (t?.(kindKey) ?? '') : '';
   const badgeLabel = t?.(acquisitionBadgeKey(acquiredKind)) ?? '';
 
   return (
@@ -81,7 +86,12 @@ export const LibraryItemRow: React.FC<LibraryItemRowProps> = ({
           ]}
         >
           <View style={[styles.iconWrap, { backgroundColor: hexToRgba(accent, 0.14) }]}>
-            <Icon name={contentKindIcon(kind)} size={20} color={accent} />
+            {/* No kind → a neutral package glyph, never a family icon we cannot justify. */}
+            <Icon
+              name={resolvedKind ? contentKindIcon(resolvedKind) : 'package-variant-closed'}
+              size={20}
+              color={accent}
+            />
           </View>
 
           <View style={styles.body}>
