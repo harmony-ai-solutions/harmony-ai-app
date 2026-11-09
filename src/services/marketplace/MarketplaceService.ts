@@ -72,6 +72,17 @@ export interface CharacterSnapshot {
 
 export type MarketplaceListingStatus = 'active' | 'pending' | 'removed';
 
+/**
+ * Why a listing was removed, as the wire reports it to its creator
+ * (D-MKT-08). `code` is the CLOSED machine vocabulary the moderation path
+ * stores (`sexual_content`, `copyright`, `account_deleted`, …) — never
+ * free text. `note` is the moderator's optional explanation.
+ */
+export interface ListingRemovalReason {
+  code: string;
+  note?: string;
+}
+
 /** Public market-feed card (the wire summary shape). */
 export interface MarketplaceListingSummary {
   id: string;
@@ -87,6 +98,12 @@ export interface MarketplaceListingSummary {
   salesCount: number;
   /** ISO 8601 timestamp. */
   createdAt: string;
+  /**
+   * CREATOR-ONLY, and only on the My-Listings response: present when the
+   * listing was removed (or flagged into `pending`) with a recorded reason.
+   * Absent — not empty — when there was no reason to record.
+   */
+  removalReason?: ListingRemovalReason | null;
 }
 
 /**
@@ -115,6 +132,12 @@ export interface MarketplaceListingDetail extends MarketplaceListingSummary {
   previewImageData?: string | null;
   /** MIME type of `previewImageData`. */
   previewMimeType?: string | null;
+  /**
+   * Plain URL of the public preview image. This is what the wire actually
+   * serves (`previewImageUrl`, composed from the public preview key); the
+   * base64 pair above is the legacy shape and stays null on a cloud read.
+   */
+  previewImageUrl?: string | null;
 }
 
 /** Query options for the public feed. */

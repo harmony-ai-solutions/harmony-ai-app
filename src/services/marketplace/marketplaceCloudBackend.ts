@@ -44,6 +44,7 @@ import type {
   AcquireResult,
   CharacterSnapshot,
   ContentAsset,
+  ListingRemovalReason,
   ListingUpdateChanges,
   MarketplaceListingDetail,
   MarketplaceListingQuery,
@@ -162,6 +163,8 @@ interface WireSummary {
   previewImageUrl?: string;
   createdAt: string;
   updatedAt?: string;
+  /** Creator-only. Absent when the listing carries no recorded reason. */
+  removalReason?: { code?: string; note?: string } | null;
 }
 
 /** The wire detail additionally carries the owner-only (often absent) fields. */
@@ -235,7 +238,25 @@ function toSummary(wire: WireSummary): MarketplaceListingSummary {
     kind: toKind(wire.kind),
     salesCount: wire.salesCount ?? 0,
     createdAt: wire.createdAt,
+    removalReason: toRemovalReason(wire.removalReason),
   };
+}
+
+/**
+ * Narrow the creator-only `removalReason` object.
+ *
+ * Returns `null` when the field is absent or carries no usable code — the
+ * manager row then renders its neutral "reason unavailable" line rather than
+ * inventing a reason. `note` is preserved verbatim when present.
+ */
+function toRemovalReason(
+  raw: { code?: string; note?: string } | null | undefined,
+): ListingRemovalReason | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const code = typeof raw.code === 'string' ? raw.code.trim() : '';
+  if (!code) return null;
+  const note = typeof raw.note === 'string' ? raw.note : undefined;
+  return { code, note };
 }
 
 /**
@@ -255,10 +276,13 @@ function toDetail(wire: WireDetail): MarketplaceListingDetail {
     kind: toKind(wire.kind),
     previewText: wire.previewText ?? null,
     // The wire exposes a public `previewImageUrl` (a plain URL composed from the
-    // public preview key), not base64. The detail shape's `previewImageData`
-    // expects base64, so it stays null and the URL is surfaced separately.
+    // public preview key), NOT base64 — so the URL is surfaced on
+    // `previewImageUrl` and the base64 pair stays null. The detail screen
+    // renders the URL directly and falls back to the icon tile when absent
+    // (E14 partial-preview rule: no broken image frame).
     previewImageData: null,
     previewMimeType: null,
+    previewImageUrl: wire.previewImageUrl ?? null,
   };
 }
 

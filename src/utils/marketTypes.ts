@@ -224,6 +224,49 @@ export function formatCoinPrice(price: number): string {
   return Number.isInteger(n) ? String(n) : n.toFixed(2);
 }
 
+// ── Moderation reason vocabulary (D-MKT-08 + D-MKT-19) ───────────────────
+//
+// The CLOSED set of machine codes the moderation path stores and the portal
+// renders. The app resolves a code to a label through this table; anything
+// outside it is NOT guessed at — the caller renders the neutral
+// `reasonUnavailable` line instead of echoing a raw code to the user.
+
+/** Every reason code the moderation path can record. */
+export const MODERATION_REASON_CODES = [
+  'sexual_content',
+  'harassment',
+  'hate_speech',
+  'violence',
+  'illegal_activity',
+  'copyright',
+  'spam_or_misleading',
+  'not_correctly_tagged',
+  'other',
+  // Removal-only (D-MKT-19, admin/GDPR path).
+  'account_deleted',
+] as const;
+
+export type ModerationReasonCode = (typeof MODERATION_REASON_CODES)[number];
+
+/**
+ * The i18n key (inside `market`) for a reason code, or `null` when the code is
+ * outside the closed vocabulary.
+ *
+ * Returning null is the point: a code we do not know is an unexpected wire
+ * value, and rendering it verbatim would put internal jargon in front of a
+ * creator. The caller shows its neutral fallback instead.
+ */
+export function moderationReasonLabelKey(code: string | null | undefined): string | null {
+  if (!code) return null;
+  const normalized = code.trim().toLowerCase();
+  if (!(MODERATION_REASON_CODES as readonly string[]).includes(normalized)) return null;
+  const pascal = normalized
+    .split('_')
+    .map(part => part.charAt(0).toUpperCase() + part.slice(1))
+    .join('');
+  return `reason${pascal}`;
+}
+
 // ── Frozen per-kind payload shapes (KIND-SCHEMAS) ────────────────────────
 //
 // These model the `payload` object the server validates per kind. They are the

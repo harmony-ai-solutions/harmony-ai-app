@@ -1,10 +1,26 @@
 /**
  * MarketplaceItemDetailScreen — preview any marketplace listing and Acquire it
- * (Buy for N SOULs or Get Free). The stub marketplace delivers a content asset
- * into the library on success (My Library); there is no local character clone
- * materialization — acquisition is honest: owned state flips ONLY on success.
+ * (Buy for N Bits or Get Free).
+ *
+ * ══ THE LOCKED-PREVIEW CONTRACT (E14, D-MKT-10) ══════════════════════════
+ *
+ * `snapshot` is `CharacterSnapshot | null` and the ABSENCE IS MEANINGFUL: the
+ * backend populates it for the CREATOR only. A buyer and a stranger get the
+ * preview fields and nothing else. This screen must therefore never assume the
+ * card exists:
+ *
+ *   • It renders name + avatar + description + `previewText` + preview image,
+ *     all of which are public.
+ *   • It renders WHICHEVER preview fields exist — a text-only teaser is fine, an
+ *     image-only listing is fine, neither is fine (name/avatar/description plus
+ *     the unlock hint). It never renders an empty media frame or a broken image
+ *     placeholder implying hidden content sits one tap away.
+ *   • A missing/forbidden listing renders the existing honest not-found error,
+ *     never a locked shell with fabricated preview.
+ *
+ * `previewImageUrl` is a plain URL on the wire; `previewImageData` (base64) is
+ * the legacy shape and is null on a cloud read. Either one is enough to render.
  */
-
 import React, { useCallback, useState } from 'react';
 import {
   View,
@@ -23,6 +39,7 @@ import { useAppAlert } from '../contexts/AppAlertContext';
 import { ThemedView } from '../components/themed/ThemedView';
 import { ScreenHeader } from '../components/themed/ScreenHeader';
 import { ThemedButton } from '../components/themed/ThemedButton';
+import { ThemedEmptyState } from '../components/themed/ThemedEmptyState';
 import { FreeBadge } from '../components/market/FreeBadge';
 import { hexToRgba } from '../utils/colorUtils';
 import { createDataURL } from '../database/base64';
@@ -39,11 +56,34 @@ import {
   hasWebUpgrade,
   openManageSubscription,
 } from '../services/payments/paymentActions';
-import { itemTypeIcon, formatCoinPrice } from '../utils/marketTypes';
+import {
+  formatCoinPrice,
+  listingKindIcon,
+  listingKindLabelKey,
+} from '../utils/marketTypes';
 import { purchasesEnabled } from '../services/variant/purchaseAccess';
 import type { RootStackParamList } from '../navigation/AppNavigator';
 
 type RouteParams = RouteProp<RootStackParamList, 'MarketplaceItemDetail'>;
+
+/**
+ * Resolve the URL/URI to hand an `<Image>` for the listing's preview, or null.
+ *
+ * Handles BOTH shapes and never fabricates one: a plain URL (cloud wire), a
+ * base64 pair (legacy), or a data URL already embedded in the base64 field.
+ */
+function previewImageSource(listing: MarketplaceListingDetail): string | null {
+  if (listing.previewImageUrl && listing.previewImageUrl.trim()) {
+    return listing.previewImageUrl;
+  }
+  const data = listing.previewImageData;
+  if (!data || !data.trim()) return null;
+  if (data.startsWith('data:')) return data;
+  if (listing.previewMimeType && listing.previewMimeType.trim()) {
+    return createDataURL(data, listing.previewMimeType);
+  }
+  return null;
+}
 
 export const MarketplaceItemDetailScreen: React.FC = () => {
   const navigation = useNavigation<any>();
@@ -63,32 +103,34 @@ export const MarketplaceItemDetailScreen: React.FC = () => {
   const [owned, setOwned] = useState(false);
   const [isSeller, setIsSeller] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [notFound, setNotFound] = useState(false);
   const [acquiring, setAcquiring] = useState(false);
 
   const load = useCallback(async () => {
+    setLoading(true);
+    setNotFound(false);
     try {
       const detail = await getListing(listingId);
       setListing(detail);
-      // Owned state is derived honestly from the stub library (never assumed).
+      // Owned state is derived honestly from the library (never assumed).
       const library = await getLibrary();
       setOwned(library.some(e => e.listingId === listingId));
       const mine = await getMyListings();
       setIsSeller(mine.some(l => l.id === listingId));
     } catch (err) {
+      // Missing / forbidden → the honest not-found state. A locked shell with a
+      // fabricated preview is exactly what E14 forbids.
       setListing(null);
+      setNotFound(true);
     } finally {
       setLoading(false);
     }
   }, [listingId]);
 
   React.useEffect(() => {
-    load();
+    void load();
   }, [load]);
 
-  /**
-   * Open the Buy-Bits surface, handing over the 402 payload so the screen can
-   * cite the real remaining balance and offer the web upgrade when one exists.
-   */
   const openBuyCoins = useCallback(
     (quota?: { coinsAvailable: number; upgradeUrl: string } | null) => {
       navigation.navigate('BuyCoins', quota ? { quota } : undefined);
@@ -105,29 +147,10 @@ export const MarketplaceItemDetailScreen: React.FC = () => {
       // gone by construction.
       setOwned(true);
       showToast(t('acquireSuccess').replace('{{name}}', listing.title));
-      // Non-character listings (text/theme — no frozen card to materialize)
-      // deliver a content asset straight into MyLibrary — keep that honest
-      // post-acquire navigation. `kind` is the wire truth; the snapshot-null
-      // check is a defensive fallback for older shapes.
-      if (listing.kind ? listing.kind !== 'character_card' : !listing.snapshot) {
-        navigation.navigate('MyLibrary');
-        return;
-      }
-      // Character acquisitions would deep-link to the materialized profile.
-      // TODO(backend): when the marketplace backend materializes acquired
-      // character cards into local profiles
-      // (20-Backend-Concept-Marketplace-Profile.md §7), restore post-acquire
-      // deep-linking to the AI profile:
-      //   navigation.navigate('AIProfile', { profileId: outcome.profileId });
-      // (The future backend acquire returns the materialized profileId; the
-      // stub's AcquireResult only carries deliveredEntryId/deliveredAssetId.)
-      // Until then, character copies land in MyLibrary like every other asset.
+      // Deliveries land in MyLibrary for every kind (the app has no
+      // materialized-profile deep link yet).
       navigation.navigate('MyLibrary');
     } catch (err) {
-      // 402 quota_exceeded (plan 09-02 contract): title 'Not enough Bits', body
-      // citing the REMAINING balance (which may be NEGATIVE post-clawback), and
-      // a primary 'Buy Bits' CTA into BuyCoinsScreen. The web upgradeUrl is
-      // offered instead when the backend supplies one.
       const quota = flowFromQuotaError(err);
       if (quota) {
         const buttons: { text: string; onPress?: () => void; style?: 'cancel' }[] = [];
@@ -169,7 +192,10 @@ export const MarketplaceItemDetailScreen: React.FC = () => {
           .replace('{{priceText}}', `${formatCoinPrice(listing.priceCoins)} Bits`),
         [
           { text: t('buyCancel'), style: 'cancel' },
-          { text: t('acquireConfirm').replace('{{price}}', formatCoinPrice(listing.priceCoins)), onPress: doAcquire },
+          {
+            text: t('acquireConfirm').replace('{{price}}', formatCoinPrice(listing.priceCoins)),
+            onPress: doAcquire,
+          },
         ],
         { icon: 'storefront-outline', blockBackdropDismiss: true },
       );
@@ -177,6 +203,7 @@ export const MarketplaceItemDetailScreen: React.FC = () => {
     }
     await doAcquire();
   };
+
   if (!theme) return null;
   const accent = theme.colors.accent.primary;
   const baseHex = theme.colors.background.base;
@@ -192,31 +219,48 @@ export const MarketplaceItemDetailScreen: React.FC = () => {
     );
   }
 
-  if (!listing) {
+  if (notFound || !listing) {
     return (
       <ThemedView variant="base" style={styles.container}>
         <ScreenHeader title={t('title')} onBack={() => navigation.goBack()} />
-        <View style={styles.centered}>
-          <Text style={{ color: theme.colors.text.muted }}>{t('noListingsTitle')}</Text>
-        </View>
+        <ThemedEmptyState
+          icon="storefront-outline"
+          title={t('noListingsTitle')}
+          subtitle={t('noResultsHint')}
+          action={
+            <ThemedButton
+              label={t('retryAction')}
+              variant="secondary"
+              icon="reload"
+              onPress={() => void load()}
+            />
+          }
+        />
       </ThemedView>
     );
   }
 
-  const typeIcon = itemTypeIcon('character'); // stub feed = character cards
+  const kind = listing.kind ?? 'character_card';
+  const kindIcon = listingKindIcon(kind);
+  const kindLabel = t(listingKindLabelKey(kind));
   const priceText = listing.priceCoins > 0 ? formatCoinPrice(listing.priceCoins) : t('priceFree');
   const isFree = listing.priceCoins === 0;
+  const imageUri = previewImageSource(listing);
+
+  // The unlock hint applies to a PAID, unowned listing only. `snapshot` plays no
+  // part in it: the absence of the card is the normal, expected state.
+  const showUnlockHint = !owned && listing.priceCoins > 0 && canPurchase;
 
   return (
     <ThemedView variant="base" style={styles.container}>
       <ScreenHeader
         title={listing.title}
-        subtitle={t('itemTypeCharacter')}
+        subtitle={kindLabel}
         onBack={() => navigation.goBack()}
       />
 
       <ScrollView contentContainerStyle={[styles.content, { paddingBottom: safeBottom + 120 }]}>
-        {/* Preview */}
+        {/* ── Preview card ─────────────────────────────────────────────── */}
         <View
           style={[
             styles.previewCard,
@@ -224,55 +268,51 @@ export const MarketplaceItemDetailScreen: React.FC = () => {
           ]}
         >
           <View style={[styles.previewMedia, { borderColor: hexToRgba(accent, 0.3) }]}>
-            {listing.previewImageData && listing.previewMimeType ? (
-              <Image
-                source={{
-                  uri: createDataURL(listing.previewImageData, listing.previewMimeType),
-                }}
-                style={styles.previewImage}
-                resizeMode="cover"
-              />
+            {imageUri ? (
+              <Image source={{ uri: imageUri }} style={styles.previewImage} resizeMode="cover" />
             ) : (
+              // No preview image at all → the kind icon tile. This is a complete
+              // representation, not a placeholder for withheld content.
               <View style={[styles.previewIcon, { backgroundColor: hexToRgba(accent, 0.14) }]}>
-                <Icon name={typeIcon} size={40} color={accent} />
+                <Icon name={kindIcon} size={40} color={accent} />
               </View>
             )}
-            {/* Type tag overlay */}
+            {/* Kind tag always over the card media */}
             <View style={[styles.typeTag, { backgroundColor: 'rgba(11,11,16,0.78)' }]}>
-              <Icon name={typeIcon} size={11} color={accent} />
-              <Text style={[styles.typeTagText, { color: accent }]}>
-                {t('itemTypeCharacter')}
-              </Text>
+              <Icon name={kindIcon} size={11} color={accent} />
+              <Text style={[styles.typeTagText, { color: accent }]}>{kindLabel}</Text>
             </View>
           </View>
           <Text style={[styles.price, { color: listing.priceCoins > 0 ? accent : '#2ea043' }]}>
             {priceText}
           </Text>
           {isFree ? <FreeBadge label={t('listFree')} /> : null}
+          {listing.creatorName ? (
+            <Text style={[styles.creator, { color: theme.colors.text.muted }]} numberOfLines={1}>
+              {listing.creatorName}
+            </Text>
+          ) : null}
         </View>
 
-        {/* Description (the stub detail's full text) */}
+        {/* ── Description (public on every listing) ────────────────────── */}
         {listing.description ? (
           <Text style={[styles.summary, { color: theme.colors.text.primary }]}>
             {listing.description}
           </Text>
         ) : null}
 
-        {/* Tags */}
-        {listing.tags.length > 0 && (
+        {/* ── Tags ─────────────────────────────────────────────────────── */}
+        {listing.tags.length > 0 ? (
           <View style={styles.tags}>
-            {listing.tags.slice(0, 6).map((tag: string) => (
-              <View
-                key={tag}
-                style={[styles.tag, { borderColor: hexToRgba(accent, 0.3) }]}
-              >
+            {listing.tags.slice(0, 6).map(tag => (
+              <View key={tag} style={[styles.tag, { borderColor: hexToRgba(accent, 0.3) }]}>
                 <Text style={[styles.tagText, { color: theme.colors.text.muted }]}>{tag}</Text>
               </View>
             ))}
           </View>
-        )}
+        ) : null}
 
-        {/* Preview text / unlock hint (paid teaser shown before acquisition) */}
+        {/* ── Preview text / unlock hint (public teaser) ───────────────── */}
         {listing.previewText ? (
           <View
             style={[
@@ -280,16 +320,22 @@ export const MarketplaceItemDetailScreen: React.FC = () => {
               { backgroundColor: hexToRgba(baseHex, 0.4), borderColor: hexToRgba(accent, 0.2) },
             ]}
           >
-            <Text style={[{ color: theme.colors.text.muted, fontSize: 14 }]}>
+            <Text style={[styles.previewText, { color: theme.colors.text.muted }]}>
               {listing.previewText}
-              {!owned && listing.priceCoins > 0 ? '…' : ''}
+              {showUnlockHint ? '…' : ''}
             </Text>
-            {!owned && listing.priceCoins > 0 && canPurchase ? (
+            {showUnlockHint ? (
               <Text style={[styles.unlockHint, { color: theme.colors.text.disabled }]}>
                 {t('unlockHint')}
               </Text>
             ) : null}
           </View>
+        ) : showUnlockHint ? (
+          // No teaser text — the hint still stands on its own rather than being
+          // swallowed by a missing block.
+          <Text style={[styles.unlockHint, styles.unlockHintAlone, { color: theme.colors.text.disabled }]}>
+            {t('unlockHint')}
+          </Text>
         ) : null}
 
         <Text style={[styles.meta, { color: theme.colors.text.muted }]}>
@@ -297,8 +343,7 @@ export const MarketplaceItemDetailScreen: React.FC = () => {
         </Text>
       </ScrollView>
 
-      {/* Sticky acquire bar — hidden in store builds for a PAID, unowned item
-          (purchases are disabled at launch); owned and free items keep it. */}
+      {/* Sticky acquire bar — hidden in store builds for a PAID, unowned item. */}
       {owned || isFree || canPurchase ? (
         <View style={[styles.acquireBar, { paddingBottom: safeBottom + 12 }]}>
           {owned ? (
@@ -393,6 +438,10 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     marginBottom: 6,
   },
+  creator: {
+    fontSize: 12,
+    marginTop: 6,
+  },
   summary: {
     fontSize: 15,
     lineHeight: 22,
@@ -417,10 +466,14 @@ const styles = StyleSheet.create({
     padding: 14,
     marginBottom: 12,
   },
+  previewText: { fontSize: 14, lineHeight: 20 },
   unlockHint: {
     marginTop: 8,
     fontSize: 12,
     fontStyle: 'italic',
+  },
+  unlockHintAlone: {
+    marginBottom: 12,
   },
   meta: {
     fontSize: 13,
