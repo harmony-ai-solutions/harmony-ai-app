@@ -1,22 +1,33 @@
 /**
- * ContentAssetScreen — read a collected text/structured asset, copy it,
- * apply it to one of your characters, or remove it from the library.
+ * ContentAssetScreen — read a delivered library asset, render its per-kind body,
+ * copy it, apply/import it, or hide it from the library.
  *
- * Data path: MarketplaceService.getContentAsset(id) (in-memory stub). The
- * apply-to-character flow targets the local character repos directly — it
- * never needed the doomed content_library sidecar table.
+ * ── Data path ────────────────────────────────────────────────────────────
+ *
+ * Two steps, because the seam returns a PRESIGNED URL and not bytes
+ * (plan 09.1-09 deviation 7; KIND-SCHEMAS A8 / D-MKT-04):
+ *
+ *   1. getContentAsset(entryId) → ContentAsset whose `text` is the URL
+ *   2. fetch(url) → JSON body → decode per kind (utils/marketAssetPayload)
+ *
+ * The URL is short-lived. An expired link surfaces as an honest error with a
+ * retry that re-mints it, never as an empty asset pretending to be empty.
+ *
+ * ── What is NOT here ─────────────────────────────────────────────────────
+ *
+ * The legacy `applyToCharacter` handler wrote `entry.text` into a character's
+ * DESCRIPTION field. That write is GONE (CONTEXT deferred list: "Legacy
+ * free-form 'text' apply-to-character mapping — superseded by structured pack
+ * kinds with real apply flows"). Applying is now per-kind and lives in
+ * ApplyImportSheet.
+ *
+ * ── Soft-hide ────────────────────────────────────────────────────────────
+ *
+ * `removeLibraryEntry` sets `hidden_at` (KIND-SCHEMAS A5). Ownership and asset
+ * access SURVIVE. The copy therefore says "hide", never "refund" or "revoke".
  */
 import React, { useCallback, useState } from 'react';
-import {
-  View,
-  Text,
-  ScrollView,
-  StyleSheet,
-  ActivityIndicator,
-  Modal,
-  Pressable,
-  FlatList,
-} from 'react-native';
+import { View, Text, ScrollView, StyleSheet, ActivityIndicator } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { useNavigation, useRoute, RouteProp } from '@react-navigation/native';
 import Clipboard from '@react-native-clipboard/clipboard';
@@ -27,6 +38,7 @@ import { useAppAlert } from '../contexts/AppAlertContext';
 import { ThemedView } from '../components/themed/ThemedView';
 import { ScreenHeader } from '../components/themed/ScreenHeader';
 import { ThemedButton } from '../components/themed/ThemedButton';
+import { ThemedEmptyState } from '../components/themed/ThemedEmptyState';
 import { hexToRgba } from '../utils/colorUtils';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
@@ -36,13 +48,33 @@ import {
   type ContentAsset,
 } from '../services/marketplace/MarketplaceService';
 import {
-  getUserCharacterProfiles,
-  getCharacterProfile,
-  updateCharacterProfile,
-} from '../database/repositories';
+  fetchAndDecodeAsset,
+  type DecodedAsset,
+} from '../utils/marketAssetPayload';
+import {
+  CharacterCardBody,
+  ImagePackBody,
+  InferencePresetBody,
+  TextPackBody,
+  ThemeBody,
+  UndecodableBody,
+  VoiceDesignBody,
+} from '../components/market/AssetDetailBodies';
+import { ApplyImportSheet } from '../components/market/ApplyImportSheet';
+import { listingKindLabelKey } from '../utils/marketTypes';
 import type { RootStackParamList } from '../navigation/AppNavigator';
 
 type RouteParams = RouteProp<RootStackParamList, 'ContentAsset'>;
+
+/** Which kinds can be applied/imported into the user's own content. */
+const APPLICABLE_KINDS = new Set([
+  'character_card',
+  'theme',
+  'text_pack',
+  'image_pack',
+  'voice_design',
+  'inference_preset',
+]);
 
 export const ContentAssetScreen: React.FC = () => {
   const navigation = useNavigation<any>();
@@ -55,62 +87,48 @@ export const ContentAssetScreen: React.FC = () => {
   const { bottom: safeBottom } = useSafeAreaInsets();
 
   const [entry, setEntry] = useState<ContentAsset | null>(null);
+  const [decoded, setDecoded] = useState<DecodedAsset | null>(null);
   const [loading, setLoading] = useState(true);
-  const [applyPickerOpen, setApplyPickerOpen] = useState(false);
-  const [characters, setCharacters] = useState<{ id: string; name: string }[]>([]);
-  const [applying, setApplying] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+  const [applyOpen, setApplyOpen] = useState(false);
 
   const load = useCallback(async () => {
+    setLoading(true);
+    setLoadError(false);
     try {
       const asset = await getContentAsset(entryId);
       setEntry(asset);
+      if (!asset.text) {
+        // No presigned URL on the response: the body genuinely is not available
+        // to this caller, which is not an error state — the screen still renders
+        // the asset metadata and the kind's empty body.
+        setDecoded(null);
+        return;
+      }
+      const result = await fetchAndDecodeAsset(asset.kind, asset.text);
+      setDecoded(result);
     } catch {
+      // A failed read never leaves a previously decoded body on screen.
       setEntry(null);
+      setDecoded(null);
+      setLoadError(true);
     } finally {
       setLoading(false);
     }
   }, [entryId]);
 
   React.useEffect(() => {
-    load();
+    void load();
   }, [load]);
 
-  const openApplyPicker = async () => {
-    try {
-      const profiles = await getUserCharacterProfiles(false);
-      setCharacters(profiles.map(p => ({ id: p.id, name: p.name })));
-      setApplyPickerOpen(true);
-    } catch {
-      showToast(t('acquireFailed'));
-    }
-  };
-
-  const handleApplyTo = async (profileId: string) => {
-    if (!entry?.text) return;
-    setApplying(true);
-    try {
-      // Apply the asset text directly to the character's description field
-      // (the stub asset carries no itemType→field mapping; description is the
-      // honest default until the backend encodes a target field).
-      const profile = await getCharacterProfile(profileId);
-      if (!profile) throw new Error('character_profile_not_found');
-      await updateCharacterProfile({ ...profile, description: entry.text });
-      showToast(t('appliedToast'));
-      setApplyPickerOpen(false);
-    } catch {
-      showToast(t('acquireFailed'));
-    } finally {
-      setApplying(false);
-    }
-  };
-
   const handleCopy = () => {
-    if (!entry?.text) return;
-    Clipboard.setString(entry.text);
+    const text = decoded?.rawText ?? entry?.text ?? '';
+    if (!text) return;
+    Clipboard.setString(text);
     showToast(t('copiedToast'));
   };
 
-  const handleDelete = () => {
+  const handleRemove = () => {
     if (!entry) return;
     showAlert(
       t('deleteEntry'),
@@ -122,9 +140,9 @@ export const ContentAssetScreen: React.FC = () => {
           style: 'destructive',
           onPress: async () => {
             try {
-              // The route param is the CONTENT ASSET id (MyLibrary passes
-              // item.asset.id) — removeLibraryEntry needs the LIBRARY ENTRY
-              // id, so resolve the owning entry from the library first.
+              // The route param is the CONTENT ASSET id, which for a delivered
+              // asset IS the ownership row id (the library uses entryId as the
+              // asset id); resolve the entry defensively anyway.
               const library = await getLibrary();
               const libEntry = library.find(e => e.asset.id === entryId);
               if (!libEntry) {
@@ -132,15 +150,16 @@ export const ContentAssetScreen: React.FC = () => {
                 return;
               }
               await removeLibraryEntry(libEntry.id);
-              showToast(t('statusRemoved'));
-              navigation.goBack(); // MyLibrary refreshes on focus
+              // SOFT HIDE — say exactly that. Access is retained.
+              showToast(t('libraryRemovedToast'));
+              navigation.goBack();
             } catch {
               showToast(t('publishFailed'));
             }
           },
         },
       ],
-      { icon: 'trash-can-outline' },
+      { icon: 'eye-off-outline' },
     );
   };
 
@@ -158,49 +177,50 @@ export const ContentAssetScreen: React.FC = () => {
       </ThemedView>
     );
   }
-  if (!entry) {
+
+  if (loadError || !entry) {
     return (
       <ThemedView variant="base" style={styles.flex}>
         <ScreenHeader title={t('myLibrary')} onBack={() => navigation.goBack()} />
-        <View style={styles.centered}>
-          <Text style={{ color: theme.colors.text.muted }}>{t('libraryEmpty')}</Text>
-        </View>
+        <ThemedEmptyState
+          icon="cloud-off-outline"
+          title={t('assetLoadFailed')}
+          subtitle={t('assetLoadFailedHint')}
+          action={
+            <ThemedButton
+              label={t('retryAction')}
+              variant="secondary"
+              icon="reload"
+              onPress={() => void load()}
+            />
+          }
+        />
       </ThemedView>
     );
   }
 
+  const kindLabel = t(listingKindLabelKey(entry.kind));
+  const canApply = APPLICABLE_KINDS.has(entry.kind);
+
   return (
     <ThemedView variant="base" style={styles.flex}>
-      <ScreenHeader title={entry.title} onBack={() => navigation.goBack()} />
+      <ScreenHeader title={entry.title || kindLabel} onBack={() => navigation.goBack()} />
       <ScrollView
         style={styles.flex}
         contentContainerStyle={[styles.content, { paddingBottom: safeBottom + 120 }]}
       >
-        {entry.text ? (
-          <View
-            style={[
-              styles.textCard,
-              { backgroundColor: hexToRgba(baseHex, 0.5), borderColor: hexToRgba(accent, 0.25) },
-            ]}
-          >
-            <Text style={[styles.text, { color: theme.colors.text.primary }]}>{entry.text}</Text>
-          </View>
-        ) : (
-          <View
-            style={[
-              styles.textCard,
-              { backgroundColor: hexToRgba(baseHex, 0.5), borderColor: hexToRgba(accent, 0.25) },
-            ]}
-          >
-            <Text style={[styles.text, { color: theme.colors.text.muted }]}>
-              {JSON.stringify(
-                entry.snapshot ? { snapshot: entry.snapshot } : { kind: entry.kind },
-                null,
-                2,
-              )}
-            </Text>
-          </View>
-        )}
+        {/* Kind chip — tells the user what family they are looking at. */}
+        <View style={[styles.kindChip, { borderColor: hexToRgba(accent, 0.3) }]}>
+          <Icon name="package-variant-closed" size={12} color={accent} />
+          <Text style={[styles.kindChipText, { color: accent }]}>{kindLabel}</Text>
+        </View>
+
+        <AssetBody
+          kind={entry.kind}
+          decoded={decoded}
+          t={t}
+          kindLabel={kindLabel}
+        />
       </ScrollView>
 
       <View style={[styles.actions, { paddingBottom: safeBottom + 12 }]}>
@@ -211,70 +231,107 @@ export const ContentAssetScreen: React.FC = () => {
           onPress={handleCopy}
           style={styles.actionBtn}
         />
-        <ThemedButton
-          label={t('applyToCharacter')}
-          variant="secondary"
-          icon="account-plus-outline"
-          onPress={openApplyPicker}
-          style={styles.actionBtn}
-        />
+        {canApply ? (
+          <ThemedButton
+            label={applyButtonLabel(entry.kind, t)}
+            variant="secondary"
+            icon={applyButtonIcon(entry.kind)}
+            onPress={() => setApplyOpen(true)}
+            style={styles.actionBtn}
+          />
+        ) : null}
         <ThemedButton
           label={t('deleteEntry')}
           variant="ghost"
           icon="trash-can-outline"
-          onPress={handleDelete}
+          onPress={handleRemove}
           style={styles.actionBtn}
         />
       </View>
 
-      {/* Apply-to-character picker */}
-      <Modal visible={applyPickerOpen} transparent animationType="fade">
-        <View style={styles.modalBackdrop}>
-          <View
-            style={[
-              styles.modalSheet,
-              { backgroundColor: theme.colors.background.surface, borderColor: hexToRgba(accent, 0.3) },
-            ]}
-          >
-            <Text style={[styles.modalTitle, { color: theme.colors.text.primary }]}>
-              {t('applyToCharacter')}
-            </Text>
-            <FlatList
-              data={characters}
-              keyExtractor={item => item.id}
-              renderItem={({ item }) => (
-                <Pressable
-                  onPress={() => handleApplyTo(item.id)}
-                  style={[styles.charRow, { borderColor: hexToRgba(accent, 0.2) }]}
-                >
-                  <Icon name="account-heart" size={18} color={accent} />
-                  <Text style={[styles.charName, { color: theme.colors.text.primary }]}>
-                    {item.name}
-                  </Text>
-                </Pressable>
-              )}
-              ListEmptyComponent={
-                <Text style={[styles.hint, { color: theme.colors.text.muted }]}>
-                  {t('noCharactersHint')}
-                </Text>
-              }
-            />
-            <ThemedButton
-              label={t('buyCancel')}
-              variant="ghost"
-              onPress={() => setApplyPickerOpen(false)}
-            />
-          </View>
-        </View>
-      </Modal>
-      {applying && (
-        <View style={styles.loadingOverlay}>
-          <ActivityIndicator size="large" color={accent} />
-        </View>
-      )}
+      <ApplyImportSheet
+        visible={applyOpen}
+        kind={entry.kind}
+        title={entry.title}
+        decoded={decoded}
+        onClose={() => setApplyOpen(false)}
+        onApplied={() => {
+          setApplyOpen(false);
+          showToast(t('appliedToast'));
+        }}
+      />
     </ThemedView>
   );
 };
+
+/** The per-kind detail body dispatch. Every branch renders something explicit. */
+const AssetBody: React.FC<{
+  kind: ContentAsset['kind'];
+  decoded: DecodedAsset | null;
+  t: (key: string, opts?: Record<string, unknown>) => string;
+  kindLabel: string;
+}> = ({ kind, decoded, t, kindLabel }) => {
+  if (!decoded || !decoded.payload) {
+    return <UndecodableBody t={t} kindLabel={kindLabel} />;
+  }
+  const payload = decoded.payload;
+  switch (payload.kind) {
+    case 'character_card':
+      return <CharacterCardBody t={t} payload={payload} />;
+    case 'text_pack':
+      return <TextPackBody t={t} payload={payload} />;
+    case 'image_pack':
+      return <ImagePackBody t={t} payload={payload} />;
+    case 'voice_design':
+      return <VoiceDesignBody t={t} payload={payload} />;
+    case 'inference_preset':
+      return <InferencePresetBody t={t} payload={payload} />;
+    case 'theme':
+      return <ThemeBody t={t} payload={payload} />;
+    default:
+      return <UndecodableBody t={t} kindLabel={kindLabel} />;
+  }
+};
+
+/** Per-kind apply action label (the sheet title states the target). */
+function applyButtonLabel(
+  kind: ContentAsset['kind'],
+  t: (key: string) => string,
+): string {
+  switch (kind) {
+    case 'text_pack':
+      return t('applyTextPackTitle');
+    case 'image_pack':
+      return t('applyImagePackTitle');
+    case 'voice_design':
+      return t('applyVoiceTitle');
+    case 'inference_preset':
+      return t('applyPresetTitle');
+    case 'character_card':
+      return t('applyCardTitle');
+    case 'theme':
+      return t('applyTheme');
+    default:
+      return t('applySheetTitle');
+  }
+}
+
+function applyButtonIcon(kind: ContentAsset['kind']): string {
+  switch (kind) {
+    case 'image_pack':
+      return 'image-plus';
+    case 'voice_design':
+      return 'waveform';
+    case 'inference_preset':
+      return 'tune-variant';
+    case 'theme':
+      return 'palette-outline';
+    case 'character_card':
+      return 'account-plus-outline';
+    default:
+      return 'book-plus-outline';
+  }
+}
 
 export default ContentAssetScreen;
 
@@ -288,15 +345,18 @@ const styles = StyleSheet.create({
   content: {
     padding: 20,
   },
-  textCard: {
-    borderRadius: 16,
+  kindChip: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
     borderWidth: 1,
-    padding: 16,
+    marginBottom: 16,
   },
-  text: {
-    fontSize: 15,
-    lineHeight: 22,
-  },
+  kindChipText: { fontSize: 11, fontWeight: '700', letterSpacing: 0.3 },
   actions: {
     position: 'absolute',
     left: 0,
@@ -309,42 +369,4 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(10,10,14,0.85)',
   },
   actionBtn: { flex: 1 },
-  modalBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.5)',
-    justifyContent: 'center',
-    padding: 24,
-  },
-  modalSheet: {
-    borderRadius: 20,
-    borderWidth: 1,
-    padding: 20,
-    maxHeight: '70%',
-  },
-  modalTitle: {
-    fontSize: 16,
-    fontWeight: '700',
-    marginBottom: 12,
-  },
-  charRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    padding: 12,
-    borderRadius: 14,
-    borderWidth: 1,
-    marginBottom: 8,
-  },
-  charName: { flex: 1, fontSize: 15, fontWeight: '600' },
-  hint: { fontSize: 14, marginTop: 8 },
-  loadingOverlay: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: 'rgba(0,0,0,0.3)',
-  },
 });

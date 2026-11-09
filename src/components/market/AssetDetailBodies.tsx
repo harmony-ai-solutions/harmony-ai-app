@@ -346,12 +346,9 @@ export const ThemeBody: React.FC<BodyProps & { payload: DecodedTheme }> = ({ pay
   const baseHex = theme.colors.background.base;
 
   if (!payload.text.trim()) {
-    return (
-      <View>
-        <SectionHeader title={theme.name} />
-        <EmptyBody text={ABSENT_VALUE} accent={accent} baseHex={baseHex} />
-      </View>
-    );
+    // An empty theme body renders an explicit empty body — never a header
+    // floating over nothing, and never the APP's own theme name.
+    return <EmptyBody text={ABSENT_VALUE} accent={accent} baseHex={baseHex} />;
   }
 
   return (
