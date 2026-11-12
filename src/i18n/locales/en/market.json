@@ -252,6 +252,13 @@
   "openingUpgrade": "Opening…",
   "upgradeUnavailable": "We couldn't open the upgrade page. Please retry from your wallet.",
 
+  "removedFromMarket": "Removed from Market",
+  "removedFromMarketNote": "This listing was removed from the Market. Your copy is yours to keep.",
+  "earningsReversedLabel": "Earnings reversed",
+  "earningsReversedNoteManage": "Earnings from this listing were reversed.",
+  "relistUnavailableRemoved": "This listing can't be relisted — it was removed for a policy reason.",
+  "negativeBalanceKeepsLibrary": "Your purchases stay in your library.",
+
   "assetLoadFailed": "Couldn't load this item",
   "assetLoadFailedHint": "The download link may have expired. Try again.",
   "assetKindUnknownTitle": "We couldn't determine this item's type",

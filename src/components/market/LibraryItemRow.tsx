@@ -28,6 +28,21 @@ export type LibraryAcquisitionKind = 'purchase' | 'free' | 'own';
 interface LibraryItemRowProps {
   title: string;
   /**
+   * True when the listing this copy came from has been removed from the Market
+   * (phase 09.2, UI-SPEC A8 / Surface 6).
+   *
+   * BUYER TREATMENT — deliberately INFO-colored, never error-colored. The
+   * buyer's copy is theirs regardless of what happened to the listing
+   * (D-MKT-04 / D-ECO-10: grandfathering is architectural — once the content
+   * syncs into the encrypted engine DB the server cannot reach it). A red badge
+   * here would falsely signal a loss that is not happening.
+   *
+   * Optional and defaulting to false so a caller that cannot resolve the
+   * status renders the row NORMALLY with no label, rather than a fabricated
+   * error state (UI-SPEC A8 error row).
+   */
+  removedFromMarket?: boolean;
+  /**
    * Delivered asset kind — the SIX-KIND wire taxonomy (Phase 09.1, D-MKT-15).
    * The legacy `'text'` value is tolerated because pre-09.1 library rows
    * persisted it; `contentKindIcon` renders it as a `text_pack`.
@@ -57,12 +72,17 @@ export const LibraryItemRow: React.FC<LibraryItemRowProps> = ({
   kind,
   acquiredKind,
   acquiredLabel,
+  removedFromMarket = false,
   onPress,
   t,
 }) => {
   const { theme } = useAppTheme();
   if (!theme) return null;
   const accent = theme.colors.accent.primary;
+  // Info, not error: the buyer keeps the copy either way.
+  const infoColor =
+    (theme.colors.status as { info?: string } | undefined)?.info ??
+    theme.colors.text.secondary;
 
   const resolvedKind = kind === 'text' ? 'text_pack' : kind;
   // Never guess a family. An unresolvable kind renders no label at all — an
@@ -101,6 +121,23 @@ export const LibraryItemRow: React.FC<LibraryItemRowProps> = ({
             <Text style={[styles.meta, { color: theme.colors.text.muted }]} numberOfLines={1}>
               {[kindLabel, acquiredLabel].filter(Boolean).join(' · ')}
             </Text>
+
+            {/*
+              A8 — neutral info label. Never error-colored: the buyer's copy is
+              kept, so this is a statement of fact, not a loss.
+            */}
+            {removedFromMarket && t ? (
+              <View style={styles.removedRow}>
+                <Icon name="information-outline" size={12} color={infoColor} />
+                <Text
+                  style={[styles.removedLabel, { color: infoColor }]}
+                  numberOfLines={1}
+                  testID="library-removed-label"
+                >
+                  {t('removedFromMarket')}
+                </Text>
+              </View>
+            ) : null}
           </View>
 
           {acquiredKind === 'free' ? (
@@ -151,6 +188,17 @@ const styles = StyleSheet.create({
   meta: {
     fontSize: 12,
     marginTop: 2,
+  },
+  removedRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginTop: 3,
+  },
+  removedLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    flexShrink: 1,
   },
   badgeWrap: {
     alignItems: 'center',

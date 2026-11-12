@@ -98,25 +98,40 @@ export const MyLibraryScreen: React.FC = () => {
             />
           )
         }
-        renderItem={({ item }) => (
-          <LibraryItemRow
-            title={item.title}
-            kind={item.asset.kind}
-            acquiredKind={item.kind}
-            acquiredLabel={new Date(item.acquiredAt).toLocaleDateString()}
-            t={t}
-            onPress={() =>
-              // Carry the delivered kind AND the listing title into the route:
-              // the presigned asset endpoint returns only {url, expiresAt}, so
-              // the screen cannot recover either one from its own data path.
-              navigation.navigate('ContentAsset', {
-                entryId: item.asset.id,
-                kind: item.asset.kind,
-                title: item.title,
-              })
-            }
-          />
-        )}
+        renderItem={({ item }) => {
+          // Additive-optional on the seam: the library wire does not (as of
+          // 09.2-06) carry the source listing's removal status, so this is
+          // `false` today and the row renders normally with NO label — which
+          // is the documented honest behaviour (A8 error row), not a silent
+          // failure.
+          //
+          // The route param is SPREAD IN ONLY WHEN TRUE rather than passed as
+          // `false`, so the route object for every ordinary entry stays exactly
+          // what it was before this phase.
+          const removed = item.listingRemoved === true;
+          return (
+            <LibraryItemRow
+              title={item.title}
+              kind={item.asset.kind}
+              acquiredKind={item.kind}
+              acquiredLabel={new Date(item.acquiredAt).toLocaleDateString()}
+              removedFromMarket={removed}
+              t={t}
+              onPress={() =>
+                // Carry the delivered kind AND the listing title into the
+                // route: the presigned asset endpoint returns only
+                // {url, expiresAt}, so the screen cannot recover either one
+                // from its own data path.
+                navigation.navigate('ContentAsset', {
+                  entryId: item.asset.id,
+                  kind: item.asset.kind,
+                  title: item.title,
+                  ...(removed ? { removedFromMarket: true } : {}),
+                })
+              }
+            />
+          );
+        }}
       />
     </ThemedView>
   );

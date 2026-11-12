@@ -246,6 +246,25 @@ export interface ContentAsset {
 export interface OwnedLibraryEntry {
   /** Library entry (ownership row) id. */
   id: string;
+  /**
+   * True when the SOURCE listing has been removed from the Market
+   * (phase 09.2, A8 buyer side).
+   *
+   * Additive and optional, and currently always absent/false in practice: the
+   * `GET /v1/marketplace/library` projection (09.2-06 regenerated client) does
+   * NOT carry the listing's status — it carries only the ownership row plus
+   * denormalised display fields. Rather than infer removal from a 404 on the
+   * public listing read (which would be a second network call per row and would
+   * also fire for a listing the buyer simply cannot see), the flag stays unset
+   * and the UI renders the row with no removal label.
+   *
+   * That is the UI-SPEC A8 error-row behaviour: when the removal status cannot
+   * be resolved, the row renders normally rather than showing a fabricated or
+   * alarming state. Wiring this properly requires the backend to project the
+   * listing status onto the library row — recorded as a follow-up in
+   * 09.2-09-SUMMARY.md, not guessed at here.
+   */
+  listingRemoved?: boolean;
   /** The marketplace listing this entry came from. */
   listingId: string;
   title: string;

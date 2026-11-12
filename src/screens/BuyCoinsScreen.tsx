@@ -72,7 +72,6 @@ import {
 } from '../services/payments/paymentsService';
 import {
   browserProviders,
-  hasWebUpgrade,
   openBrowserCheckout,
   openManageSubscription,
   type QuotaExceeded,
@@ -372,15 +371,19 @@ export const BuyCoinsScreen: React.FC = () => {
   }, [wallet?.upgradeUrl]);
 
   /**
-   * A7 — the server-supplied `upgradeUrl` from the wallet payload, resolved
-   * through the shared helper. An empty string is the server's explicit "no
-   * upgrade action", which the helper treats as absent and resolves to nothing
-   * here (no product id is known at this point) — so the CTA is omitted rather
-   * than rendered as a dead button.
+   * A7 — the server-supplied upgrade destination, resolved through the shared
+   * helper. Precedence is the 402 body first (it is the most specific: it came
+   * with THIS refusal), then the wallet payload. An empty string is the
+   * server's explicit "no upgrade action", which the helper treats as absent;
+   * with no product id known at this point it then resolves to nothing and the
+   * CTA is OMITTED rather than rendered as a dead button.
    */
   const resolvedUpgrade = useMemo(
-    () => resolveUpgradeUrl({ serverUrl: wallet?.upgradeUrl }),
-    [wallet?.upgradeUrl],
+    () =>
+      resolveUpgradeUrl({
+        serverUrl: params.quota?.upgradeUrl || wallet?.upgradeUrl,
+      }),
+    [params.quota?.upgradeUrl, wallet?.upgradeUrl],
   );
 
   /**
@@ -437,11 +440,10 @@ export const BuyCoinsScreen: React.FC = () => {
 
   /**
    * The 402 body handed over by a caller that hit quota_exceeded. Rendered
-   * with the remaining balance and a Buy-Bits CTA (or the web upgrade URL when
-   * one exists).
+   * with the remaining balance and, when a destination resolves, an upgrade
+   * CTA (`resolvedUpgrade` above owns that precedence).
    */
   const quota = params.quota;
-  const quotaUpgradeUrl = quota && hasWebUpgrade(quota) ? quota.upgradeUrl : null;
 
   const renderProduct = (product: PaymentProduct) => {
     const providers = availableProviders(product);
@@ -644,16 +646,18 @@ export const BuyCoinsScreen: React.FC = () => {
               {t('purchaseSuccessBody', { amount: quota.coinsAvailable })}
             </ThemedText>
             {/*
-              A7 — resolved through the shared helper, which prefers the
-              402's own `upgradeUrl` and otherwise builds the canonical
-              soulbits.app URL with this build's declared channel. When
-              neither is available the CTA is omitted rather than dead.
+              A7 — `resolvedUpgrade` is the shared helper's verdict, which
+              prefers the server's own `upgradeUrl` and otherwise builds the
+              canonical URL with this build's declared channel. When neither is
+              available the helper returns null and the CTA is OMITTED rather
+              than rendered as a dead button.
             */}
-            {resolveUpgradeUrl({ serverUrl: quotaUpgradeUrl }).url ? (
+            {resolvedUpgrade.url ? (
               <Pressable
                 onPress={() => {
-                  const target = resolveUpgradeUrl({ serverUrl: quotaUpgradeUrl });
-                  if (target.url) void openManageSubscription(target.url);
+                  if (resolvedUpgrade.url) {
+                    void openManageSubscription(resolvedUpgrade.url);
+                  }
                 }}
                 accessibilityRole="link"
                 testID="wallet-quota-upgrade"
@@ -701,6 +705,18 @@ export const BuyCoinsScreen: React.FC = () => {
             </ThemedText>
             <ThemedText variant="muted" size={12} style={styles.bannerText}>
               {t('negativeBalanceBodyAudit')}
+            </ThemedText>
+            {/*
+              D-ECO-09 — the library is NEVER presented as revoked, even on a
+              refund-driven negative balance. The asset is kept.
+            */}
+            <ThemedText
+              variant="secondary"
+              size={12}
+              style={styles.bannerText}
+              testID="wallet-negative-keeps-library"
+            >
+              {t('negativeBalanceKeepsLibrary')}
             </ThemedText>
           </View>
         ) : null}

@@ -79,7 +79,12 @@ const APPLICABLE_KINDS = new Set([
 export const ContentAssetScreen: React.FC = () => {
   const navigation = useNavigation<any>();
   const route = useRoute<RouteParams>();
-  const { entryId, kind: routeKind, title: routeTitle } = route.params;
+  const {
+    entryId,
+    kind: routeKind,
+    title: routeTitle,
+    removedFromMarket: routeRemoved,
+  } = route.params;
   const { t } = useTranslation('market');
   const { theme } = useAppTheme();
   const { showToast } = useToast();
@@ -93,6 +98,17 @@ export const ContentAssetScreen: React.FC = () => {
   /** No kind could be established from the route, the asset, or the library. */
   const [kindUnresolved, setKindUnresolved] = useState(false);
   const [applyOpen, setApplyOpen] = useState(false);
+  /**
+   * A8 — whether the listing this copy came from was removed from the Market.
+   *
+   * Seeded from the ROUTE (the library row already knew) and NEVER fabricated:
+   * a caller that cannot resolve it leaves it false, and the asset then renders
+   * with no note rather than a false removal claim (UI-SPEC A8 error row).
+   */
+  // Read-only by design: the flag is established ONCE from the route. Nothing
+  // in this screen may flip it afterwards, because a removal is a server fact
+  // and not a local UI state.
+  const [removedFromMarket] = useState<boolean>(Boolean(routeRemoved));
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -289,6 +305,51 @@ export const ContentAssetScreen: React.FC = () => {
           <Text style={[styles.kindChipText, { color: accent }]}>{kindLabel}</Text>
         </View>
 
+        {/*
+          A8 — buyer-facing removal note (UI-SPEC Surface 6).
+
+          INFO treatment, cause-agnostic, and it says the OPPOSITE of revoked:
+          the copy is kept. It must never promise or imply a refund and never
+          suggest access is or will be taken back — grandfathering here is
+          architectural (D-MKT-04 / D-ECO-10), not a favor being extended.
+        */}
+        {removedFromMarket ? (
+          <View
+            style={[
+              styles.removedNote,
+              {
+                borderColor: hexToRgba(
+                  (theme.colors.status as { info?: string } | undefined)?.info ??
+                    theme.colors.text.secondary,
+                  0.4,
+                ),
+              },
+            ]}
+            testID="asset-removed-note"
+          >
+            <Icon
+              name="information-outline"
+              size={15}
+              color={
+                (theme.colors.status as { info?: string } | undefined)?.info ??
+                theme.colors.text.secondary
+              }
+            />
+            <Text
+              style={[
+                styles.removedNoteText,
+                {
+                  color:
+                    (theme.colors.status as { info?: string } | undefined)?.info ??
+                    theme.colors.text.secondary,
+                },
+              ]}
+            >
+              {t('removedFromMarketNote')}
+            </Text>
+          </View>
+        ) : null}
+
         <AssetBody
           kind={kind}
           decoded={decoded}
@@ -431,6 +492,16 @@ const styles = StyleSheet.create({
     marginBottom: 16,
   },
   kindChipText: { fontSize: 11, fontWeight: '700', letterSpacing: 0.3 },
+  removedNote: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    borderWidth: 1,
+    borderRadius: 10,
+    padding: 10,
+    marginBottom: 12,
+  },
+  removedNoteText: { flex: 1, fontSize: 12, lineHeight: 17 },
   actions: {
     position: 'absolute',
     left: 0,

@@ -453,7 +453,7 @@ export async function getWallet(): Promise<WalletSnapshot> {
 /**
  * `GET /v1/payments/products/{id}` — one PUBLIC product, same projection as a
  * catalog row. A 404 means unknown OR inactive; there is no separate
- * "withdrawn" state to branch on.
+ * "delisted product" state to branch on.
  */
 export async function getProduct(id: string): Promise<PaymentProduct> {
   const res = await publicFetchImpl(apiUrl(PAYMENTS_PATHS.product(id)), {

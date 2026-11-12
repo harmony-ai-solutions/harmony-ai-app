@@ -186,7 +186,18 @@ export type RootStackParamList = {
    * pre-existing entry still routes; the screen then resolves the kind from the
    * library record and shows an honest unknown-kind state when it cannot.
    */
-  ContentAsset: { entryId: string; kind?: MarketplaceListingKind; title?: string };
+  ContentAsset: {
+    entryId: string;
+    kind?: MarketplaceListingKind;
+    title?: string;
+    /**
+     * Phase 09.2 (A8) — the route carried the fact that this copy came from a
+     * listing that has since been removed from the Market. Additive and
+     * optional: a deep link that cannot know it simply omits it and the detail
+     * renders with no removal note rather than a false one.
+     */
+    removedFromMarket?: boolean;
+  };
   /**
    * Buy Bits — the coin top-up surface (plan 09-12, D-PAY-32).
    * `orderRef` is set when returning from a browser (sideload) checkout so the

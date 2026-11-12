@@ -89,6 +89,21 @@ export const ListingManageRow: React.FC<ListingManageRowProps> = ({
         ? t('statusPending')
         : t('statusRemoved');
 
+  /**
+   * A9 — MODERATION removal vs a creator's own delist.
+   *
+   * Both land in status `removed`, but they mean opposite things:
+   *   • moderation removal (a reason code exists, incl. `account_deleted`)
+   *     is punitive — the creator's earnings from it were clawed back
+   *     (D-ECO-10), it is error-colored, and it CANNOT be relisted;
+   *   • a self-delist has no reason code and is fully reversible by the
+   *     creator, so it must NOT borrow the punitive treatment.
+   *
+   * Getting this backwards would either scare a creator who merely paused a
+   * listing or, worse, let a moderation-removed listing be quietly republished.
+   */
+  const isModerationRemoval = status === 'removed' && Boolean(removalReason?.code);
+
   // Only `removed` listings carry a takedown reason. A `pending` listing is
   // awaiting review — that is a different statement, made below without a code.
   const showReasonBlock = status === 'removed';
@@ -128,6 +143,27 @@ export const ListingManageRow: React.FC<ListingManageRowProps> = ({
               {priceCoins > 0 ? ` · ${formatCoinPrice(priceCoins)}` : ''}
             </Text>
             {priceCoins === 0 ? <FreeBadge /> : null}
+            {/*
+              A9 — creator-side Removed badge, ERROR-colored. This is the
+              punitive outcome: earnings from this listing were clawed back.
+              Distinct from the buyer's neutral info label by design.
+            */}
+            {isModerationRemoval ? (
+              <View
+                style={[
+                  styles.removedBadge,
+                  {
+                    borderColor: hexToRgba(theme.colors.status.error, 0.5),
+                    backgroundColor: hexToRgba(theme.colors.status.error, 0.10),
+                  },
+                ]}
+                testID="listing-removed-badge"
+              >
+                <Text style={[styles.removedBadgeText, { color: theme.colors.status.error }]}>
+                  {t('statusRemoved')}
+                </Text>
+              </View>
+            ) : null}
           </View>
         </View>
 
@@ -139,10 +175,29 @@ export const ListingManageRow: React.FC<ListingManageRowProps> = ({
           >
             <Icon name="pencil-outline" size={16} color={accent} />
           </Pressable>
+          {/*
+            A9 error row — an action that no longer applies renders DISABLED
+            with an explanatory helper rather than silently failing. A
+            moderation-removed listing cannot be relisted; a self-delist can.
+          */}
           <Pressable
-            onPress={onToggleStatus}
-            style={[styles.iconBtn, { backgroundColor: hexToRgba(theme.colors.text.muted, 0.1) }]}
-            accessibilityLabel={status === 'active' || status === 'pending' ? t('delist') : t('relist')}
+            onPress={isModerationRemoval ? undefined : onToggleStatus}
+            disabled={isModerationRemoval}
+            style={[
+              styles.iconBtn,
+              {
+                backgroundColor: hexToRgba(theme.colors.text.muted, isModerationRemoval ? 0.05 : 0.1),
+                opacity: isModerationRemoval ? 0.45 : 1,
+              },
+            ]}
+            accessibilityState={{ disabled: isModerationRemoval }}
+            accessibilityLabel={
+              isModerationRemoval
+                ? t('relistUnavailableRemoved')
+                : status === 'active' || status === 'pending'
+                  ? t('delist')
+                  : t('relist')
+            }
           >
             <Icon
               name={status === 'active' || status === 'pending' ? 'close-circle-outline' : 'reload'}
@@ -213,16 +268,63 @@ export const ListingManageRow: React.FC<ListingManageRowProps> = ({
             </Pressable>
           ) : null}
 
+          {/*
+            A9 — the clawback statement. Honest and non-alarming, and
+            deliberately NOT a refund or dispute path: D-ECO-11 forbids
+            discretionary refunds and there is no appeal affordance here.
+          */}
+          {isModerationRemoval ? (
+            <View style={styles.reversedLine} testID="listing-earnings-reversed">
+              <Icon
+                name="alert-circle-outline"
+                size={13}
+                color={theme.colors.status.error}
+              />
+              <Text
+                style={[styles.reversedText, { color: theme.colors.status.error }]}
+                numberOfLines={2}
+              >
+                {t('earningsReversedNoteManage')}
+              </Text>
+            </View>
+          ) : null}
+
           <Text style={[styles.followUp, { color: theme.colors.text.muted }]}>
-            {t('rejectionFollowUp')}
+            {isModerationRemoval ? t('relistUnavailableRemoved') : t('rejectionFollowUp')}
           </Text>
 
+          {/*
+            A9 error row — editing to republish is the route back to a review
+            queue, so it stays for a self-delist and is DISABLED for a
+            moderation removal, where it would silently fail (a removed listing
+            cannot re-enter classification).
+          */}
           <Pressable
-            onPress={onEditAndRepublish}
-            style={[styles.republishBtn, { borderColor: hexToRgba(accent, 0.5) }]}
+            onPress={isModerationRemoval ? undefined : onEditAndRepublish}
+            disabled={isModerationRemoval}
+            accessibilityState={{ disabled: isModerationRemoval }}
+            style={[
+              styles.republishBtn,
+              {
+                borderColor: isModerationRemoval
+                  ? hexToRgba(theme.colors.text.muted, 0.3)
+                  : hexToRgba(accent, 0.5),
+                opacity: isModerationRemoval ? 0.45 : 1,
+              },
+            ]}
           >
-            <Icon name="pencil-plus-outline" size={14} color={accent} />
-            <Text style={[styles.republishText, { color: accent }]} numberOfLines={1}>
+            <Icon
+              name="pencil-plus-outline"
+              size={14}
+              color={isModerationRemoval ? theme.colors.text.muted : accent}
+            />
+            <Text
+              style={[
+                styles.republishText,
+                { color: isModerationRemoval ? theme.colors.text.muted : accent },
+              ]}
+              numberOfLines={1}
+            >
               {t('editRepublish')}
             </Text>
           </Pressable>
@@ -270,6 +372,28 @@ const styles = StyleSheet.create({
   },
   meta: {
     fontSize: 12,
+  },
+  removedBadge: {
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 1,
+    marginLeft: 2,
+  },
+  removedBadgeText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  reversedLine: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 5,
+    marginTop: 2,
+  },
+  reversedText: {
+    fontSize: 12,
+    fontWeight: '600',
+    flex: 1,
   },
   actions: {
     flexDirection: 'row',
