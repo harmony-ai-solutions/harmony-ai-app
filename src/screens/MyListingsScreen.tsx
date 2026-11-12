@@ -9,10 +9,12 @@
  * silent empty) · empty → ThemedEmptyState.
  */
 import React, { useCallback, useState } from 'react';
-import { FlatList, View, StyleSheet, ActivityIndicator } from 'react-native';
+import { FlatList, View, Text, Pressable, StyleSheet, ActivityIndicator } from 'react-native';
+import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useTranslation } from 'react-i18next';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { useAppTheme } from '../contexts/ThemeContext';
+import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/AppToastContext';
 import { useAppAlert } from '../contexts/AppAlertContext';
 import { ThemedView } from '../components/themed/ThemedView';
@@ -20,6 +22,7 @@ import { ScreenHeader } from '../components/themed/ScreenHeader';
 import { ThemedEmptyState } from '../components/themed/ThemedEmptyState';
 import { ThemedButton } from '../components/themed/ThemedButton';
 import { ListingManageRow } from '../components/market/ListingManageRow';
+import { hexToRgba } from '../utils/colorUtils';
 import {
   getMyListings,
   delistListing,
@@ -32,8 +35,20 @@ export const MyListingsScreen: React.FC = () => {
   const navigation = useNavigation<any>();
   const { t } = useTranslation('market');
   const { theme } = useAppTheme();
+  const { user: authUser } = useAuth();
   const { showToast } = useToast();
   const { showAlert } = useAppAlert();
+
+  /**
+   * A10 — the creator-earnings entry renders ONLY once auth has hydrated.
+   *
+   * `useAuth().user` is non-null only after the profile read has resolved, so
+   * gating on it prevents the flash of a creator-only link to a signed-out or
+   * still-loading user. An unknown state renders NO entry rather than a
+   * speculative one; direct navigation without earnings data still lands on the
+   * screen's documented empty state, never an error shell.
+   */
+  const showEarningsEntry = Boolean(authUser);
 
   const [listings, setListings] = useState<MarketplaceListingSummary[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -108,19 +123,37 @@ export const MyListingsScreen: React.FC = () => {
 
   if (!theme) return null;
 
+  const accent = theme.colors.accent.primary;
+
   return (
     <ThemedView variant="base" style={styles.container}>
       <ScreenHeader
         title={t('myListingsTitle')}
         onBack={() => navigation.goBack()}
         titleRight={
-          <ThemedButton
-            label={t('sell')}
-            variant="secondary"
-            icon="plus"
-            onPress={() => navigation.navigate('MarketplacePublish', {})}
-            style={styles.sellBtn}
-          />
+          <View style={styles.headerActions}>
+            {showEarningsEntry ? (
+              <Pressable
+                onPress={() => navigation.navigate('CreatorEarnings')}
+                accessibilityRole="button"
+                accessibilityLabel={t('earningsEntryAccessibilityLabel')}
+                testID="my-listings-earnings-entry"
+                style={[styles.earningsBtn, { borderColor: hexToRgba(accent, 0.4) }]}
+              >
+                <Icon name="chart-line" size={15} color={accent} />
+                <Text style={[styles.earningsBtnText, { color: accent }]} numberOfLines={1}>
+                  {t('earningsEntry')}
+                </Text>
+              </Pressable>
+            ) : null}
+            <ThemedButton
+              label={t('sell')}
+              variant="secondary"
+              icon="plus"
+              onPress={() => navigation.navigate('MarketplacePublish', {})}
+              style={styles.sellBtn}
+            />
+          </View>
         }
       />
       <FlatList
@@ -192,4 +225,16 @@ const styles = StyleSheet.create({
     paddingVertical: 80,
   },
   sellBtn: { paddingHorizontal: 12 },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  earningsBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    maxWidth: 120,
+  },
+  earningsBtnText: { fontSize: 12, fontWeight: '600', flexShrink: 1 },
 });

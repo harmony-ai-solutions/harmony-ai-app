@@ -51,6 +51,7 @@ import { MyLibraryScreen } from '../screens/MyLibraryScreen';
 import { MyListingsScreen } from '../screens/MyListingsScreen';
 import { ContentAssetScreen } from '../screens/ContentAssetScreen';
 import { BuyCoinsScreen } from '../screens/BuyCoinsScreen';
+import { CreatorEarningsScreen } from '../screens/CreatorEarningsScreen';
 import { AuthGate } from '../components/auth/AuthGate';
 
 export type RootStackParamList = {
@@ -192,6 +193,14 @@ export type RootStackParamList = {
    * screen resumes polling that order instead of showing a fresh catalog.
    */
   BuyCoins: { orderRef?: string } | undefined;
+  /**
+   * Creator earnings (phase 09.2, ECO-17 app half).
+   *
+   * Takes NO parameters — deliberately. The server scopes both earnings reads
+   * to the authenticated caller, so there is no creator id to pass and no way
+   * to route this screen at somebody else's earnings (T-09.2-01).
+   */
+  CreatorEarnings: undefined;
 };
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
@@ -293,6 +302,8 @@ export const AppNavigator: React.FC<AppNavigatorProps> = ({
           <Stack.Screen name="ContentAsset" component={ContentAssetScreen} />
           {/* Buy Bits — coin top-up surface (plan 09-12, D-PAY-32) */}
           <Stack.Screen name="BuyCoins" component={BuyCoinsScreen} />
+          {/* Creator earnings — private, Bits-only (phase 09.2, ECO-17) */}
+          <Stack.Screen name="CreatorEarnings" component={CreatorEarningsScreen} />
           <Stack.Screen
             name="ComingSoon"
             component={ComingSoonScreen}

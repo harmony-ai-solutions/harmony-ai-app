@@ -28,7 +28,6 @@ import { useTranslation } from 'react-i18next';
 import LinearGradient from 'react-native-linear-gradient';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useAppTheme } from '../../contexts/ThemeContext';
-import { useAppAlert } from '../../contexts/AppAlertContext';
 import { ThemedText } from '../themed/ThemedText';
 import { CoinIcon } from './CoinIcon';
 import { hexToRgba } from '../../utils/colorUtils';
@@ -54,7 +53,6 @@ export const CoinBalanceDropdown: React.FC<CoinBalanceDropdownProps> = ({
 }) => {
   const navigation = useNavigation<any>();
   const { theme } = useAppTheme();
-  const { showAlert } = useAppAlert();
   const { t } = useTranslation('market');
   const { width: windowWidth } = useWindowDimensions();
   const triggerRef = useRef<View>(null);
@@ -76,24 +74,21 @@ export const CoinBalanceDropdown: React.FC<CoinBalanceDropdownProps> = ({
     });
   };
 
-  const handleAction = (action: 'buy' | 'sell') => {
+  // ── Buy only. There is no "sell" branch, by design. ─────────────────────
+  //
+  // D-ECO-01: coins are a non-transferable in-app license credit. A purchase
+  // affordance exists (BuyCoinsScreen); an exit affordance does not and must
+  // not be implied to be coming. The previous "Sell Bits → coming soon" row
+  // was removed in 09.2-09 for exactly that reason: a disabled-looking
+  // placeholder advertising a future conversion-to-money is a monetization
+  // promise this product deliberately does not make.
+  const handleAction = (action: 'buy') => {
     setOpen(false);
     hapticLightPress();
-    // Buy branch (plan 09-12 / D-PAY-32): open the real Buy-Bits surface. The
-    // "coming soon" alert is GONE from this branch — the catalog, store SDK
-    // wrappers and honest pending/error states live in BuyCoinsScreen.
     if (action === 'buy') {
+      // Plan 09-12 / D-PAY-32: the real Buy-Bits surface.
       navigation.navigate('BuyCoins');
-      return;
     }
-    // Sell branch stays an honest, copy-reviewed placeholder: there is no
-    // backend cash-out capability, so we say so rather than implying one.
-    showAlert(
-      t('comingSoonTitle'),
-      t('sellCoinsComingSoon'),
-      [{ text: t('common:ok') }],
-      { icon: 'hammer-wrench' },
-    );
   };
 
   const balanceText = Number.isInteger(balance)
@@ -278,43 +273,6 @@ export const CoinBalanceDropdown: React.FC<CoinBalanceDropdownProps> = ({
                     </ThemedText>
                   </TouchableOpacity>
 
-                  <View
-                    style={[
-                      styles.separator,
-                      { backgroundColor: theme.colors.border.default + '44' },
-                    ]}
-                  />
-
-                  {/* Sell Souls */}
-                  <TouchableOpacity
-                    onPress={() => handleAction('sell')}
-                    activeOpacity={0.7}
-                    style={styles.actionRow}
-                    accessibilityRole="button"
-                    accessibilityLabel={t('sellCoins')}
-                    testID="wallet-action-sell"
-                  >
-                    <View
-                      style={[
-                        styles.actionIcon,
-                        { backgroundColor: hexToRgba(theme.colors.status.error, 0.16) },
-                      ]}
-                    >
-                      <Icon
-                        name="bank-transfer-out"
-                        size={18}
-                        color={theme.colors.status.error}
-                      />
-                    </View>
-                    <ThemedText
-                      size={15}
-                      variant="primary"
-                      weight="medium"
-                      style={styles.actionLabel}
-                    >
-                      {t('sellCoins')}
-                    </ThemedText>
-                  </TouchableOpacity>
                 </View>
               </TouchableWithoutFeedback>
             )}
