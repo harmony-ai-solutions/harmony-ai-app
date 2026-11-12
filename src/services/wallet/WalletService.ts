@@ -34,7 +34,8 @@
 
 import EventEmitter from 'eventemitter3';
 import * as walletBackend from './cloudWalletBackend';
-import { InsufficientCreditsError } from '../stub/StubServiceError';
+import { InsufficientCreditsError, WalletError } from '../stub/StubServiceError';
+import type { CoinPurchaseOutcome } from '../payments/paymentsService';
 
 // The swapped backend (`cloudWalletBackend`) owns its own logging, so this
 // class needs no instance-level logger.
@@ -42,6 +43,20 @@ import { InsufficientCreditsError } from '../stub/StubServiceError';
 // ── Types ─────────────────────────────────────────────────────────────────
 
 export type WalletStatus = 'idle' | 'syncing' | 'ready' | 'failed';
+
+/**
+ * An ACTIVE coin-funded subscription period (phase 09.2, ECO-16/D-ECO-12).
+ *
+ * `activeUntil` is the `current_period_end` of the user's active
+ * `provider='coin'` row. A stacked purchase EXTENDS this instant rather than
+ * creating a second period (D-PAY-22).
+ */
+export interface CoinSubscriptionStatus {
+  /** The tier this prepaid period entitles the user to (`core` | `infinite`). */
+  tierId: string;
+  /** RFC 3339 end of the paid period. */
+  activeUntil: string;
+}
 
 /**
  * Subscription/tier status — the PRE-DESIGNED seam contract (20-Backend-Concept
@@ -57,12 +72,29 @@ export type WalletStatus = 'idle' | 'syncing' | 'ready' | 'failed';
  *
  * Renamed from `soulCreditsAvailable` to `coinsAvailable` in plan 09-12 Task 4
  * for wire parity with the backend's `coins_available` field.
+ *
+ * ── THE FOUR KEYS ABOVE ARE LOCKED (ECO-16) ───────────────────────────────
+ * `tier`, `coinsAvailable`, `currentTier`, `upgradeUrl` are the pre-designed
+ * client contract and stay exactly as they are. Phase 09.2 adds ONE additive
+ * nullable field — `coinSubscription` — because a bare tier id cannot express
+ * the prepaid-lapse framing the wallet surface has to render ("Active until
+ * {{date}}"). It is present-and-null when the user has no coin-funded period,
+ * so a caller can branch on `=== null` / `== null` without a presence test.
+ *
+ * Nothing else was added, and the `on('status')` refresh contract is unchanged:
+ * a `ready` emission after any money movement still reloads the balance badge.
  */
 export interface SubscriptionStatus {
   tier: string;
   coinsAvailable: number;
   currentTier?: string;
   upgradeUrl?: string;
+  /**
+   * Phase 09.2 additive. `null` = no active coin-funded period.
+   * NEVER presented as a recurring subscription: a coin period lapses at
+   * `activeUntil` and does not auto-renew (D-PAY-19).
+   */
+  coinSubscription?: CoinSubscriptionStatus | null;
 }
 
 interface WalletEvents {
@@ -145,6 +177,48 @@ export class WalletServiceClass extends EventEmitter<WalletEvents> {
       this.setStatus('ready');
     } catch (e) {
       if (e instanceof InsufficientCreditsError) {
+        // Business error — the wallet itself is healthy; stay usable.
+        this.setStatus('ready');
+        throw e;
+      }
+      this.setStatus('failed');
+      throw e;
+    }
+  }
+
+  // ── Coin-funded subscription purchase (phase 09.2, D-ECO-12) ────────────
+
+  /**
+   * Buy or extend a subscription with coins.
+   *
+   * Send-safe by construction: the caller supplies the idempotency key, so a
+   * retried attempt that reuses its key debits once. This method does NOT mint
+   * a key for you — generating one here would defeat that guarantee, because
+   * two calls from a double-tap would each get a fresh key and become two
+   * purchases.
+   *
+   * After a success the status transitions `syncing → ready`, which is the
+   * existing `on('status')` refresh path every balance badge already listens
+   * to — no new event and no shape change (ECO-16).
+   *
+   * @throws {InsufficientError} 402 when the balance is short. Nothing is
+   *   debited on that path, and the status returns to `ready` (the wallet is
+   *   healthy; the user is simply short).
+   */
+  async purchaseCoinSubscription(
+    productId: string,
+    idempotencyKey: string,
+  ): Promise<CoinPurchaseOutcome> {
+    this.setStatus('syncing');
+    try {
+      const outcome = await walletBackend.purchaseCoinSubscription(
+        productId,
+        idempotencyKey,
+      );
+      this.setStatus('ready');
+      return outcome;
+    } catch (e) {
+      if (e instanceof WalletError && e.isQuotaError) {
         // Business error — the wallet itself is healthy; stay usable.
         this.setStatus('ready');
         throw e;

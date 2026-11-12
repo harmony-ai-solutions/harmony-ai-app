@@ -39,7 +39,12 @@
  */
 
 import { createLogger } from '../../utils/logger';
-import { PaymentsApiError, getWallet } from '../payments/paymentsService';
+import {
+  PaymentsApiError,
+  getWallet,
+  purchaseCoinSubscription as purchaseCoinSub,
+  type CoinPurchaseOutcome,
+} from '../payments/paymentsService';
 import { WalletError } from '../stub/StubServiceError';
 import * as walletStubBackend from './walletStubBackend';
 import type { SubscriptionStatus } from './WalletService';
@@ -88,8 +93,13 @@ export async function getBalance(): Promise<number> {
 
 /**
  * Tier + balance snapshot mapped onto the pre-designed `SubscriptionStatus`
- * shape (all four fields). `coinsAvailable` may be negative; `upgradeUrl` may
- * be an empty string meaning "no upgrade action".
+ * shape. `coinsAvailable` may be negative; `upgradeUrl` may be an empty string
+ * meaning "no upgrade action".
+ *
+ * Phase 09.2: `coinSubscription` is THE one additive field (ECO-16). It is
+ * passed through present-and-null so the wallet surface can render the prepaid
+ * `Active until {{date}}` framing, or nothing at all when there is no
+ * coin-funded period. The four locked keys are untouched.
  */
 export async function getSubscription(): Promise<SubscriptionStatus> {
   try {
@@ -100,9 +110,37 @@ export async function getSubscription(): Promise<SubscriptionStatus> {
       coinsAvailable: wallet.coinsAvailable,
       currentTier: wallet.currentTier,
       upgradeUrl: wallet.upgradeUrl,
+      // Additive + nullable. `?? null` collapses "absent" and "null" to one
+      // branch for callers, which is what the wire contract intends.
+      coinSubscription: wallet.coinSubscription ?? null,
     };
   } catch (err) {
     log.warn('cloud wallet subscription fetch failed', err);
+    throw toWalletError(err);
+  }
+}
+
+/**
+ * Buy or extend a subscription with coins (phase 09.2, D-ECO-12).
+ *
+ * Delegates to `paymentsService.purchaseCoinSubscription`, which sends the
+ * `X-Idempotency-Key` header. The CALLER owns the key's lifetime: generate a
+ * fresh UUID per purchase ATTEMPT, and reuse that same value if the attempt is
+ * retried — a new key on retry is a second purchase.
+ *
+ * A 402 carries `coinsAvailable` plus the server's `upgradeUrl`, so the
+ * shortfall is stated from the server's own number with no follow-up read, and
+ * nothing is debited. It surfaces here as the app-local `WalletError` carrying
+ * that status so wallet callers keep one error taxonomy.
+ */
+export async function purchaseCoinSubscription(
+  productId: string,
+  idempotencyKey: string,
+): Promise<CoinPurchaseOutcome> {
+  try {
+    return await purchaseCoinSub(productId, idempotencyKey);
+  } catch (err) {
+    log.warn('coin subscription purchase failed', err);
     throw toWalletError(err);
   }
 }

@@ -59,6 +59,9 @@ import { hapticLightPress } from '../utils/haptics';
 import { createLogger } from '../utils/logger';
 import { isStoreVariant } from '../config/appVariant';
 import { walletService } from '../services/wallet/WalletService';
+import { CoinIcon } from '../components/market/CoinIcon';
+import { CoinSubPurchaseSheet } from '../components/market/CoinSubPurchaseSheet';
+import { resolveUpgradeUrl } from '../services/payments/upgradeUrl';
 import {
   PaymentsApiError,
   getProducts,
@@ -134,6 +137,11 @@ export const BuyCoinsScreen: React.FC = () => {
   const [nowMs, setNowMs] = useState(() => Date.now());
   /** The order ref being watched, seeded from the deep-link return param. */
   const [orderRef, setOrderRef] = useState<string | undefined>(params.orderRef);
+  /**
+   * The subscription product whose coin-purchase sheet is open (phase 09.2).
+   * `null` = closed. The sheet mints its own per-attempt idempotency key.
+   */
+  const [coinSubProduct, setCoinSubProduct] = useState<PaymentProduct | null>(null);
 
   const channel = useMemo(() => getStoreChannel(), []);
 
@@ -362,6 +370,42 @@ export const BuyCoinsScreen: React.FC = () => {
       log.debug('no subscription management handler available');
     }
   }, [wallet?.upgradeUrl]);
+
+  /**
+   * A7 — the server-supplied `upgradeUrl` from the wallet payload, resolved
+   * through the shared helper. An empty string is the server's explicit "no
+   * upgrade action", which the helper treats as absent and resolves to nothing
+   * here (no product id is known at this point) — so the CTA is omitted rather
+   * than rendered as a dead button.
+   */
+  const resolvedUpgrade = useMemo(
+    () => resolveUpgradeUrl({ serverUrl: wallet?.upgradeUrl }),
+    [wallet?.upgradeUrl],
+  );
+
+  /**
+   * Coin-funded offers (phase 09.2). A product participates ONLY when the
+   * server sent a `coinPrice` — presence, not a truthy number, is the test, and
+   * absence means "no coin option" and renders no action at all.
+   */
+  const coinOfferProducts = useMemo(
+    () => products.filter(p => typeof p.coinPrice === 'number' && p.coinPrice > 0),
+    [products],
+  );
+
+  const openCoinSubSheet = useCallback((product: PaymentProduct) => {
+    hapticLightPress();
+    setCoinSubProduct(product);
+  }, []);
+
+  const closeCoinSubSheet = useCallback(() => setCoinSubProduct(null), []);
+
+  const handleCoinSubPurchased = useCallback(async () => {
+    setCoinSubProduct(null);
+    await refreshWallet();
+    // Emit a wallet status transition so the Market balance badge refreshes.
+    void walletService.getBalance().catch(() => {});
+  }, [refreshWallet]);
 
   const handleRecheckout = useCallback(
     (productId: string) => {
@@ -599,9 +643,18 @@ export const BuyCoinsScreen: React.FC = () => {
             <ThemedText variant="secondary" size={13} style={styles.bannerText}>
               {t('purchaseSuccessBody', { amount: quota.coinsAvailable })}
             </ThemedText>
-            {quotaUpgradeUrl ? (
+            {/*
+              A7 — resolved through the shared helper, which prefers the
+              402's own `upgradeUrl` and otherwise builds the canonical
+              soulbits.app URL with this build's declared channel. When
+              neither is available the CTA is omitted rather than dead.
+            */}
+            {resolveUpgradeUrl({ serverUrl: quotaUpgradeUrl }).url ? (
               <Pressable
-                onPress={() => void openManageSubscription(quotaUpgradeUrl)}
+                onPress={() => {
+                  const target = resolveUpgradeUrl({ serverUrl: quotaUpgradeUrl });
+                  if (target.url) void openManageSubscription(target.url);
+                }}
                 accessibilityRole="link"
                 testID="wallet-quota-upgrade"
               >
@@ -652,11 +705,125 @@ export const BuyCoinsScreen: React.FC = () => {
           </View>
         ) : null}
 
+        {/* ── Active coin-funded period (A6): Active until, no renew ────── */}
+        {wallet?.coinSubscription ? (
+          <View
+            style={[styles.banner, { borderColor: hexToRgba(theme.colors.status.success, 0.4) }]}
+            testID="wallet-coin-sub-active"
+          >
+            <View style={styles.pendingHeader}>
+              <Icon name="check-circle-outline" size={16} color={theme.colors.status.success} />
+              <ThemedText variant="primary" size={14} weight="bold" numberOfLines={1}>
+                {t('coinSubPeriodHeading')}
+              </ThemedText>
+            </View>
+            <ThemedText variant="primary" size={15} weight="bold" numberOfLines={1}>
+              {t('coinSubActiveUntil', {
+                // A period with no readable expiry renders an explicit dash —
+                // never a fabricated date, never presented as recurring.
+                date: wallet.coinSubscription.activeUntil
+                  ? new Date(wallet.coinSubscription.activeUntil).toLocaleDateString()
+                  : '—',
+              })}
+            </ThemedText>
+            <ThemedText variant="muted" size={12} numberOfLines={2}>
+              {t('coinSubLapseNote')}
+            </ThemedText>
+          </View>
+        ) : null}
+
         <ThemedText variant="secondary" size={13} style={styles.subtitle}>
           {t('buySubtitle')}
         </ThemedText>
 
         {renderPendingOrder()}
+
+        {/* ── Coin-funded offers (A5/A11): server price, honest shortfall ── */}
+        {!loading && !loadError && coinOfferProducts.length > 0 ? (
+          <View style={styles.coinOfferBlock} testID="wallet-coin-offers">
+            <ThemedText variant="muted" size={12} hierarchy="caption">
+              {t('coinSubOfferHeading')}
+            </ThemedText>
+            {coinOfferProducts.map(product => {
+              const price = product.coinPrice ?? 0;
+              const affordable = typeof coinsAvailable === 'number' && coinsAvailable >= price;
+              return (
+                <Pressable
+                  key={`coin-${product.id}`}
+                  onPress={() => openCoinSubSheet(product)}
+                  disabled={!affordable}
+                  accessibilityRole="button"
+                  accessibilityState={{ disabled: !affordable }}
+                  testID={`wallet-coin-offer-${product.id}`}
+                  style={[
+                    styles.coinOfferRow,
+                    {
+                      borderColor: affordable
+                        ? hexToRgba(accent, 0.45)
+                        : hexToRgba(theme.colors.text.muted, 0.3),
+                      backgroundColor: affordable
+                        ? hexToRgba(accent, 0.10)
+                        : hexToRgba(theme.colors.text.muted, 0.08),
+                    },
+                  ]}
+                >
+                  <View style={styles.coinOfferMain}>
+                    <ThemedText
+                      variant={affordable ? 'primary' : 'muted'}
+                      size={14}
+                      weight="bold"
+                      numberOfLines={1}
+                    >
+                      {product.displayName || '—'}
+                    </ThemedText>
+                    {product.billingPeriod ? (
+                      <ThemedText variant="muted" size={11} numberOfLines={1}>
+                        {t('perPeriod', { period: product.billingPeriod })}
+                      </ThemedText>
+                    ) : null}
+                  </View>
+
+                  <View style={styles.coinOfferRight}>
+                    <View style={styles.coinOfferPrice}>
+                      <CoinIcon size={14} />
+                      <ThemedText variant="primary" size={14} weight="bold" numberOfLines={1}>
+                        {price}
+                      </ThemedText>
+                    </View>
+                    {!affordable ? (
+                      <ThemedText
+                        variant="muted"
+                        size={11}
+                        numberOfLines={1}
+                        style={{ color: theme.colors.status.error }}
+                      >
+                        {t('coinSubShortfall', {
+                          count: Math.max(0, price - (coinsAvailable ?? 0)),
+                        })}
+                      </ThemedText>
+                    ) : null}
+                  </View>
+                </Pressable>
+              );
+            })}
+            {coinOfferProducts.some(
+              p => typeof coinsAvailable === 'number' && coinsAvailable < (p.coinPrice ?? 0),
+            ) ? (
+              <Pressable
+                onPress={() => handlePurchase(coinOfferProducts[0])}
+                accessibilityRole="link"
+                testID="wallet-coin-buy-bits"
+                style={styles.manageRow}
+              >
+                <Icon name="plus-circle-outline" size={16} color={accent} />
+                <ThemedText variant="primary" size={13} weight="medium" numberOfLines={1}>
+                  {t('buyBits')}
+                </ThemedText>
+                <Icon name="chevron-right" size={16} color={theme.colors.text.muted} />
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
 
         {loading ? (
           <View style={styles.centerBlock}>
@@ -729,6 +896,15 @@ export const BuyCoinsScreen: React.FC = () => {
           {t('footerSecurePayment')}
         </ThemedText>
       </ScrollView>
+
+      {/* ── Coin-sub spend confirmation (A5). Never a red dialog. ─────── */}
+      <CoinSubPurchaseSheet
+        visible={coinSubProduct !== null}
+        product={coinSubProduct}
+        coinsAvailable={coinsAvailable}
+        onClose={closeCoinSubSheet}
+        onPurchased={() => void handleCoinSubPurchased()}
+      />
     </ThemedView>
   );
 };
@@ -798,6 +974,20 @@ const styles = StyleSheet.create({
     marginTop: 8,
   },
   footer: { textAlign: 'center', marginTop: 24 },
+  coinOfferBlock: { gap: 8, marginBottom: 16 },
+  coinOfferRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 12,
+    gap: 10,
+  },
+  coinOfferMain: { flex: 1, minWidth: 0, gap: 2 },
+  coinOfferRight: { alignItems: 'flex-end', flexShrink: 0, gap: 2, maxWidth: 150 },
+  coinOfferPrice: { flexDirection: 'row', alignItems: 'center', gap: 4 },
 });
 
 export default BuyCoinsScreen;

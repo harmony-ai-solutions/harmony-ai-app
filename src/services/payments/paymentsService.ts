@@ -39,7 +39,21 @@ const log = createLogger('[Payments]');
 
 // ── Wire types ────────────────────────────────────────────────────────────
 
-/** `GET /v1/payments/wallet` — exactly four keys, all present. */
+/** An active coin-funded subscription period (phase 09.2, ECO-16). */
+export interface CoinSubscriptionStatus {
+  /** The tier this prepaid period entitles the user to. */
+  tierId: string;
+  /** RFC 3339 end of the paid period — the prepaid-lapse instant. */
+  activeUntil: string;
+}
+
+/**
+ * `GET /v1/payments/wallet` — the four LOCKED keys, all present.
+ *
+ * Phase 09.2 adds exactly ONE additive nullable field, `coinSubscription`.
+ * The four original keys are the pre-designed client contract and must not be
+ * renamed, removed, or made optional by any later change (ECO-16).
+ */
 export interface WalletSnapshot {
   /** Tier id, e.g. `core`. */
   tier: string;
@@ -52,6 +66,12 @@ export interface WalletSnapshot {
   currentTier: string;
   /** Where to send an upgrade; EMPTY STRING means "no upgrade action". */
   upgradeUrl: string;
+  /**
+   * Additive (phase 09.2). `null` = no active coin-funded period. Never
+   * presented as recurring: a coin period lapses at `activeUntil` with no
+   * auto-renew (D-PAY-19).
+   */
+  coinSubscription?: CoinSubscriptionStatus | null;
 }
 
 /** One wallet-ledger entry. */
@@ -91,6 +111,20 @@ export interface PaymentProduct {
   providers: string[];
   /** Present on subscription rows ONLY. */
   billingPeriod?: string;
+  /**
+   * The coin price, or ABSENT when this product has no coin option
+   * (phase 09.2, ECO-SEMANTICS §8).
+   *
+   * OMITTED, NEVER ZERO: a `null` on the wire serialises as a missing key, and
+   * a present key is a real price. Render the coin-purchase action on key
+   * PRESENCE and omit it entirely on absence — never a disabled button, never
+   * a '—' label. `0` would mean a free product.
+   *
+   * This is the ONLY price the app may display for a coin purchase. The app
+   * NEVER computes a coin price and never sends one (T-09.2-12 / ASVS V5):
+   * `purchaseCoinSubscription` takes a product id and nothing else.
+   */
+  coinPrice?: number;
 }
 
 /**
@@ -290,7 +324,11 @@ export const PAYMENTS_PATHS = {
   wallet: '/v1/payments/wallet',
   walletHistory: '/v1/payments/wallet/history',
   products: '/v1/payments/products',
+  /** Public single-product read (phase 09.2). 404 = unknown OR inactive. */
+  product: (id: string) => `/v1/payments/products/${encodeURIComponent(id)}`,
   checkout: '/v1/payments/checkout',
+  /** Coin-funded subscription purchase (phase 09.2). Needs X-Idempotency-Key. */
+  coinSubs: '/v1/payments/coin-subs',
   order: (ref: string) => `/v1/payments/orders/${encodeURIComponent(ref)}`,
   storeVerify: '/v1/payments/store/verify',
   attestChallenge: '/v1/payments/attest/challenge',
@@ -388,14 +426,43 @@ export async function getWallet(): Promise<WalletSnapshot> {
   if (coinsAvailable === undefined) {
     throw new PaymentsApiError(500, 'wallet response missing coinsAvailable');
   }
-  return {
+  const snapshot: WalletSnapshot = {
     tier: strOrUndefined(raw?.tier) ?? 'free',
     // Negative balances are legitimate (clawbacks) — preserved verbatim.
     coinsAvailable,
     currentTier: strOrUndefined(raw?.currentTier) ?? strOrUndefined(raw?.tier) ?? 'Free',
     // '' is meaningful ("no upgrade action") — preserved, not defaulted away.
     upgradeUrl: strOrUndefined(raw?.upgradeUrl) ?? '',
+    // Additive + nullable: absent and null both mean "no coin-funded period".
+    coinSubscription: null,
   };
+  const coinSub = raw?.coinSubscription;
+  if (coinSub && typeof coinSub === 'object') {
+    const c = coinSub as Record<string, unknown>;
+    const tierId = strOrUndefined(c.tierId);
+    const activeUntil = strOrUndefined(c.activeUntil);
+    // Both halves are required to render the period honestly; a half-populated
+    // period is treated as absent rather than rendered with a guessed expiry.
+    if (tierId && activeUntil) {
+      snapshot.coinSubscription = { tierId, activeUntil };
+    }
+  }
+  return snapshot;
+}
+
+/**
+ * `GET /v1/payments/products/{id}` — one PUBLIC product, same projection as a
+ * catalog row. A 404 means unknown OR inactive; there is no separate
+ * "withdrawn" state to branch on.
+ */
+export async function getProduct(id: string): Promise<PaymentProduct> {
+  const res = await publicFetchImpl(apiUrl(PAYMENTS_PATHS.product(id)), {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+  });
+  if (!res.ok) throw await toApiError(res, `product fetch failed (${res.status})`);
+  const raw = (await res.json()) as Record<string, unknown>;
+  return toPaymentProduct(raw);
 }
 
 /** `GET /v1/payments/wallet/history` — one page of ledger entries. */
@@ -414,6 +481,39 @@ export async function getWalletHistory(cursor?: string): Promise<WalletHistoryPa
 // ── Catalog ───────────────────────────────────────────────────────────────
 
 /**
+ * Normalise one wire catalogue row.
+ *
+ * Shared by the list and single-product reads so the two can never disagree
+ * about a price — the same projection the portal's checkout page relies on.
+ *
+ * `coinPrice` is set ONLY when the key is present and numeric. An absent (or
+ * null → absent) coin price means "this product has no coin option", which the
+ * UI must render by OMITTING the coin action, never by showing 0 or '—'.
+ */
+function toPaymentProduct(row: unknown): PaymentProduct {
+  const r = (row ?? {}) as Record<string, unknown>;
+  const providers = Array.isArray(r.providers)
+    ? (r.providers as unknown[]).filter((p): p is string => typeof p === 'string')
+    : [];
+  const product: PaymentProduct = {
+    id: strOrUndefined(r.id) ?? '',
+    kind: strOrUndefined(r.kind) ?? '',
+    displayName: strOrUndefined(r.displayName) ?? '',
+    providers,
+  };
+  const coinsAmount = numOrUndefined(r.coinsAmount);
+  if (coinsAmount !== undefined) product.coinsAmount = coinsAmount;
+  const priceEurCents = numOrUndefined(r.priceEurCents);
+  if (priceEurCents !== undefined) product.priceEurCents = priceEurCents;
+  const billingPeriod = strOrUndefined(r.billingPeriod);
+  if (billingPeriod !== undefined) product.billingPeriod = billingPeriod;
+  // Absent stays absent. This is the presence test the coin action branches on.
+  const coinPrice = numOrUndefined(r.coinPrice);
+  if (coinPrice !== undefined) product.coinPrice = coinPrice;
+  return product;
+}
+
+/**
  * `GET /v1/payments/products` — the PUBLIC catalog. No bearer token is sent:
  * the endpoint is public and the list must render for signed-out browsers too.
  */
@@ -425,25 +525,71 @@ export async function getProducts(): Promise<PaymentProduct[]> {
   if (!res.ok) throw await toApiError(res, `product catalog fetch failed (${res.status})`);
   const raw: unknown = await res.json();
   if (!Array.isArray(raw)) return [];
-  return raw.map((row: unknown): PaymentProduct => {
-    const r = (row ?? {}) as Record<string, unknown>;
-    const providers = Array.isArray(r.providers)
-      ? (r.providers as unknown[]).filter((p): p is string => typeof p === 'string')
-      : [];
-    const product: PaymentProduct = {
-      id: strOrUndefined(r.id) ?? '',
-      kind: strOrUndefined(r.kind) ?? '',
-      displayName: strOrUndefined(r.displayName) ?? '',
-      providers,
-    };
-    const coinsAmount = numOrUndefined(r.coinsAmount);
-    if (coinsAmount !== undefined) product.coinsAmount = coinsAmount;
-    const priceEurCents = numOrUndefined(r.priceEurCents);
-    if (priceEurCents !== undefined) product.priceEurCents = priceEurCents;
-    const billingPeriod = strOrUndefined(r.billingPeriod);
-    if (billingPeriod !== undefined) product.billingPeriod = billingPeriod;
-    return product;
+  return raw.map((row: unknown): PaymentProduct => toPaymentProduct(row));
+}
+
+// ── Coin-funded subscription (phase 09.2, D-ECO-12) ───────────────────────
+
+/** A successful `POST /v1/payments/coin-subs`. */
+export interface CoinPurchaseOutcome {
+  /** The tier the purchased (or extended) period entitles. */
+  tierId: string;
+  /** The resulting `current_period_end` — the prepaid-lapse instant. */
+  activeUntil: string;
+  /** The balance AFTER the debit, so no follow-up read is needed. */
+  coinsAvailable: number;
+}
+
+/**
+ * `POST /v1/payments/coin-subs` — buy or extend a subscription with coins.
+ *
+ * ── THERE IS NO PRICE PARAMETER ───────────────────────────────────────────
+ * `productId` is the only thing the caller may choose. The coin price is read
+ * server-side from `products.coin_price` (T-09.2-12, ASVS V5) precisely so a
+ * client cannot buy a subscription for one coin. Any display price comes from
+ * `PaymentProduct.coinPrice`, never from this module.
+ *
+ * ── IDEMPOTENCY ───────────────────────────────────────────────────────────
+ * `idempotencyKey` is REQUIRED and is the CIVILIAN'S per-ATTEMPT UUID. The
+ * server prefixes it into the ledger key, so a double-tap or a retried request
+ * debits ONCE and returns the same `activeUntil`. Generate a fresh UUID for
+ * each purchase attempt and reuse THAT SAME value on retry — a new key on a
+ * retry is a second purchase (T-09.2-31).
+ *
+ * ── FAILURE ───────────────────────────────────────────────────────────────
+ * A 402 throws a `PaymentsApiError` with `coinsAvailable` (the server's own
+ * balance) and `upgradeUrl` when it has one. Nothing was debited on that path,
+ * so the caller states the shortfall and leaves the balance alone.
+ */
+export async function purchaseCoinSubscription(
+  productId: string,
+  idempotencyKey: string,
+): Promise<CoinPurchaseOutcome> {
+  const res = await fetchImpl(apiUrl(PAYMENTS_PATHS.coinSubs), {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      'X-Idempotency-Key': idempotencyKey,
+    },
+    body: JSON.stringify({ productId }),
   });
+  if (!res.ok) {
+    throw await toApiError(res, `coin subscription purchase failed (${res.status})`);
+  }
+  const raw = (await res.json()) as Record<string, unknown>;
+  const tierId = strOrUndefined(raw?.tierId);
+  const activeUntil = strOrUndefined(raw?.activeUntil);
+  const coinsAvailable = numOrUndefined(raw?.coinsAvailable);
+  // A success body missing any of the three is not a success we can report
+  // honestly — treat it as a failure rather than render a guessed period.
+  if (!tierId || !activeUntil || coinsAvailable === undefined) {
+    throw new PaymentsApiError(
+      500,
+      'coin subscription response was incomplete — your balance may not have been debited, please check your wallet',
+    );
+  }
+  return { tierId, activeUntil, coinsAvailable };
 }
 
 // ── Checkout (browser / sideload) ─────────────────────────────────────────
@@ -579,6 +725,8 @@ export const paymentsService = {
   getWallet,
   getWalletHistory,
   getProducts,
+  getProduct,
+  purchaseCoinSubscription,
   createCheckout,
   getOrder,
   storeVerify,

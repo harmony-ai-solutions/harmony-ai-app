@@ -37,13 +37,20 @@ export interface StubServiceErrorOptions {
   taskId?: string;
 }
 
-/**
- * Placeholder upgrade destination for 402 quota_exceeded errors. The future
- * backend owns the canonical "buy soul credits" URL (Phase 9); until then the
- * UI's existing "Buy/Sell Souls" coming-soon placeholder remains the honest
- * surface — this constant only pre-matches the wire shape.
- */
-const CREDITS_UPGRADE_URL = 'https://soulbits.app/souls';
+// ── NO PLACEHOLDER UPGRADE DESTINATION ────────────────────────────────────
+//
+// An upgrade-URL constant pointing at a path this deployment never implemented
+// used to live here and was stamped onto every synthesized 402. It was DELETED
+// in 09.2-09 (D-ECO-14): an invented destination is worse than none, because it
+// sends the user to a 404 while looking authoritative.
+//
+// A 402 from the real server carries its own `upgradeUrl` (see
+// `CoinShortfallError` / the wallet payload) and that value is used as-is. When
+// a synthesized error has no server-supplied destination — as below, where the
+// local preview ledger has no server to ask — `upgradeUrl` is left ABSENT. The
+// caller then resolves the canonical upgrade URL (product id + declared build
+// channel) through `services/payments/upgradeUrl.ts`, or falls back to the
+// in-app Buy Bits surface. Never a fabricated domain, never a coming-soon state.
 
 export class StubServiceError extends Error {
   /** HTTP-like status of the stub operation. */
@@ -128,19 +135,25 @@ export class NotificationError extends StubServiceError {
  * Thrown when a wallet debit would take the balance negative — i.e.
  * `MarketplaceService.acquire` on a listing priced above the current balance.
  *
- * Per the phase-1 wire contract this is a MarketplaceError (status 402, code
- * `'quota_exceeded'`, with the remaining `coinsAvailable`) so the UI
- * can present the buy-souls upgrade path using the shared quota getters.
+ * Per the wire contract this is a MarketplaceError (status 402, code
+ * `'quota_exceeded'`, carrying the remaining `coinsAvailable`) so the UI can
+ * state the shortfall from the server's own number.
+ *
+ * `upgradeUrl` is deliberately ABSENT here. This error is synthesized by the
+ * local preview ledger, which has no server to name a destination; inventing
+ * one would be the placeholder this phase deleted. Callers resolve the real
+ * destination through `services/payments/upgradeUrl.ts`, which prefers a
+ * server value and otherwise builds the canonical URL from a product id — and
+ * when it has neither, the in-app Buy Bits surface is the fallback.
  */
 export class InsufficientCreditsError extends MarketplaceError {
   constructor(coinsAvailable: number, message?: string) {
     super(
       402,
-      message ?? `insufficient soul credits (${coinsAvailable} available)`,
+      message ?? `insufficient coins (${coinsAvailable} available)`,
       {
         code: 'quota_exceeded',
         coinsAvailable,
-        upgradeUrl: CREDITS_UPGRADE_URL,
       },
     );
     this.name = 'InsufficientCreditsError';
