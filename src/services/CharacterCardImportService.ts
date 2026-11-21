@@ -18,7 +18,6 @@ import {
   createCharacterProfile,
   createCharacterImage,
 } from '../database/repositories';
-import { setCharacterCreator } from './social/SocialService';
 import { base64ToUint8Array } from '../database/base64';
 import { createLogger } from '../utils/logger';
 
@@ -50,6 +49,12 @@ export interface ImportResult {
   /** Non-spec card keys detected and dropped on import (empty when the card
    *  was fully spec-conformant). Callers can surface this as a user warning. */
   droppedFields: string[];
+  /**
+   * The marketplace listing id carried into the import, or null when the card
+   * came from a plain file. This is the identity the character-social routes are
+   * keyed to (D-SOC-01); the server derives the creator from it.
+   */
+  listingId: string | null;
 }
 
 // ============================================================================
@@ -125,20 +130,19 @@ const log = createLogger('[CharacterCardImportService]');
  *
  * @param uri  Local file URI (e.g. from a document picker).
  * @param mime MIME type of the picked file (may be empty).
- * @param creator Optional cloud-user info to record as the character creator
- *                (drives the creator badge + creator-only edit buttons). When
- *                omitted, no creator is recorded for the imported card.
+ * @param listingId The marketplace listing id this character is published under,
+ *                  when the import is part of an acquire/receive flow. Carried on
+ *                  the result so server-side attribution (D-SOC-01) and the
+ *                  listing-keyed like/save controls have an identity to work
+ *                  with. There is deliberately NO client-declared creator: the
+ *                  server derives that from the listing (Pitfall 3).
  * @throws CharacterCardImportError on known import failures.
  * @throws Database errors propagate directly (caller's catch handles them).
  */
 export async function importCharacterCardFromFile(
   uri: string,
   mime: string,
-  creator?: {
-    creatorUserId: string;
-    creatorDisplayName: string;
-    creatorAvatarUrl: string | null;
-  },
+  listingId?: string | null,
 ): Promise<ImportResult> {
   // Step 1: Validate URI
   if (!uri) {
@@ -216,16 +220,10 @@ export async function importCharacterCardFromFile(
   try {
     const created = await createCharacterProfile(mapped.profile);
     const profileId = created.id;
-    if (creator) {
-      try {
-        await setCharacterCreator({
-          profileId,
-          userId: creator.creatorUserId,
-        });
-      } catch (err) {
-        log.warn('Failed to record character creator:', err);
-      }
-    }
+    // Creator attribution is SERVER-DERIVED from the listing (D-SOC-01). The
+    // old client-declared `setCharacterCreator` call is deleted — the listing id
+    // is carried onward instead, so the server can answer the attribution and
+    // the listing-keyed like/save controls have an identity to address.
     if (mapped.image) {
       await createCharacterImage({ ...mapped.image, character_profile_id: profileId });
     }
@@ -236,6 +234,7 @@ export async function importCharacterCardFromFile(
       name: created.name ?? mapped.profile.name,
       hadImage: !!mapped.image,
       droppedFields,
+      listingId: listingId ?? null,
     };
   } catch (e) {
     log.error('Persistence failed:', e);

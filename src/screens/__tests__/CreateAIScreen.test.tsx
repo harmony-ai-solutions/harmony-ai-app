@@ -348,9 +348,9 @@ jest.mock('../../services/EntitySessionService', () => ({
   default: { generateGreeting: jest.fn() },
 }));
 
-jest.mock('../../services/social/SocialService', () => ({
-  setCharacterCreator: jest.fn().mockResolvedValue(undefined),
-}));
+// NOTE (09.3-11): the SocialService mock is GONE. CreateAIScreen no longer
+// calls into the social seam at all — creator attribution is server-derived
+// (D-SOC-01), so there is nothing to mock.
 
 import { createEntity } from '../../services/engine/repositories/entities';
 import {

@@ -223,6 +223,13 @@ export const AIProfileScreen: React.FC = () => {
   const [profileLiked, setProfileLiked] = useState(false);
   const [profileLikes, setProfileLikes] = useState(0);
   const [profileSaved, setProfileSaved] = useState(false);
+  /**
+   * The MARKETPLACE LISTING id this character is published under, or null.
+   * Character likes/saves and the server-derived creator are keyed to it
+   * (D-SOC-01); a character with no listing renders its like/save controls
+   * disabled with the honest "isn't published to the cloud yet" line (E5).
+   */
+  const [listingId, setListingId] = useState<string | null>(null);
   const [creator, setCreator] = useState<StubCharacterCreator | null>(null);
   const [isOwner, setIsOwner] = useState(false);
   const [imagePosts, setImagePosts] = useState<Record<string, ImagePostState>>({});
@@ -319,18 +326,31 @@ export const AIProfileScreen: React.FC = () => {
       }
 
       // ── Social layer ────────────────────────────────────────────────────
+      // Character likes are keyed to the MARKETPLACE LISTING id (D-SOC-01), not
+      // the local profile id. `getListingForProfile` resolves that link; a
+      // character with no listing id cannot be liked and its control renders
+      // disabled (E5). The creator read is ALSO listing-keyed and server-derived.
       try {
         const savedEntries = await SocialService.getSavedCharacterEntries();
+        const listing = await getListingForProfile(profileId).catch(() => null);
+        const listingId = listing?.id ?? null;
         const [liked, likes, saved, characterCreator, owner] =
           await Promise.all([
-            SocialService.isCharacterLiked(profileId),
-            SocialService.getCharacterLikesCount(profileId),
-            Promise.resolve(
-              savedEntries.some(e => e.profileId === profileId),
-            ),
-            SocialService.getCharacterCreator(profileId),
-            SocialService.isCharacterCreator(profileId, user?.id),
+            listingId
+              ? SocialService.isCharacterLiked(listingId)
+              : Promise.resolve(false),
+            listingId
+              ? SocialService.getCharacterLikesCount(listingId)
+              : Promise.resolve(0),
+            Promise.resolve(savedEntries.some(e => e.profileId === profileId)),
+            listingId
+              ? SocialService.getCharacterCreator(listingId)
+              : Promise.resolve(null),
+            listingId
+              ? SocialService.isCharacterCreator(listingId)
+              : Promise.resolve(false),
           ]);
+        setListingId(listingId);
         setProfileLiked(liked);
         setProfileLikes(likes);
         setProfileSaved(saved);
@@ -363,8 +383,9 @@ export const AIProfileScreen: React.FC = () => {
         }
 
         // Follow state — whether the local user follows the character's creator.
-        const resolvedCreator =
-          (await SocialService.getCharacterCreator(profileId)) ?? null;
+        const resolvedCreator = listingId
+          ? ((await SocialService.getCharacterCreator(listingId)) ?? null)
+          : null;
         if (resolvedCreator && user?.id && resolvedCreator.creatorUserId !== user.id) {
           try {
             const following = await SocialService.isFollowing(
@@ -654,9 +675,11 @@ export const AIProfileScreen: React.FC = () => {
 
   const handleToggleLike = async () => {
     if (!profile) return;
+    // No listing id → the control is rendered disabled; never attempt the call.
+    if (!listingId) return;
     try {
-      const nowLiked = await SocialService.toggleCharacterLike(profileId);
-      const likes = await SocialService.getCharacterLikesCount(profileId);
+      const nowLiked = await SocialService.toggleCharacterLike(listingId);
+      const likes = await SocialService.getCharacterLikesCount(listingId);
       setProfileLiked(nowLiked);
       setProfileLikes(likes);
       showToast(
@@ -671,8 +694,16 @@ export const AIProfileScreen: React.FC = () => {
 
   const handleToggleSave = async () => {
     if (!profile) return;
+    // A save is keyed to the LOCAL profile id (D-SOC-02) so unlisted characters
+    // remain savable — but the wire still addresses it by listing id, which for
+    // an unlisted character is its own profile id used as the key.
+    const saveKey = listingId ?? profileId;
     try {
-      const nowSaved = await SocialService.toggleCharacterSave(profileId);
+      const nowSaved = await SocialService.toggleCharacterSave(saveKey, {
+        profileId,
+        name: profile.name,
+        avatarText: null,
+      });
       setProfileSaved(nowSaved);
       showToast(
         nowSaved

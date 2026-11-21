@@ -38,10 +38,18 @@ export class AuthError extends Error {
    * email already exists.") — not the status code — so a `message.includes('409')`
    * check can never match.
    */
+  /**
+   * The server's `errCode`, when the failing body carried one.
+   *
+   * 09.3 profile writes branch on this (`username_taken`, `username_reserved`,
+   * `rename_cooldown`, `avatar_too_large`, `social_banned`, …) so each failure
+   * renders its OWN honest message instead of one generic string.
+   */
   constructor(
     public readonly action: string,
     message: string,
     public readonly status?: number,
+    public readonly code?: string,
   ) {
     super(`Auth ${action} failed: ${message}`);
     this.name = 'AuthError';
@@ -66,13 +74,20 @@ export interface UserProfile {
   // optional so the type reflects the wire contract honestly.
   tier_id?: string;
   created_at: string;
-  // Optional social-profile extras. The current backend MeResponse does not
-  // return these yet — they are kept optional so the type stays truthful to
-  // the wire contract. The backend PATCH /v1/auth/me accepts display_name only
-  // (Phase 9 extension items: username/bio in PATCH + avatar_url in responses).
+  // ── Phase 09.3 profile surface (D-SOC-13/14/19) ──────────────────────
+  /** The public handle. Always present and non-empty for a real account. */
   username?: string;
   bio?: string;
+  /** The SERVED avatar URL, or null/absent when none is set. */
   avatar_url?: string;
+  /**
+   * When the caller accepted the Terms of Use, or `null` when they have not.
+   *
+   * This is the app's never-show-the-sheet-again signal and the proactive
+   * counterpart to the `403 tou_acceptance_required` a first UGC write would
+   * otherwise produce (D-SOC-19). Always emitted by the server.
+   */
+  touAcceptedAt?: string | null;
 }
 
 interface TokenResponse {
@@ -473,21 +488,132 @@ class AuthServiceClass extends EventEmitter<AuthServiceEvents> {
    * @returns The freshly-fetched profile after the PATCH succeeds.
    */
   async updateDisplayName(displayName: string): Promise<UserProfile> {
+    return this.updateProfile({ display_name: displayName.trim() });
+  }
+
+  /**
+   * Edit the caller's identity in ONE all-or-nothing `PATCH /v1/auth/me`.
+   *
+   * **Pointer semantics:** an omitted field is UNCHANGED. A form editing only
+   * the display name must not send a handle it did not touch.
+   *
+   * `avatar_url` is deliberately NOT accepted here — the write path is retired
+   * (`400 avatar_url_not_accepted`). Use {@link uploadAvatar} /
+   * {@link removeAvatar}.
+   *
+   * The failure branch preserves the server's `errCode` on the thrown
+   * `AuthError.code` so callers can render the specific field error
+   * (`username_taken`, `username_invalid`, `username_reserved`,
+   * `bio_too_long`, `rename_cooldown`, `content_rejected`,
+   * `moderation_unavailable`, `social_banned`, `profile_edit_unavailable`)
+   * instead of a generic message.
+   *
+   * @returns The freshly-fetched profile after the PATCH succeeds.
+   */
+  async updateProfile(fields: {
+    display_name?: string;
+    username?: string;
+    bio?: string;
+  }): Promise<UserProfile> {
+    const body: Record<string, string> = {};
+    if (fields.display_name !== undefined) body.display_name = fields.display_name;
+    if (fields.username !== undefined) body.username = fields.username;
+    if (fields.bio !== undefined) body.bio = fields.bio;
+
     const res = await this.fetch(AUTH_ENDPOINTS.me, {
       method: 'PATCH',
-      body: JSON.stringify({ display_name: displayName.trim() }),
+      body: JSON.stringify(body),
     });
 
     if (!res.ok) {
-      const body = await parseErrorBody(res);
+      const parsed = await parseErrorBody(res);
+      const code = await readErrCode(res);
       throw new AuthError(
-        'updateDisplayName',
-        body?.error ?? `HTTP ${res.status}`,
+        'updateProfile',
+        parsed?.error ?? `HTTP ${res.status}`,
         res.status,
+        code,
       );
     }
 
     return this.getProfile();
+  }
+
+  /**
+   * Upload a new avatar as a base64 data URL to `POST /v1/auth/me/avatar`.
+   *
+   * The declared type is not trusted — the server sniffs the bytes. Failures
+   * carry their `errCode` (`avatar_too_large` 413, `avatar_unsupported_type`
+   * 415, `avatar_unavailable` 503, `social_banned` 403) on the thrown error.
+   *
+   * @returns The SERVED avatar URL, so no second request is needed.
+   */
+  async uploadAvatar(imageDataUrl: string): Promise<string | null> {
+    const res = await this.fetch(AUTH_ENDPOINTS.avatar, {
+      method: 'POST',
+      body: JSON.stringify({ image_data_url: imageDataUrl }),
+    });
+
+    if (!res.ok) {
+      const parsed = await parseErrorBody(res);
+      const code = await readErrCode(res);
+      throw new AuthError(
+        'uploadAvatar',
+        parsed?.error ?? `HTTP ${res.status}`,
+        res.status,
+        code,
+      );
+    }
+
+    const data = (await res.json().catch(() => null)) as {
+      avatarUrl?: string;
+      avatar_url?: string;
+    } | null;
+    return data?.avatarUrl ?? data?.avatar_url ?? null;
+  }
+
+  /**
+   * Remove the caller's avatar via `DELETE /v1/auth/me/avatar` (204, idempotent).
+   *
+   * This is the ONLY removal path: `PATCH { avatar_url }` is RETIRED and refuses
+   * unconditionally (`400 avatar_url_not_accepted`). No body, no target id — a
+   * caller can only ever remove its own picture.
+   */
+  async removeAvatar(): Promise<void> {
+    const res = await this.fetch(AUTH_ENDPOINTS.avatar, { method: 'DELETE' });
+
+    if (!res.ok) {
+      const parsed = await parseErrorBody(res);
+      const code = await readErrCode(res);
+      throw new AuthError(
+        'removeAvatar',
+        parsed?.error ?? `HTTP ${res.status}`,
+        res.status,
+        code,
+      );
+    }
+  }
+
+  /**
+   * Record the caller's Terms-of-Use acceptance
+   * (`POST /v1/auth/me/tou-acceptance`, 204, idempotent, bodyless).
+   *
+   * Not subject to the social-ban freeze: acceptance is the REMEDY for the
+   * state that blocks posting (D-SOC-19). A repeat call changes nothing.
+   */
+  async acceptTermsOfUse(): Promise<void> {
+    const res = await this.fetch(AUTH_ENDPOINTS.touAcceptance, { method: 'POST' });
+
+    if (!res.ok) {
+      const parsed = await parseErrorBody(res);
+      const code = await readErrCode(res);
+      throw new AuthError(
+        'acceptTermsOfUse',
+        parsed?.error ?? `HTTP ${res.status}`,
+        res.status,
+        code,
+      );
+    }
   }
 
   // ──── Token access ──────────────────────────────────────────────────
@@ -628,9 +754,23 @@ async function parseErrorBody(
   res: Response,
 ): Promise<{ error?: string } | null> {
   try {
-    return (await res.json()) as { error?: string };
+    return (await res.clone().json()) as { error?: string };
   } catch {
     return null;
+  }
+}
+
+/**
+ * Read the server's `errCode` from a failure body without consuming the body
+ * the caller may still want to parse. Returns undefined when absent or when the
+ * body is not JSON.
+ */
+async function readErrCode(res: Response): Promise<string | undefined> {
+  try {
+    const body = (await res.clone().json()) as { errCode?: unknown };
+    return typeof body?.errCode === 'string' ? body.errCode : undefined;
+  } catch {
+    return undefined;
   }
 }
 

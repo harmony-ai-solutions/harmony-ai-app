@@ -215,7 +215,6 @@ import {
   updateCharacterImage,
   updateCharacterProfile,
 } from '../database/repositories';
-import { setCharacterCreator } from '../services/social/SocialService';
 import {
   createEntity,
   createEntityModuleMapping,
@@ -1279,18 +1278,12 @@ export const CreateAIScreen: React.FC<Props> = ({ route, navigation }) => {
         // Engine-minted profile id — reuse it for entity linkage + images.
         profileId = createdProfile.id;
 
-        // Record the cloud user who created this AI (creator badge + the
-        // creator-only Edit Profile / Edit AI Settings buttons depend on it).
-        if (user?.id) {
-          try {
-            await setCharacterCreator({
-              profileId,
-              userId: user.id,
-            });
-          } catch (err) {
-            log.warn('Failed to record character creator:', err);
-          }
-        }
+        // Creator attribution is SERVER-DERIVED (D-SOC-01 / Pitfall 3): there is
+        // no client-declared creator path. The old `setCharacterCreator` call
+        // that lived here is deleted — a client that can declare attribution is
+        // a client that can forge it. A character created locally has no cloud
+        // creator until it is published to the market; the publish flow carries
+        // the listing identity to the server, which derives attribution.
 
         // 2. Add avatar image if selected (only for newly created profiles)
         const hasAvatar = !!(avatarBase64 && avatarMimeType);

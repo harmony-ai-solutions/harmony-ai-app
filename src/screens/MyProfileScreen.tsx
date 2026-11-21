@@ -89,9 +89,12 @@ export const MyProfileScreen: React.FC = () => {
   const [username, setUsername] = useState<string>('');
   const [bio, setBio] = useState<string>('');
   const [avatarUri, setAvatarUri] = useState<string | null>(null);
-  // Social stub stats (Following = stub follow count; Followers has no stub
-  // source yet — kept honest at 0).
-  const [followingCount, setFollowingCount] = useState(0);
+  // ── Social stats (E2: honest-0 ends here) ──────────────────────────────
+  // Both figures come from the SERVER. `null` means "in flight or failed" and
+  // renders `—`; `0` is a real populated value and renders `0`. A failed read
+  // must never fall back to a stale or premature zero.
+  const [followingCount, setFollowingCount] = useState<number | null>(null);
+  const [followersCount, setFollowersCount] = useState<number | null>(null);
 
   // User-created characters (drives the AI Characters stat)
   const [characters, setCharacters] = useState<CharacterProfile[]>([]);
@@ -114,34 +117,75 @@ export const MyProfileScreen: React.FC = () => {
     Record<string, { liked: boolean; likes: number; commentCount: number }>
   >({});
 
+  /**
+   * The set of profile ids that exist ON THIS DEVICE.
+   *
+   * Used by the Saved tab to tell a real saved character from a cross-device
+   * ghost (D-SOC-02 saves are opaque per-user bookmarks). "Unknown" is not
+   * "absent": before the local set resolves we render the ghost row copy only
+   * when we positively know the profile is missing.
+   */
+  const localProfileIds = React.useMemo(
+    () => new Set(characters.map(c => c.id)),
+    [characters],
+  );
+
+  /**
+   * E2: `—` while a stat is in flight or its read failed; the honest number
+   * otherwise. `0` is a real value and renders `0` (honest-0), never `—`.
+   */
+  const renderStat = (value: number | null): string =>
+    value === null ? '—' : String(value);
+
   const isAuthed = status === 'authenticated' && !!user;
 
   // ── Loaders ────────────────────────────────────────────────────────────
   const loadProfile = useCallback(async () => {
     if (!user) return;
     try {
-      // Cloud-first: display name from auth (the single source of truth after
-      // PATCH /v1/auth/me). Username / bio / avatar are per-device extras from
-      // the ProfileExtrasService stub — the locally-picked avatar overrides
-      // the cloud avatar_url (mirroring the old shadow store's merge).
-      const extras = await ProfileExtrasService.getExtras(user.id);
+      // Cloud-canonical: the /me profile is the single source of truth for the
+      // display name, handle, bio and avatar (09.3 plan 02 extended it). The
+      // local extras row is only a one-shot promotion source inside
+      // ProfileExtrasService and is discarded after the first cloud read.
       setDisplayName(user.display_name ?? '');
-      setUsername(extras.username);
-      setBio(extras.bio);
-      setAvatarUri(extras.avatarDataUrl ?? user.avatar_url ?? null);
+      const extras = await ProfileExtrasService.getExtras(user.id);
+      setUsername(extras.username || user.username || '');
+      setBio(extras.bio || user.bio || '');
+      setAvatarUri(extras.avatarUrl ?? user.avatar_url ?? null);
     } catch (err) {
       log.error('Failed to load profile extras:', err);
+      // A failed extras read still has the auth-cached identity to render.
+      setUsername(user.username ?? '');
+      setBio(user.bio ?? '');
+      setAvatarUri(user.avatar_url ?? null);
     }
   }, [user]);
 
+  /**
+   * Read BOTH follow figures from the signed-in user's own server profile.
+   *
+   * The old implementation counted `getFollowedUsers().length`, which answers
+   * only "how many do I follow" and left `followers` hard-wired to 0 — the
+   * roadmap's honest-0 gap. Both counts now come from the server response and
+   * each renders `—` (not 0) if the read fails (E2).
+   */
   const loadFollowStats = useCallback(async () => {
+    if (!user) {
+      setFollowingCount(null);
+      setFollowersCount(null);
+      return;
+    }
     try {
-      const followed = await SocialService.getFollowedUsers();
-      setFollowingCount(followed.length);
+      const profile = await SocialService.getPublicUserProfile(user.id);
+      setFollowingCount(profile.followingCount);
+      setFollowersCount(profile.followerCount);
     } catch (err) {
       log.error('Failed to load follow stats:', err);
+      // Per-figure failure → `—`, never a stale or premature 0.
+      setFollowingCount(null);
+      setFollowersCount(null);
     }
-  }, []);
+  }, [user]);
 
   const loadCharacters = useCallback(async () => {
     try {
@@ -176,17 +220,17 @@ export const MyProfileScreen: React.FC = () => {
   const loadPosts = useCallback(async () => {
     if (!user) return;
     try {
-      // The stub authors the signed-in user's posts as LOCAL_USER_ID.
-      const list = await SocialService.getPosts({
-        authorId: SocialService.LOCAL_USER_ID,
-      });
+      // `authorId` is a SERVER filter now; the signed-in user id comes from auth
+      // (the backend derives the author from the token — there is no stub id).
+      const list = await SocialService.getPosts({ authorId: user.id });
       setPosts(list);
-      // The stub post carries like/comment counts at read time; the liked-by-
-      // current-user flag is only returned by togglePostLike (no read API).
+      // E2/E5: per-item liked state is SERVER-READ on first paint. A like the
+      // server says is yours renders filled immediately — never only after a
+      // tap. No synthetic `liked: false`.
       const stateMap: Record<string, { liked: boolean; likes: number; commentCount: number }> = {};
       for (const post of list) {
         stateMap[post.id] = {
-          liked: false,
+          liked: post.liked,
           likes: post.likeCount,
           commentCount: post.commentCount,
         };
@@ -252,9 +296,11 @@ export const MyProfileScreen: React.FC = () => {
     try {
       const nowLiked = await SocialService.togglePostLike(postId);
       // Re-read the post for the updated like count.
-      const post = (
-        await SocialService.getPosts({ authorId: SocialService.LOCAL_USER_ID })
-      ).find(p => p.id === postId);
+      const post = user
+        ? (await SocialService.getPosts({ authorId: user.id })).find(
+            p => p.id === postId,
+          )
+        : undefined;
       setPostState(prev => ({
         ...prev,
         [postId]: {
@@ -480,7 +526,7 @@ export const MyProfileScreen: React.FC = () => {
               hierarchy="header"
               style={!isAuthed ? { color: theme.colors.text.muted } : undefined}
             >
-              {isAuthed ? followingCount : 0}
+              {isAuthed ? renderStat(followingCount) : 0}
             </ThemedText>
             <ThemedText variant="muted" size={12} hierarchy="caption">
               {t('following')}
@@ -494,7 +540,7 @@ export const MyProfileScreen: React.FC = () => {
               hierarchy="header"
               style={!isAuthed ? { color: theme.colors.text.muted } : undefined}
             >
-              0
+              {isAuthed ? renderStat(followersCount) : 0}
             </ThemedText>
             <ThemedText variant="muted" size={12} hierarchy="caption">
               {t('followers')}
@@ -607,39 +653,82 @@ export const MyProfileScreen: React.FC = () => {
               />
             ) : (
               <View style={styles.grid}>
-                {savedCharacters.map(entry => (
-                  <TouchableOpacity
-                    key={entry.profileId}
-                    onPress={() => {
-                      hapticLightPress();
-                      navigation.navigate('AIProfile', {
-                        profileId: entry.profileId,
-                      });
-                    }}
-                    activeOpacity={0.75}
-                    style={styles.gridItem}
-                    testID="profile-saved-ai-cell"
-                    accessibilityRole="button"
-                    accessibilityLabel={entry.name}
-                  >
-                    <View style={styles.gridAvatarWrap}>
-                      <ProfileAvatar
-                        name={entry.name}
-                        uri={null}
-                        size={72}
-                        showRing={false}
-                      />
-                    </View>
-                    <ThemedText
-                      size={12}
-                      weight="medium"
-                      numberOfLines={1}
-                      style={styles.gridItemName}
+                {savedCharacters.map(entry => {
+                  // E2: a saved entry whose LOCAL profile no longer exists on this
+                  // device renders an explicit honest-empty row ("Not on this
+                  // device") — never a blank card, never a crash, never a silent
+                  // drop. Saves are opaque per-user bookmarks (D-SOC-02), so a
+                  // ghost row is the expected cross-device case.
+                  const isLocal = localProfileIds.has(entry.profileId);
+                  if (!isLocal) {
+                    return (
+                      <View
+                        key={entry.profileId}
+                        style={[styles.gridItem, styles.gridItemGhost]}
+                        testID={`profile-saved-ghost-${entry.profileId}`}
+                      >
+                        <View style={styles.gridAvatarWrap}>
+                          <ProfileAvatar
+                            name={entry.name}
+                            uri={null}
+                            size={72}
+                            showRing={false}
+                          />
+                        </View>
+                        <ThemedText
+                          size={12}
+                          weight="medium"
+                          numberOfLines={1}
+                          style={styles.gridItemName}
+                        >
+                          {entry.name}
+                        </ThemedText>
+                        <ThemedText
+                          variant="muted"
+                          size={11}
+                          hierarchy="caption"
+                          numberOfLines={2}
+                          style={styles.gridItemGhostNote}
+                        >
+                          {t('tabSavedNotOnDevice')}
+                        </ThemedText>
+                      </View>
+                    );
+                  }
+                  return (
+                    <TouchableOpacity
+                      key={entry.profileId}
+                      onPress={() => {
+                        hapticLightPress();
+                        navigation.navigate('AIProfile', {
+                          profileId: entry.profileId,
+                        });
+                      }}
+                      activeOpacity={0.75}
+                      style={styles.gridItem}
+                      testID="profile-saved-ai-cell"
+                      accessibilityRole="button"
+                      accessibilityLabel={entry.name}
                     >
-                      {entry.name}
-                    </ThemedText>
-                  </TouchableOpacity>
-                ))}
+                      <View style={styles.gridAvatarWrap}>
+                        <ProfileAvatar
+                          name={entry.name}
+                          uri={null}
+                          size={72}
+                          showRing={false}
+                        />
+                      </View>
+                      <ThemedText
+                        size={12}
+                        weight="medium"
+                        numberOfLines={1}
+                        style={styles.gridItemName}
+                      >
+                        {entry.name}
+                      </ThemedText>
+                    </TouchableOpacity>
+                  );
+                })}
               </View>
             ))}
 
@@ -846,6 +935,14 @@ const styles = StyleSheet.create({
   },
   gridItemName: {
     textAlign: 'center',
+  },
+  gridItemGhost: {
+    // A ghost save is present but not openable — muted, no press feedback.
+    opacity: 0.65,
+  },
+  gridItemGhostNote: {
+    textAlign: 'center',
+    marginTop: 2,
   },
   personaList: {
     gap: 4,

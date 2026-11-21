@@ -1,14 +1,16 @@
 /**
- * ProfileExtrasService tests.
+ * ProfileExtrasService tests — cloud-canonical (09.3).
  *
- * Follows the repo's AsyncStorage test convention (jest async-storage-mock):
- * an in-memory store is swapped in, so each test asserts against real
- * get/set round-trips through the mock. Mirrors the CategoryPreferencesService
- * test setup.
+ * As of 09.3 the service reads `GET /v1/auth/me` and writes through
+ * `PATCH /v1/auth/me` + the avatar endpoints. AsyncStorage is now a ONE-SHOT
+ * promotion source (a legacy per-device row migrated up once, then discarded),
+ * not a store — so the tests below assert against a mocked AuthService and the
+ * dispatch of writes to the right endpoint.
  */
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import ProfileExtrasService, { ProfileExtras } from '../ProfileExtrasService';
+import AuthService from '../../auth/AuthService';
+import ProfileExtrasService from '../ProfileExtrasService';
 
 jest.mock('@react-native-async-storage/async-storage', () =>
   require('@react-native-async-storage/async-storage/jest/async-storage-mock'),
@@ -23,82 +25,144 @@ jest.mock('../../../utils/logger', () => ({
   }),
 }));
 
-const EMPTY: ProfileExtras = { username: '', bio: '', avatarDataUrl: null };
+jest.mock('../../auth/AuthService', () => ({
+  __esModule: true,
+  default: {
+    getProfile: jest.fn(),
+    updateProfile: jest.fn(),
+    uploadAvatar: jest.fn(),
+    removeAvatar: jest.fn(),
+  },
+}));
 
-describe('ProfileExtrasService', () => {
+const auth = AuthService as unknown as {
+  getProfile: jest.Mock;
+  updateProfile: jest.Mock;
+  uploadAvatar: jest.Mock;
+  removeAvatar: jest.Mock;
+};
+
+function cloudProfile(fields: {
+  username?: string;
+  bio?: string;
+  avatar_url?: string;
+}) {
+  return {
+    id: 'user-1',
+    email: 'a@b.c',
+    display_name: 'Sky',
+    email_verified: true,
+    created_at: '2026-01-01T00:00:00Z',
+    ...fields,
+  };
+}
+
+describe('ProfileExtrasService (cloud-canonical)', () => {
   beforeEach(async () => {
     await AsyncStorage.clear();
+    jest.clearAllMocks();
+    auth.getProfile.mockResolvedValue(cloudProfile({}));
+    auth.updateProfile.mockResolvedValue(cloudProfile({}));
+    auth.uploadAvatar.mockResolvedValue('https://cdn/avatar.png');
+    auth.removeAvatar.mockResolvedValue(undefined);
   });
 
-  it('returns the empty shape when nothing is stored', async () => {
-    expect(await ProfileExtrasService.getExtras('user-1')).toEqual(EMPTY);
-  });
-
-  it('saveExtras trims strings and round-trips through storage', async () => {
-    await ProfileExtrasService.saveExtras('user-1', {
-      username: '  skyfarer  ',
-      bio: '  Moonlit oracle in training.  ',
-      avatarDataUrl: 'data:image/jpeg;base64,abc123',
-    });
-
-    const extras = await ProfileExtrasService.getExtras('user-1');
-    expect(extras).toEqual({
+  it('reads username/bio/avatar from the cloud profile', async () => {
+    auth.getProfile.mockResolvedValue(
+      cloudProfile({
+        username: 'skyfarer',
+        bio: 'Moonlit oracle.',
+        avatar_url: 'https://cdn/a.png',
+      }),
+    );
+    // A populated cloud profile means nothing to promote, so the returned shape
+    // is exactly the cloud values.
+    await expect(ProfileExtrasService.getExtras('user-1')).resolves.toEqual({
       username: 'skyfarer',
-      bio: 'Moonlit oracle in training.',
-      avatarDataUrl: 'data:image/jpeg;base64,abc123',
+      bio: 'Moonlit oracle.',
+      avatarUrl: 'https://cdn/a.png',
     });
   });
 
-  it('saveExtras is a FULL replace (stale fields do not survive)', async () => {
-    await ProfileExtrasService.saveExtras('user-1', {
-      username: 'first',
-      bio: 'old bio',
-      avatarDataUrl: null,
-    });
-    await ProfileExtrasService.saveExtras('user-1', {
-      username: 'second',
+  it('returns the empty shape when the cloud read fails (no fabrication)', async () => {
+    auth.getProfile.mockRejectedValue(new Error('network'));
+    await expect(ProfileExtrasService.getExtras('user-1')).resolves.toEqual({
+      username: '',
       bio: '',
-      avatarDataUrl: 'data:image/png;base64,new',
-    });
-
-    expect(await ProfileExtrasService.getExtras('user-1')).toEqual({
-      username: 'second',
-      bio: '',
-      avatarDataUrl: 'data:image/png;base64,new',
+      avatarUrl: null,
     });
   });
 
-  it('tolerates malformed stored JSON (defensive read → defaults)', async () => {
-    await AsyncStorage.setItem('@soulbits_profile/user-1', 'not-json{');
-    expect(await ProfileExtrasService.getExtras('user-1')).toEqual(EMPTY);
-  });
-
-  it('defaults missing/malformed fields on a partial stored object', async () => {
+  it('promotes a legacy local row ONCE when the cloud fields are all empty', async () => {
     await AsyncStorage.setItem(
       '@soulbits_profile/user-1',
-      JSON.stringify({ username: 'kept', bio: 42, avatarDataUrl: null }),
+      JSON.stringify({
+        username: 'legacy_handle',
+        bio: 'legacy bio',
+        avatarDataUrl: null,
+      }),
     );
-    expect(await ProfileExtrasService.getExtras('user-1')).toEqual({
-      username: 'kept',
-      bio: '',
-      avatarDataUrl: null,
+
+    const extras = await ProfileExtrasService.getExtras('user-1');
+
+    expect(auth.updateProfile).toHaveBeenCalledWith({
+      username: 'legacy_handle',
+      bio: 'legacy bio',
     });
+    expect(extras.username).toBe('legacy_handle');
+    // The legacy row is discarded and a promoted marker stamped.
+    expect(await AsyncStorage.getItem('@soulbits_profile/user-1')).toBeNull();
+    expect(
+      await AsyncStorage.getItem('@soulbits_profile_promoted/user-1'),
+    ).toBe('1');
   });
 
-  it('isolates data per user id', async () => {
-    await ProfileExtrasService.saveExtras('user-1', {
-      username: 'one',
-      bio: 'first',
-      avatarDataUrl: null,
-    });
-    await ProfileExtrasService.saveExtras('user-2', {
-      username: 'two',
-      bio: 'second',
-      avatarDataUrl: null,
-    });
+  it('does NOT re-promote after the marker is set', async () => {
+    await AsyncStorage.setItem('@soulbits_profile_promoted/user-1', '1');
+    await AsyncStorage.setItem(
+      '@soulbits_profile/user-1',
+      JSON.stringify({ username: 'stale', bio: '', avatarDataUrl: null }),
+    );
 
-    expect((await ProfileExtrasService.getExtras('user-1')).username).toBe('one');
-    expect((await ProfileExtrasService.getExtras('user-2')).username).toBe('two');
-    expect(await ProfileExtrasService.getExtras('user-3')).toEqual(EMPTY);
+    await ProfileExtrasService.getExtras('user-1');
+
+    expect(auth.updateProfile).not.toHaveBeenCalled();
+  });
+
+  it('does NOT promote when the cloud already has a username', async () => {
+    auth.getProfile.mockResolvedValue(cloudProfile({ username: 'cloud_handle' }));
+    await AsyncStorage.setItem(
+      '@soulbits_profile/user-1',
+      JSON.stringify({ username: 'legacy', bio: '', avatarDataUrl: null }),
+    );
+
+    await ProfileExtrasService.getExtras('user-1');
+
+    expect(auth.updateProfile).not.toHaveBeenCalled();
+  });
+
+  it('saveExtras PATCHes only the supplied fields (pointer semantics)', async () => {
+    await ProfileExtrasService.saveExtras('user-1', { bio: '  new bio  ' });
+    expect(auth.updateProfile).toHaveBeenCalledWith({ bio: 'new bio' });
+  });
+
+  it('saveExtras rethrows a server failure (no fake success)', async () => {
+    auth.updateProfile.mockRejectedValue(new Error('username_taken'));
+    await expect(
+      ProfileExtrasService.saveExtras('user-1', { username: 'taken' }),
+    ).rejects.toThrow('username_taken');
+  });
+
+  it('setAvatar uploads through the avatar endpoint', async () => {
+    await expect(
+      ProfileExtrasService.setAvatar('data:image/png;base64,abc'),
+    ).resolves.toBe('https://cdn/avatar.png');
+    expect(auth.uploadAvatar).toHaveBeenCalledWith('data:image/png;base64,abc');
+  });
+
+  it('removeAvatar calls DELETE /v1/auth/me/avatar (never a PATCH)', async () => {
+    await ProfileExtrasService.removeAvatar();
+    expect(auth.removeAvatar).toHaveBeenCalledTimes(1);
+    expect(auth.updateProfile).not.toHaveBeenCalled();
   });
 });

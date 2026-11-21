@@ -367,9 +367,12 @@ export async function getSavedCharacterEntries(): Promise<SavedCharacterEntry[]>
 // ── Image social (gallery images as posts) ───────────────────────────────
 
 /** Toggle the local user's like on a gallery image; returns the new state. */
-export async function toggleImageLike(imageId: string): Promise<boolean> {
+export async function toggleImageLike(
+  imageId: string,
+  currentlyLiked = false,
+): Promise<boolean> {
   await simulateLatency();
-  if (likedImages.has(imageId)) {
+  if (currentlyLiked || likedImages.has(imageId)) {
     likedImages.delete(imageId);
     return false;
   }
@@ -450,22 +453,12 @@ export async function unblockUser(userId: string): Promise<void> {
   blocked.delete(userId);
 }
 
-// ── Creators (attribution row — until V3-authorship derivation lands) ────
-
-/** Record which cloud user created an AI character (idempotent upsert). */
-export async function setCharacterCreator(input: {
-  profileId: string;
-  userId: string;
-}): Promise<void> {
-  await simulateLatency();
-  const user = users.get(input.userId);
-  creators.set(input.profileId, {
-    profileId: input.profileId,
-    creatorUserId: input.userId,
-    creatorDisplayName: user?.displayName ?? input.userId,
-    creatorAvatarUrl: user?.avatarUrl ?? null,
-  });
-}
+// ── Creators (SERVER-DERIVED only — NO setter) ──────────────────────────
+//
+// `setCharacterCreator` is DELETED (09.3-11). Attribution a client can declare
+// is attribution an attacker can forge (T-09.3-18). This stub retains only the
+// read side so the fixture data still renders in any residual test path; the
+// runtime path is `socialCloudBackend`.
 
 /** The recorded creator of a character profile, or null when none is known. */
 export async function getCharacterCreator(
@@ -477,15 +470,23 @@ export async function getCharacterCreator(
   return { ...creator };
 }
 
-/** True when the given user id is the recorded creator of the profile. */
-export async function isCharacterCreator(
-  profileId: string,
-  userId: string | null | undefined,
-): Promise<boolean> {
+/** True when the SIGNED-IN user (`CURRENT_USER_ID`) is the recorded creator. */
+export async function isCharacterCreator(profileId: string): Promise<boolean> {
   await simulateLatency();
-  if (!userId) return false;
   const creator = creators.get(profileId);
-  return creator !== undefined && creator.creatorUserId === userId;
+  return creator !== undefined && creator.creatorUserId === CURRENT_USER_ID;
+}
+
+// ── Reports / 09.3 seam additions the stub does not serve ────────────────
+//
+// The runtime path is `socialCloudBackend`; the stub is fixture-only. Rather
+// than fake these, the stub reports the honest "not available here".
+
+/** Reports are a server operation; the fixture store has no reports table. */
+export async function createReport(): Promise<{ id: string }> {
+  throw new SocialError(501, 'reports are not available on the fixture backend', {
+    code: 'not_supported',
+  });
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────
@@ -502,5 +503,8 @@ function toPost(record: PostRecord): StubPost {
     createdAt: record.createdAt,
     likeCount: record.likedBy.size,
     commentCount: record.comments.length,
+    // The stub store knows only the local user's like; this is a fixture path,
+    // not a runtime one (socialCloudBackend owns the real viewer-scoped read).
+    liked: record.likedBy.has(CURRENT_USER_ID),
   };
 }

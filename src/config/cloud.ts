@@ -199,6 +199,18 @@ export const AUTH_ENDPOINTS = {
   google: `${AUTH_HOST}/v1/auth/google`,
   apple: `${AUTH_HOST}/v1/auth/apple`,
   me: `${AUTH_HOST}/v1/auth/me`,
+  /**
+   * Phase 09.3 profile picture (`D-SOC-13`). POST uploads a base64 data URL and
+   * answers the SERVED url; DELETE removes the caller's picture (204, no body,
+   * idempotent). The old `PATCH { avatar_url }` write is RETIRED and refuses
+   * unconditionally with `400 avatar_url_not_accepted`.
+   */
+  avatar: `${AUTH_HOST}/v1/auth/me/avatar`,
+  /**
+   * Phase 09.3 Terms-of-Use acceptance (`D-SOC-19`): 204, bodyless, idempotent.
+   * Not subject to the social-ban freeze — acceptance is the remedy.
+   */
+  touAcceptance: `${AUTH_HOST}/v1/auth/me/tou-acceptance`,
   resendVerification: `${AUTH_HOST}/v1/auth/resend-verification`,
   /**
    * Delegated device enrollment (plan 7-15 E2): exchange a single-use desktop-
