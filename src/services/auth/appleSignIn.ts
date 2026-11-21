@@ -2,8 +2,25 @@
  * Apple Sign-In wrapper
  *
  * Thin typed wrapper around `@invertase/react-native-apple-authentication`.
- * Exports `signInWithApple()` (returns an `identityToken` string) and typed
- * error discriminator so UI consumers can branch on failure modes.
+ * Exports `signInWithApple()` (returns an `AppleSignInResult` with the identity
+ * token AND the first-login name) and a typed error discriminator.
+ *
+ * ── 09.3-11 NOTE: THE E16 NAME CAPTURE LIVES HERE ─────────────────────────
+ * `signInWithApple` has NO caller in this build. The app signs in through the
+ * PORTAL (Option B, owner-ruled 2026-10-17 — LoginScreen has no native Apple
+ * button), so there is no native-Apple signup surface to attach a registration
+ * form to. That is a deliberate product decision, not an omission here.
+ *
+ * The FIRST-LOGIN NAME CAPTURE (E16, D-SOC-14) is nonetheless implemented: Apple
+ * returns `fullName` exactly ONCE per Apple ID, so discarding it loses the name
+ * forever — the documented trap. The capture is SILENT (no prompt, no screen)
+ * and a MISSING name is `null`, never an error surface; the server then derives
+ * a wordlist handle. Whatever native Apple path is later reintroduced gets the
+ * name for free instead of re-opening this defect.
+ *
+ * Consequence: the Apple half of SOC-21 cannot be exercised while the portal
+ * owns sign-in. Recorded as an unmet sub-row in `09.3-11-SUMMARY.md` rather than
+ * faked by inventing a second, parallel sign-in surface.
  *
  * The iOS SIWA capability + entitlement + provisioning profile are applied
  * in Phase 8-1 — SIWA won't work at runtime until then. The wrapper
@@ -52,18 +69,41 @@ export class AppleSignInError extends Error {
 // ── Sign-in wrapper ───────────────────────────────────────────────────
 
 /**
+ * The name Apple hands back on the FIRST authorization only (E16, D-SOC-14).
+ *
+ * Apple returns `fullName` exactly once — on the first sign-in for this app.
+ * Every later request returns nulls, which is the trap the phase exists to
+ * avoid: an app that reads the name only later never gets it. This value is
+ * captured silently and passed into signup/derivation; a MISSING name is not an
+ * error and simply yields a wordlist handle server-side.
+ */
+export interface AppleCapturedName {
+  givenName: string | null;
+  familyName: string | null;
+}
+
+export interface AppleSignInResult {
+  identityToken: string;
+  /**
+   * The name, when Apple supplied one. `null` on a return visit — which is
+   * NORMAL, not a failure, and must never surface as an error.
+   */
+  name: AppleCapturedName | null;
+}
+
+/**
  * Launch the native Apple Sign-In flow (iOS only).
  *
  * Steps:
  * 1. Quick check `appleAuth.isSupported` (false on Android / iOS < 13).
  * 2. Present the Apple Sign-In credential sheet.
- * 3. Extract the `identityToken` from the response.
- * 4. Return the `identityToken` string on success.
+ * 3. Extract the `identityToken` AND the first-login `fullName` (E16).
+ * 4. Return both on success.
  *
  * All failures are mapped to `AppleSignInError` with a typed `.type`
  * discriminator for clean UI branching.
  */
-export async function signInWithApple(): Promise<string> {
+export async function signInWithApple(): Promise<AppleSignInResult> {
   // ── Step 1: Quick availability check ──────────────────────────────
   if (!appleAuth.isSupported) {
     throw new AppleSignInError(
@@ -87,7 +127,16 @@ export async function signInWithApple(): Promise<string> {
       );
     }
 
-    return identityToken;
+    // ── Step 3: capture the first-login name, silently (E16) ─────────
+    // Present only on the FIRST authorization. Absent on every later one —
+    // that is normal, and this returns null rather than raising anything.
+    const fullName = appleAuthRequestResponse.fullName;
+    const given = fullName?.givenName?.trim() || null;
+    const family = fullName?.familyName?.trim() || null;
+    const name: AppleCapturedName | null =
+      given || family ? { givenName: given, familyName: family } : null;
+
+    return { identityToken, name };
   } catch (err: unknown) {
     // Rethrow our own typed errors as-is
     if (err instanceof AppleSignInError) {

@@ -21,6 +21,7 @@ import { PersonaEditScreen } from '../screens/PersonaEditScreen';
 import { BiometricLockSettingsScreen } from '../screens/settings/BiometricLockSettingsScreen';
 import { ComingSoonScreen } from '../screens/settings/ComingSoonScreen';
 import { LoginScreen } from '../screens/auth/LoginScreen';
+import { RegisterScreen } from '../screens/auth/RegisterScreen';
 import { PendingApprovalScreen } from '../screens/auth/PendingApprovalScreen';
 import { BackgroundSettingsScreen } from '../screens/settings/BackgroundSettingsScreen';
 import { ModuleConfigEditScreen } from '../screens/config/ModuleConfigEditScreen';
@@ -112,6 +113,13 @@ export type RootStackParamList = {
     editProfileId?: string;
   };
   Login: undefined;
+  /**
+   * Email/password signup with a REQUIRED handle (09.3 E15). Kept reachable
+   * beside the portal flow: the portal still owns the primary sign-in path
+   * (Option B), but the explicit-username form is the surface that satisfies
+   * D-SOC-14 where a native form is available.
+   */
+  Register: undefined;
   /** Portal sign-in waiting screen (Option B) — pushed by LoginScreen. */
   PendingApproval: undefined;
   BackgroundSettings: undefined;
@@ -275,6 +283,7 @@ export const AppNavigator: React.FC<AppNavigatorProps> = ({
 
           {/* ── Settings sub-pages (pushed over tabs from Settings) ── */}
           <Stack.Screen name="Login" component={LoginScreen} />
+          <Stack.Screen name="Register" component={RegisterScreen} />
           <Stack.Screen name="PendingApproval" component={PendingApprovalScreen} />
           <Stack.Screen name="BackgroundSettings" component={BackgroundSettingsScreen} />
           <Stack.Screen name="ThemeSettings" component={ThemeSettingsScreen} />

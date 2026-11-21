@@ -157,20 +157,47 @@ class AuthServiceClass extends EventEmitter<AuthServiceEvents> {
     await this.handleTokenResponse(data);
   }
 
+  /**
+   * Create an account.
+   *
+   * **`username` is REQUIRED** (D-SOC-14): handles are a participation
+   * requirement, so the form collects one explicitly and it is NEVER derived
+   * from the email local-part (that derivation was removed — T-09.3-46).
+   *
+   * The server refuses a bad handle with a DISTINCT field-level `errCode` —
+   * `username_required` / `username_invalid` / `username_reserved` /
+   * `username_taken` / `content_rejected` / `moderation_unavailable` — so the
+   * form can render ONE error against ONE field instead of a generic failure.
+   * That code is surfaced on the thrown `AuthError.code`.
+   *
+   * Registration returns 202 + a verification email — no token pair.
+   */
   async register(
     email: string,
     password: string,
-    displayName: string,
+    username: string,
+    displayName?: string,
   ): Promise<void> {
     const res = await fetch(AUTH_ENDPOINTS.register, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password, display_name: displayName }),
+      body: JSON.stringify({
+        email,
+        password,
+        username,
+        ...(displayName ? { display_name: displayName } : {}),
+      }),
     });
 
     if (!res.ok) {
       const body = await parseErrorBody(res);
-      throw new AuthError('register', body?.error ?? `HTTP ${res.status}`, res.status);
+      const code = await readErrCode(res);
+      throw new AuthError(
+        'register',
+        body?.error ?? `HTTP ${res.status}`,
+        res.status,
+        code,
+      );
     }
 
     // Registration returns 202 + verification email — no token pair.
