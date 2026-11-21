@@ -36,6 +36,10 @@ import { ProfileAvatar } from '../profile/ProfileAvatar';
 import { useAuth } from '../../contexts/AuthContext';
 import { createLogger } from '../../utils/logger';
 import { formatPostDate } from '../../utils/dateFormat';
+import { ModerationRejection } from '../social/ModerationRejection';
+import type { RejectionKind } from '../social/ModerationRejection';
+import { TouAcceptanceSheet } from '../social/TouAcceptanceSheet';
+import { classifyWriteFailure, errCodeOf } from '../social/socialWriteErrors';
 
 const log = createLogger('[ImageCommentModal]');
 
@@ -71,6 +75,14 @@ export const ImageCommentModal: React.FC<ImageCommentModalProps> = ({
   const [draft, setDraft] = useState('');
   const [posting, setPosting] = useState(false);
   const [loading, setLoading] = useState(false);
+  /** The inline rejection (E9) — null when the composer is clean. */
+  const [rejection, setRejection] = useState<{
+    kind: RejectionKind;
+    reason: string | null;
+    retryWindow: string | null;
+  } | null>(null);
+  const [cooldownSeconds, setCooldownSeconds] = useState(0);
+  const [touVisible, setTouVisible] = useState(false);
   // Long-pressed comment (own comment only) — shows an inline action row
   const [actionCommentId, setActionCommentId] = useState<string | null>(null);
 
@@ -112,6 +124,9 @@ export const ImageCommentModal: React.FC<ImageCommentModalProps> = ({
     if (visible && imageId != null) {
       setDraft('');
       setActionCommentId(null);
+      setRejection(null);
+      setCooldownSeconds(0);
+      setTouVisible(false);
       load();
     }
   }, [visible, imageId, load]);
@@ -124,18 +139,27 @@ export const ImageCommentModal: React.FC<ImageCommentModalProps> = ({
 
   const handlePost = async () => {
     const text = draft.trim();
-    if (!text || posting || imageId == null) return;
+    if (!text || posting || imageId == null || cooldownSeconds > 0) return;
     setPosting(true);
+    setRejection(null);
     try {
-      // The stub service stamps the signed-in user as the comment author
-      // (LOCAL_USER_ID); the future backend derives it from the auth token.
+      // The author identity comes from the auth token. NO optimistic insert — a
+      // rejected image comment never appears, not even briefly.
       const created = await SocialService.addImageComment({ imageId, text });
       setComments(prev => [...prev, created]);
       setDraft('');
       toast.show(t('commentSent'));
       onCommentPosted?.();
     } catch (err) {
-      log.warn('Failed to post comment:', err);
+      const failure = classifyWriteFailure(err);
+      log.warn(`Failed to post comment (${errCodeOf(err) ?? 'network'}):`, err);
+      if (failure.action === 'tou') {
+        // Acceptance gate — sheet opens, SAME draft resubmitted on accept.
+        setTouVisible(true);
+        return;
+      }
+      setRejection(failure);
+      if (failure.cooldownSeconds) setCooldownSeconds(failure.cooldownSeconds);
     } finally {
       setPosting(false);
     }
@@ -359,6 +383,16 @@ export const ImageCommentModal: React.FC<ImageCommentModalProps> = ({
 
           {/* ── Comment composer ── */}
           <View style={[styles.composer, { paddingBottom: safeBottom + 10 }]}>
+            {/* Inline rejection above the CTA (E9) — draft intact. */}
+            {rejection && (
+              <ModerationRejection
+                kind={rejection.kind}
+                reason={rejection.reason}
+                contentType="comment"
+                retryWindow={rejection.retryWindow}
+                onRetry={handlePost}
+              />
+            )}
             <TextInput
               style={[
                 styles.input,
@@ -383,18 +417,30 @@ export const ImageCommentModal: React.FC<ImageCommentModalProps> = ({
                 hapticLightPress();
                 handlePost();
               }}
-              disabled={!draft.trim() || posting}
+              disabled={!draft.trim() || posting || cooldownSeconds > 0}
               activeOpacity={0.7}
               style={[
                 styles.postBtn,
                 { backgroundColor: accent },
-                (!draft.trim() || posting) && styles.postBtnDisabled,
+                (!draft.trim() || posting || cooldownSeconds > 0) &&
+                  styles.postBtnDisabled,
               ]}
               accessibilityRole="button"
               accessibilityLabel={t('aiCommentPost')}
             >
               <Icon name="send" size={18} color="#fff" />
             </TouchableOpacity>
+            {cooldownSeconds > 0 && (
+              <ThemedText
+                variant="muted"
+                size={11}
+                hierarchy="caption"
+                style={styles.cooldownLabel}
+                testID="image-comment-cooldown-label"
+              >
+                {t('social:cooldownClient', { seconds: cooldownSeconds })}
+              </ThemedText>
+            )}
           </View>
 
           {/* Keyboard spacer — keeps the composer visible above the keyboard */}
@@ -403,6 +449,17 @@ export const ImageCommentModal: React.FC<ImageCommentModalProps> = ({
           {/* In-modal toast — visible above the modal window */}
           {toast.view}
         </>
+
+        {/* ToU acceptance sheet (D-SOC-19) — image comments ride the same ToU
+            gate as posts and post comments. */}
+        <TouAcceptanceSheet
+          visible={touVisible}
+          onCancel={() => setTouVisible(false)}
+          onAccepted={() => {
+            setTouVisible(false);
+            handlePost();
+          }}
+        />
       </View>
     </Modal>
   );
@@ -504,6 +561,10 @@ const styles = StyleSheet.create({
     paddingBottom: 10,
     maxHeight: 110,
     fontSize: 14,
+  },
+  cooldownLabel: {
+    textAlign: 'center',
+    marginTop: 6,
   },
   postBtn: {
     width: 44,

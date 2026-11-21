@@ -66,6 +66,12 @@
   "bannedUntil": "You can post again on {{date}}.",
   "bannedStillAllowed": "You can still report content and publish to the Market.",
   "bannedProfileFrozen": "You can't change your profile while social features are paused.",
+  "bannedReasonHarassment": "harassment",
+  "bannedReasonHateSpeech": "hate speech",
+  "bannedReasonSpam": "spam or misleading content",
+  "bannedReasonSexualContent": "sexual content",
+  "bannedReasonViolence": "violent content",
+  "bannedReasonGeneric": "a community-guidelines violation",
 
   "touSheetTitle": "Before you post",
   "touSheetIntro": "Soulbits is a shared space. To post or comment, please read and accept the community rules.",

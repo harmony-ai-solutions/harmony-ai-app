@@ -34,9 +34,51 @@ import { ThemedButton } from '../themed/ThemedButton';
 import { hexToRgba } from '../../utils/colorUtils';
 import { hapticLightPress } from '../../utils/haptics';
 import * as SocialService from '../../services/social/SocialService';
+import { ModerationRejection } from './ModerationRejection';
+import type { RejectionKind } from './ModerationRejection';
+import { TouAcceptanceSheet } from './TouAcceptanceSheet';
 import { createLogger } from '../../utils/logger';
 
 const log = createLogger('[CreatePostModal]');
+
+/** Client-side cooldown after a successful post (D-SOC-06 layer 3). */
+const CLIENT_COOLDOWN_SECONDS = 30;
+
+/** The server `errCode` carried by a thrown SocialError, if any. */
+function errCodeOf(err: unknown): string | undefined {
+  return (err as { code?: string } | null)?.code;
+}
+
+/** The retry window (seconds) from a 429, when the server supplied one. */
+function retryAfterOf(err: unknown): number | null {
+  const raw = (err as { retryAfter?: unknown } | null)?.retryAfter;
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return raw;
+  return null;
+}
+
+/**
+ * Map a gated-write `errCode` onto the rejection surface kind.
+ *
+ * `tou_acceptance_required` is deliberately ABSENT: it is an acceptance gate and
+ * must route to the ToU sheet, never to the rejection surface.
+ */
+function rejectionKindFor(code: string | undefined): RejectionKind | null {
+  switch (code) {
+    case 'content_rejected':
+      return 'rejected';
+    case 'moderation_unavailable':
+      return 'unavailable';
+    case 'duplicate_content':
+      return 'duplicate';
+    case 'cooldown':
+    case 'social_rate_limited':
+      return 'rateLimited';
+    case 'social_banned':
+      return 'banned';
+    default:
+      return null;
+  }
+}
 
 interface CreatePostModalProps {
   visible: boolean;
@@ -60,19 +102,41 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
   const [imageBase64, setImageBase64] = useState<string | null>(null);
   const [imageMime, setImageMime] = useState<string | null>(null);
   const [publishing, setPublishing] = useState(false);
+  /** The inline rejection (E9) — null when the composer is clean. */
+  const [rejection, setRejection] = useState<{
+    kind: RejectionKind;
+    reason?: string | null;
+    retryWindow?: string | null;
+  } | null>(null);
+  /** Client cooldown, in seconds, after a successful post. */
+  const [cooldownSeconds, setCooldownSeconds] = useState(0);
+  /** True while the ToU sheet is open (acceptance gate for the pending submit). */
+  const [touVisible, setTouVisible] = useState(false);
   // Height of the soft keyboard (0 when hidden) — used as bottom padding so the
   // composer stays visible without double-compensating via KeyboardAvoidingView.
   const [keyboardHeight, setKeyboardHeight] = useState(0);
 
-  // Reset on open
+  // Reset on open. The DRAFT is cleared only when the composer is deliberately
+  // opened fresh — a failure never reaches this path (the draft survives every
+  // rejection, rate limit and outage).
   useEffect(() => {
     if (visible) {
       setText('');
       setImageBase64(null);
       setImageMime(null);
       setPublishing(false);
+      setRejection(null);
+      setCooldownSeconds(0);
+      setTouVisible(false);
     }
   }, [visible]);
+
+  // Tick the client cooldown down to zero. It never blocks closing the composer.
+  useEffect(() => {
+    if (cooldownSeconds <= 0) return;
+    const timer = setTimeout(() => setCooldownSeconds(s => Math.max(0, s - 1)), 1000);
+    return () => clearTimeout(timer);
+  }, [cooldownSeconds]);
 
   // ── Keyboard inset — lift the composer above the soft keyboard (edge-to-edge
   // Android: adjustResize doesn't fire). Manual listeners avoid the double
@@ -121,15 +185,28 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
     setImageMime(null);
   };
 
+  /**
+   * Submit the draft.
+   *
+   * The gated write rides the full chain (ban → ToU → anti-spam → classifier), so
+   * each `errCode` gets its OWN honest treatment:
+   *
+   *   • `tou_acceptance_required` → open the ToU sheet and retry after accept
+   *     (never a generic failure).
+   *   • a rejection kind → the shared inline rejection, draft intact.
+   *   • anything else → the neutral failure, draft intact.
+   *
+   * The draft is NEVER cleared here. Success is the only path that closes.
+   */
   const handlePublish = async () => {
     if (!user) return;
     const body = text.trim();
     if (!body && !imageBase64) return;
+    if (cooldownSeconds > 0) return;
     setPublishing(true);
+    setRejection(null);
     try {
-      // The stub service authors the post as the signed-in user (LOCAL_USER_ID);
-      // the display name shown on the card comes from the cloud profile. The
-      // future backend derives the author from the auth token.
+      // The author identity comes from the auth token; there is no author field.
       await SocialService.createPost({
         text: body,
         imageData: imageBase64,
@@ -140,13 +217,47 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
       onClose();
       onPublished?.();
     } catch (err) {
-      log.error('Failed to publish post:', err);
+      const code = errCodeOf(err);
+      log.warn(`Failed to publish post (${code ?? 'network'}):`, err);
+
+      if (code === 'tou_acceptance_required') {
+        // Acceptance gate — NOT a rejection. The sheet opens; on accept the same
+        // draft is resubmitted.
+        setTouVisible(true);
+        return;
+      }
+
+      const kind = rejectionKindFor(code);
+      if (kind === 'rateLimited') {
+        // The server window ALWAYS wins over the client clock: take the larger.
+        const serverWindow = retryAfterOf(err);
+        const seconds = Math.max(serverWindow ?? CLIENT_COOLDOWN_SECONDS, 1);
+        setCooldownSeconds(seconds);
+        setRejection({
+          kind,
+          reason: typeof (err as { message?: string }).message === 'string'
+            ? undefined
+            : undefined,
+          retryWindow: `${seconds}s`,
+        });
+        return;
+      }
+      if (kind) {
+        setRejection({
+          kind,
+          reason: (err as { reasonCode?: string }).reasonCode ?? null,
+        });
+        return;
+      }
+      // Neutral — identical to any network failure, never hints at target state.
+      setRejection({ kind: 'unavailable' });
     } finally {
       setPublishing(false);
     }
   };
 
-  const canPublish = (text.trim().length > 0 || !!imageBase64) && !publishing;
+  const canPublish =
+    (text.trim().length > 0 || !!imageBase64) && !publishing && cooldownSeconds === 0;
 
   return (
     <Modal
@@ -266,7 +377,18 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
               </TouchableOpacity>
             )}
 
-            {/* Publish */}
+            {/* ── Inline rejection (E9) — above the CTA, draft intact ── */}
+            {rejection && (
+              <ModerationRejection
+                kind={rejection.kind}
+                reason={rejection.reason ?? null}
+                contentType="post"
+                retryWindow={rejection.retryWindow ?? null}
+                onRetry={handlePublish}
+              />
+            )}
+
+            {/* ── Publish ── */}
             <ThemedButton
               label={t('postPublish')}
               onPress={handlePublish}
@@ -275,7 +397,34 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
               style={styles.publishBtn}
               testID="publish-post-button"
             />
+
+            {/* ── Client cooldown — muted countdown beside the disabled CTA ── */}
+            {cooldownSeconds > 0 && (
+              <ThemedText
+                variant="muted"
+                size={11}
+                hierarchy="caption"
+                style={styles.cooldownLabel}
+                testID="post-cooldown-label"
+              >
+                {t('social:cooldownClient', { seconds: cooldownSeconds })}
+              </ThemedText>
+            )}
           </ScrollView>
+
+          {/* ── ToU acceptance sheet (D-SOC-19) — the acceptance gate, not a
+              rejection. On accept the SAME draft is resubmitted. ── */}
+          <TouAcceptanceSheet
+            visible={touVisible}
+            onCancel={() => setTouVisible(false)}
+            onAccepted={() => {
+              setTouVisible(false);
+              // Retry the original submit with the draft preserved. By
+              // construction the acceptance was just recorded, so the ToU gate
+              // now passes and the retry succeeds.
+              handlePublish();
+            }}
+          />
 
           {/* Keyboard spacer — keeps the publish button visible above the keyboard */}
           <View style={{ height: keyboardHeight }} />
@@ -361,6 +510,9 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     borderWidth: 1,
     marginBottom: 12,
+  },
+  cooldownLabel: {
+    textAlign: 'center',
   },
   publishBtn: {
     marginTop: 4,

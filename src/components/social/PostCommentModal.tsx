@@ -36,6 +36,10 @@ import { ProfileAvatar } from '../profile/ProfileAvatar';
 import { useAuth } from '../../contexts/AuthContext';
 import { createLogger } from '../../utils/logger';
 import { formatPostDate } from '../../utils/dateFormat';
+import { ModerationRejection } from './ModerationRejection';
+import type { RejectionKind } from './ModerationRejection';
+import { TouAcceptanceSheet } from './TouAcceptanceSheet';
+import { classifyWriteFailure, errCodeOf } from './socialWriteErrors';
 
 const log = createLogger('[PostCommentModal]');
 
@@ -67,6 +71,16 @@ export const PostCommentModal: React.FC<PostCommentModalProps> = ({
   const [draft, setDraft] = useState('');
   const [posting, setPosting] = useState(false);
   const [loading, setLoading] = useState(false);
+  /** The inline rejection (E9) — null when the composer is clean. */
+  const [rejection, setRejection] = useState<{
+    kind: RejectionKind;
+    reason: string | null;
+    retryWindow: string | null;
+  } | null>(null);
+  /** Client cooldown after a successful comment / server-demanded wait. */
+  const [cooldownSeconds, setCooldownSeconds] = useState(0);
+  /** True while the ToU acceptance sheet is open. */
+  const [touVisible, setTouVisible] = useState(false);
   // Long-pressed comment (own comment only) — shows an inline action row
   const [actionCommentId, setActionCommentId] = useState<string | null>(null);
 
@@ -108,9 +122,19 @@ export const PostCommentModal: React.FC<PostCommentModalProps> = ({
     if (visible && postId) {
       setDraft('');
       setActionCommentId(null);
+      setRejection(null);
+      setCooldownSeconds(0);
+      setTouVisible(false);
       load();
     }
   }, [visible, postId, load]);
+
+  // Tick the cooldown down; it never blocks closing the composer.
+  useEffect(() => {
+    if (cooldownSeconds <= 0) return;
+    const timer = setTimeout(() => setCooldownSeconds(s => Math.max(0, s - 1)), 1000);
+    return () => clearTimeout(timer);
+  }, [cooldownSeconds]);
 
   if (!theme) return null;
 
@@ -120,17 +144,28 @@ export const PostCommentModal: React.FC<PostCommentModalProps> = ({
 
   const handlePost = async () => {
     const text = draft.trim();
-    if (!text || posting || !postId) return;
+    if (!text || posting || !postId || cooldownSeconds > 0) return;
     setPosting(true);
+    setRejection(null);
     try {
-      // The stub service stamps the signed-in user as the comment author
-      // (LOCAL_USER_ID); the future backend derives it from the auth token.
+      // The author identity comes from the auth token; there is no author field.
+      // NO optimistic insert: the comment is appended only after the server
+      // accepted it, so a rejected comment never appears — not even briefly.
       const created = await SocialService.addPostComment({ postId, text });
       setComments(prev => [...prev, created]);
       setDraft('');
       toast.show(t('commentSent'));
     } catch (err) {
-      log.warn('Failed to post comment:', err);
+      const failure = classifyWriteFailure(err);
+      log.warn(`Failed to post comment (${errCodeOf(err) ?? 'network'}):`, err);
+      if (failure.action === 'tou') {
+        // Acceptance gate — the sheet opens and the SAME draft is resubmitted.
+        setTouVisible(true);
+        return;
+      }
+      // Rejection: draft preserved, reason via the shared surface.
+      setRejection(failure);
+      if (failure.cooldownSeconds) setCooldownSeconds(failure.cooldownSeconds);
     } finally {
       setPosting(false);
     }
@@ -348,6 +383,16 @@ export const PostCommentModal: React.FC<PostCommentModalProps> = ({
 
           {/* ── Composer ── */}
           <View style={[styles.composer, { paddingBottom: safeBottom + 10 }]}>
+            {/* Inline rejection above the CTA (E9) — draft intact. */}
+            {rejection && (
+              <ModerationRejection
+                kind={rejection.kind}
+                reason={rejection.reason}
+                contentType="comment"
+                retryWindow={rejection.retryWindow}
+                onRetry={handlePost}
+              />
+            )}
             <TextInput
               style={[
                 styles.input,
@@ -366,12 +411,12 @@ export const PostCommentModal: React.FC<PostCommentModalProps> = ({
             />
             <TouchableOpacity
               onPress={handlePost}
-              disabled={!draft.trim() || posting}
+              disabled={!draft.trim() || posting || cooldownSeconds > 0}
               style={[
                 styles.sendBtn,
                 {
                   backgroundColor:
-                    draft.trim() && !posting
+                    draft.trim() && !posting && cooldownSeconds === 0
                       ? accent
                       : theme.colors.text.disabled,
                 },
@@ -382,6 +427,17 @@ export const PostCommentModal: React.FC<PostCommentModalProps> = ({
             >
               <Icon name="send" size={16} color="#fff" />
             </TouchableOpacity>
+            {cooldownSeconds > 0 && (
+              <ThemedText
+                variant="muted"
+                size={11}
+                hierarchy="caption"
+                style={styles.cooldownLabel}
+                testID="comment-cooldown-label"
+              >
+                {t('social:cooldownClient', { seconds: cooldownSeconds })}
+              </ThemedText>
+            )}
           </View>
 
           {/* Keyboard spacer — keeps the composer visible above the keyboard */}
@@ -391,6 +447,16 @@ export const PostCommentModal: React.FC<PostCommentModalProps> = ({
           {toast.view}
         </>
 
+        {/* ToU acceptance sheet (D-SOC-19) — opens on `tou_acceptance_required`
+            and resubmits the SAME draft once accepted. */}
+        <TouAcceptanceSheet
+          visible={touVisible}
+          onCancel={() => setTouVisible(false)}
+          onAccepted={() => {
+            setTouVisible(false);
+            handlePost();
+          }}
+        />
       </View>
     </Modal>
   );
@@ -474,6 +540,10 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  cooldownLabel: {
+    textAlign: 'center',
+    marginTop: 6,
   },
   // ── Inline long-press actions ──
   inlineActions: {

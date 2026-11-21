@@ -62,10 +62,12 @@ import { getUserEntities, Persona } from '../database/repositories';
 import { CharacterProfile } from '../database/models';
 import ChatPreferencesService from '../services/ChatPreferencesService';
 import ProfileExtrasService from '../services/profile/ProfileExtrasService';
+import AuthService from '../services/auth/AuthService';
 import { createLogger } from '../utils/logger';
 import { CreatePostModal } from '../components/social/CreatePostModal';
 import { PostCommentModal } from '../components/social/PostCommentModal';
 import { PostCard } from '../components/social/PostCard';
+import { BannedStateBanner } from '../components/social/BannedStateBanner';
 
 const log = createLogger('[MyProfileScreen]');
 
@@ -131,6 +133,19 @@ export const MyProfileScreen: React.FC = () => {
   );
 
   /**
+   * The caller's social-ban state (E10), read from `/me`.
+   *
+   * The server is the only authority: the banner disappears on its own when the
+   * ban lapses, and there is no client-side "restore". `null` means "not
+   * banned"; a populated object renders the persistent banner.
+   */
+  const [socialBan, setSocialBan] = useState<{
+    reasonCode: string | null;
+    tier: string | null;
+    until: string | null;
+  } | null>(null);
+
+  /**
    * E2: `—` while a stat is in flight or its read failed; the honest number
    * otherwise. `0` is a real value and renders `0` (honest-0), never `—`.
    */
@@ -169,6 +184,38 @@ export const MyProfileScreen: React.FC = () => {
    * roadmap's honest-0 gap. Both counts now come from the server response and
    * each renders `—` (not 0) if the read fails (E2).
    */
+  /**
+   * Read the caller's ban state from `/me`.
+   *
+   * The `/me` projection is the single source; a ban is a server fact, not a
+   * local flag, so this never guesses and never caches past a focus.
+   */
+  const loadBanState = useCallback(async () => {
+    if (!user) {
+      setSocialBan(null);
+      return;
+    }
+    try {
+      const profile = await AuthService.getProfile();
+      const raw = profile as unknown as {
+        socialBan?: { reasonCode?: string | null; tier?: string | null; until?: string | null } | null;
+      };
+      const ban = raw.socialBan;
+      if (ban) {
+        setSocialBan({
+          reasonCode: ban.reasonCode ?? null,
+          tier: ban.tier ?? null,
+          until: ban.until ?? null,
+        });
+      } else {
+        setSocialBan(null);
+      }
+    } catch {
+      // An unreadable ban state is NOT "banned" — never invent a restriction.
+      setSocialBan(null);
+    }
+  }, [user]);
+
   const loadFollowStats = useCallback(async () => {
     if (!user) {
       setFollowingCount(null);
@@ -249,11 +296,20 @@ export const MyProfileScreen: React.FC = () => {
       setActiveTab('posts');
       loadProfile();
       loadFollowStats();
+      loadBanState();
       loadCharacters();
       loadPersonas();
       loadSaved();
       loadPosts();
-    }, [loadProfile, loadFollowStats, loadCharacters, loadPersonas, loadSaved, loadPosts]),
+    }, [
+      loadProfile,
+      loadFollowStats,
+      loadBanState,
+      loadCharacters,
+      loadPersonas,
+      loadSaved,
+      loadPosts,
+    ]),
   );
 
   const onRefresh = useCallback(async () => {
@@ -261,13 +317,22 @@ export const MyProfileScreen: React.FC = () => {
     await Promise.all([
       loadProfile(),
       loadFollowStats(),
+      loadBanState(),
       loadCharacters(),
       loadPersonas(),
       loadSaved(),
       loadPosts(),
     ]);
     setRefreshing(false);
-  }, [loadProfile, loadFollowStats, loadCharacters, loadPersonas, loadSaved, loadPosts]);
+  }, [
+    loadProfile,
+    loadFollowStats,
+    loadBanState,
+    loadCharacters,
+    loadPersonas,
+    loadSaved,
+    loadPosts,
+  ]);
 
   // ── Persona actions ────────────────────────────────────────────────────
   const handleSetActivePersona = async (id: string) => {
@@ -417,6 +482,10 @@ export const MyProfileScreen: React.FC = () => {
           />
         }
       >
+        {/* ── Banned-state banner (E10) — reason + absolute date / permanent,
+            informational only: reporting and publishing stay enabled. ── */}
+        {socialBan && <BannedStateBanner ban={socialBan} />}
+
         {/* ── Header: name + handle top-left, avatar top-right ── */}
         <View style={styles.header}>
           <View style={styles.headerInfo}>
