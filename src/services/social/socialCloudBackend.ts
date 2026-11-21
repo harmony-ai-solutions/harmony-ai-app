@@ -82,11 +82,6 @@ async function buildClient() {
   return buildSoulbitsClient({ paseto, cloudURL: CLOUD_HOSTS.auth });
 }
 
-/** True when an unknown value is an `APIError` from the JS client. */
-function isAPIError(error: unknown): error is APIError {
-  return error instanceof APIError;
-}
-
 /** The HTTP status carried by an unknown error, when it has one. */
 function statusOf(error: unknown): number | undefined {
   const status = (error as { status?: unknown } | null | undefined)?.status;
@@ -112,38 +107,17 @@ function errCodeOf(body: unknown, fallback: string | undefined): string | undefi
 }
 
 /**
- * Map a client `APIError` (or any thrown value) onto the app-local
- * `SocialError` taxonomy the UI already branches on.
- *
- * The app never imports the client's error type in UI code — the swap seam stays
- * app-owned — so this boundary translation is mandatory. Only the server's
- * `status` and `errCode` cross the boundary: there is deliberately no "blocked"
- * flag, because the server does not send one and inferring it would be the
- * tip-off D-SOC-11 forbids.
- */
-function toSocialError(error: unknown, fallbackMessage: string): SocialError {
-  if (error instanceof SocialError) return error;
-
-  if (isAPIError(error)) {
-    return new SocialError(error.status, error.message || fallbackMessage, {
-      code: errCodeOf(error, error.code),
-    });
-  }
-
-  const status = statusOf(error);
-  if (typeof status === 'number') {
-    return new SocialError(status, fallbackMessage);
-  }
-
-  return new SocialError(0, fallbackMessage, { code: 'network_error' });
-}
-
-/**
- * Unwrap an openapi-fetch result, throwing the app-local error on failure.
+ * Unwrap an openapi-fetch result, throwing the app-local `SocialError` on
+ * failure.
  *
  * This mirrors the client's own `unwrap()` helper, but converts to `SocialError`
  * so the seam stays app-owned — and reads `errCode` off the RAW body, because
- * the client's `APIError` shadows that field with the prose `error` string.
+ * the client's `APIError` shadows that contract field with the prose `error`
+ * string (a real bug this boundary fixes).
+ *
+ * Only the server's `status` and `errCode` cross the boundary: there is
+ * deliberately no "blocked" flag, because the server does not send one and
+ * inferring it would be the tip-off D-SOC-11 forbids.
  */
 async function unwrapSocial<T>(
   result: { data?: T; error?: unknown; response: Response },
