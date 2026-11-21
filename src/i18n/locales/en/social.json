@@ -1,0 +1,81 @@
+{
+  "profileUnavailableTitle": "Profile unavailable",
+  "profileUnavailableBody": "This profile isn't available.",
+
+  "listingUnavailable": "This listing isn't available.",
+
+  "followRateLimited": "You've followed a lot just now. Try again in {{time}}.",
+
+  "neutralFailure": "Couldn't complete that. Please try again.",
+
+  "reportPost": "Report post",
+  "reportComment": "Report comment",
+  "reportProfile": "Report profile",
+  "reportListing": "Report listing",
+
+  "reportTitle": "Report {{kind}}",
+  "reportKindPost": "post",
+  "reportKindComment": "comment",
+  "reportKindProfile": "profile",
+  "reportKindListing": "listing",
+
+  "reportSubmit": "Submit report",
+  "reportDiscard": "Discard report",
+  "reportNoteLabel": "Tell us what's wrong",
+  "reportNotePlaceholder": "Add anything that would help a moderator",
+  "reportSuccess": "Thanks — a moderator will review this.",
+  "reportFailed": "We couldn't send that report. Please try again.",
+  "reportRateLimited": "You've sent several reports. Try again in {{time}}.",
+  "reportNoteRequired": "Please tell us what's wrong before submitting.",
+
+  "reasonSexualContent": "Sexual content",
+  "reasonSexualContentHint": "Nudity or sexual content that shouldn't be here.",
+  "reasonHarassment": "Harassment",
+  "reasonHarassmentHint": "Targeted abuse, bullying or threats.",
+  "reasonHateSpeech": "Hate speech",
+  "reasonHateSpeechHint": "Attacks on people based on who they are.",
+  "reasonViolence": "Violence",
+  "reasonViolenceHint": "Graphic violence or incitement to harm.",
+  "reasonIllegalActivity": "Illegal activity",
+  "reasonIllegalActivityHint": "Content that promotes or facilitates a crime.",
+  "reasonCopyright": "Copyright",
+  "reasonCopyrightHint": "Someone else's work used without permission.",
+  "reasonSpam": "Spam or misleading",
+  "reasonSpamHint": "Scams, repetition or deliberately misleading claims.",
+  "reasonNotTagged": "Not correctly tagged",
+  "reasonNotTaggedHint": "The content isn't filed under the right category.",
+  "reasonImpersonation": "Impersonation",
+  "reasonImpersonationHint": "Pretending to be a person or brand they are not.",
+  "reasonOther": "Other",
+  "reasonOtherHint": "Something else — tell us what's wrong.",
+
+  "cooldownClient": "You can post again in {{seconds}}s",
+  "cooldownServer": "You can post again {{date}} — {{reason}}.",
+  "duplicateContent": "This looks like something you just posted. Edit it and try again.",
+
+  "rejectionTitle": "Your {{kind}} wasn't posted: {{reason}}",
+  "rejectionKindPost": "post",
+  "rejectionKindComment": "comment",
+  "rejectionUncertain": "This couldn't be verified automatically. Edit it and try again.",
+  "rejectionUnavailable": "We couldn't check this right now — try again in a moment.",
+  "rejectionTryAgain": "Try again",
+  "rejectionAvatar": "That picture wasn't approved: {{reason}}. Your current picture is unchanged.",
+
+  "bannedTitleTemporary": "Social features are paused: {{reason}}.",
+  "bannedTitlePermanent": "Social features are paused permanently: {{reason}}.",
+  "bannedUntil": "You can post again on {{date}}.",
+  "bannedStillAllowed": "You can still report content and publish to the Market.",
+  "bannedProfileFrozen": "You can't change your profile while social features are paused.",
+
+  "touSheetTitle": "Before you post",
+  "touSheetIntro": "Soulbits is a shared space. To post or comment, please read and accept the community rules.",
+  "touSheetTermsHeading": "Terms of Use",
+  "touSheetTermsBody": "By posting, you agree to use Soulbits lawfully and to respect other people. You keep ownership of what you create, and you grant Soulbits permission to host and display it on the service. You are responsible for the content you share.",
+  "touSheetGuidelinesHeading": "Community guidelines",
+  "touSheetGuidelinesBody": "No harassment, hate speech, sexual content involving minors, threats, impersonation or spam. Content is checked automatically and may be reviewed by a moderator. Content that breaks these rules can be removed, and accounts that repeatedly break them can lose social features.",
+  "touSheetAccept": "Accept and continue",
+  "touSheetCancel": "Cancel",
+  "touSheetAcceptFailed": "We couldn't record that. Please try again.",
+
+  "unblockEdgesNotRestored": "You'll see their content again. Follows aren't restored — you can follow them again if you want."
+}

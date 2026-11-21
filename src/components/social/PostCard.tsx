@@ -10,6 +10,7 @@
 import React, { useState } from 'react';
 import { View, StyleSheet, TouchableOpacity, Image } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
+import { useTranslation } from 'react-i18next';
 import { useAppTheme } from '../../contexts/ThemeContext';
 import { ThemedText } from '../themed/ThemedText';
 import { ProfileAvatar } from '../profile/ProfileAvatar';
@@ -28,8 +29,23 @@ interface PostCardProps {
   onOpenComments: () => void;
   onOpenAuthor?: () => void;
   showAuthor?: boolean;
-  /** When set, a ⋮ menu with a Delete action is shown (post owner only). */
+  /** When set, the ⋮ menu shows the owner-only `Delete` action. */
   onDeletePost?: () => void;
+  /**
+   * When set, the ⋮ menu shows `Report post` (E7). Never pass this on your own
+   * content — self-report is impossible, so the caller gates it.
+   */
+  onReportPost?: () => void;
+  /**
+   * The author's handle, when the payload carries one. Rendered as a muted
+   * secondary line under the display name (E3). When absent the line is
+   * OMITTED with no reflow placeholder.
+   *
+   * NOTE: the post projection on the wire has no author handle field in this
+   * phase, so callers generally pass nothing here — the author row then renders
+   * exactly the display name, which is the honest presentation.
+   */
+  authorUsername?: string;
 }
 
 export const PostCard: React.FC<PostCardProps> = ({
@@ -42,8 +58,11 @@ export const PostCard: React.FC<PostCardProps> = ({
   onOpenAuthor,
   showAuthor = true,
   onDeletePost,
+  onReportPost,
+  authorUsername,
 }) => {
   const { theme } = useAppTheme();
+  const { t } = useTranslation('social');
   const [menuOpen, setMenuOpen] = useState(false);
 
   if (!theme) return null;
@@ -66,6 +85,9 @@ export const PostCard: React.FC<PostCardProps> = ({
           activeOpacity={0.7}
           accessibilityRole="button"
         >
+          {/* E1/E3: authorAvatarUrl is ALWAYS null on this phase's wire. The
+              ProfileAvatar `?`/initials fallback is the honest rendering — no
+              picture is ever fabricated from a handle or a name. */}
           <ProfileAvatar
             name={post.authorDisplayName || '?'}
             uri={post.authorAvatarUrl}
@@ -76,6 +98,13 @@ export const PostCard: React.FC<PostCardProps> = ({
             <ThemedText size={14} weight="bold" numberOfLines={1}>
               {post.authorDisplayName || 'User'}
             </ThemedText>
+            {/* E3: handle line renders only when the payload has one. No
+                placeholder, no reflow — the name simply keeps the full width. */}
+            {authorUsername ? (
+              <ThemedText variant="muted" size={11} numberOfLines={1}>
+                @{authorUsername}
+              </ThemedText>
+            ) : null}
             <ThemedText variant="muted" size={11}>
               {formatPostDate(post.createdAt)}
             </ThemedText>
@@ -91,8 +120,8 @@ export const PostCard: React.FC<PostCardProps> = ({
         </View>
       )}
 
-      {/* ⋮ Menu — shown when the post owner can delete it */}
-      {onDeletePost && (
+      {/* ⋮ Menu — Delete (owner only) and/or Report post (never your own). */}
+      {(onDeletePost || onReportPost) && (
         <View style={styles.menuWrap}>
           <TouchableOpacity
             onPress={() => {
@@ -117,30 +146,56 @@ export const PostCard: React.FC<PostCardProps> = ({
                 },
               ]}
             >
-              <TouchableOpacity
-                style={styles.inlineMenuItem}
-                onPress={() => {
-                  hapticLightPress();
-                  setMenuOpen(false);
-                  onDeletePost();
-                }}
-                activeOpacity={0.7}
-                accessibilityRole="button"
-                accessibilityLabel="Delete post"
-              >
-                <Icon
-                  name="delete-outline"
-                  size={16}
-                  color={theme.colors.status.error}
-                />
-                <ThemedText
-                  size={13}
-                  weight="medium"
-                  style={{ color: theme.colors.status.error }}
+              {/* E7: object-named report entry, ABOVE the owner-only Delete. */}
+              {onReportPost && (
+                <TouchableOpacity
+                  style={styles.inlineMenuItem}
+                  onPress={() => {
+                    hapticLightPress();
+                    setMenuOpen(false);
+                    onReportPost();
+                  }}
+                  activeOpacity={0.7}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('social:reportPost')}
+                  testID="post-report-button"
                 >
-                  Delete
-                </ThemedText>
-              </TouchableOpacity>
+                  <Icon
+                    name="report-outline"
+                    size={16}
+                    color={theme.colors.text.secondary}
+                  />
+                  <ThemedText size={13} weight="medium">
+                    {t('social:reportPost')}
+                  </ThemedText>
+                </TouchableOpacity>
+              )}
+              {onDeletePost && (
+                <TouchableOpacity
+                  style={styles.inlineMenuItem}
+                  onPress={() => {
+                    hapticLightPress();
+                    setMenuOpen(false);
+                    onDeletePost();
+                  }}
+                  activeOpacity={0.7}
+                  accessibilityRole="button"
+                  accessibilityLabel="Delete post"
+                >
+                  <Icon
+                    name="delete-outline"
+                    size={16}
+                    color={theme.colors.status.error}
+                  />
+                  <ThemedText
+                    size={13}
+                    weight="medium"
+                    style={{ color: theme.colors.status.error }}
+                  >
+                    Delete
+                  </ThemedText>
+                </TouchableOpacity>
+              )}
             </View>
           )}
         </View>

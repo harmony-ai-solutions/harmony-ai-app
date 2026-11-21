@@ -12,6 +12,8 @@
   "done": "Done",
   "search": "Search",
   "loading": "Loading...",
+  "showMore": "More",
+  "showLess": "Less",
   "error": "Error",
   "success": "Success",
   "warning": "Warning",

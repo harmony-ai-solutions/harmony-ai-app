@@ -47,6 +47,7 @@ import appLogs from '../i18n/locales/en/appLogs.json';
 import engineStatus from '../i18n/locales/en/engineStatus.json';
 import boot from '../i18n/locales/en/boot.json';
 import providers from '../i18n/locales/en/providers.json';
+import social from '../i18n/locales/en/social.json';
 
 // ── Storage key ─────────────────────────────────────────────────────────────
 
@@ -109,6 +110,7 @@ const resources = {
     engineStatus,
     boot,
     providers,
+    social,
   },
 };
 
