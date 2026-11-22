@@ -260,6 +260,12 @@ export const SettingsScreen: React.FC = () => {
             theme={theme}
             showSeparator
           />
+          <SettingsLinkRow
+            icon="account-voice"
+            label={t('avatars')}
+            onPress={() => navigation.navigate('AvatarSettings')}
+            theme={theme}
+          />
         </ThemedCard>
 
         {/* ── Providers (shared provider accounts: keys, endpoints, verify) ── */}

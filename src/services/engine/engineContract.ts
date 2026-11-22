@@ -145,8 +145,22 @@
  * (model + sampling + `n`). No app-facing route or existing shape changed; the
  * vendored fixtures gain the opencodego account, merged-provider and
  * models-probe samples so the conformance canary covers them.
+ *
+ * 1.12.0 → 1.14.0 (avatar feature, 2026-11-22): the avatar surface landed in
+ * two engine releases — 1.13.0 (content-addressed asset store + immutable
+ * serving routes) and 1.14.0 (library/appearance CRUD, per-variant import
+ * gates, `.sba` install/export). New routes the app now consumes: the twelve
+ * `/api/avatar/*` entries in {@link REQUIRED_ENGINE_ENDPOINTS} — library list/
+ * create/get/update/delete/manifest/export/assets/install-bundle and the
+ * per-profile appearance list/create/update/delete. New shared fixtures:
+ * `avatarLibraryItem` / `avatarLibraryPage` / `avatarAppearance` /
+ * `avatarAppearanceList` / `avatarManifest` / `avatarImportResult` /
+ * `avatarBundleInstallResult`. The stage's snapshot endpoint
+ * (`GET /api/avatar/entities/:id/state`) is an app-facing read route outside
+ * the canonical fixture manifest (it answers live cognition state, not a
+ * stored row), so it is exercised by the avatar service tests instead.
  */
-export const ENGINE_CONTRACT_VERSION = '1.12.0';
+export const ENGINE_CONTRACT_VERSION = '1.14.0';
 
 /** Outcome of a contract-version comparison. */
 export interface ContractVersionCheck {
@@ -562,6 +576,21 @@ export const REQUIRED_ENGINE_ENDPOINTS: ContractEndpoint[] = [
     path: '/api/cloud/signin/signout',
     fixture: 'statusOk',
     note: 'clear the persisted desktop cloud session',
+  },
+
+  // ── Avatar (avatar feature 1-2/1-3; contract 1.13.0/1.14.0) ─────────────
+  // The STAGE consumes exactly one avatar route today: the resolved manifest.
+  // The snapshot (`GET /api/avatar/entities/:id/state`) is an app-facing read
+  // outside the canonical fixture manifest, so it is covered by the avatar
+  // service/store tests instead. Library + appearance CRUD live in the vendored
+  // `@soulbitsai/avatar-profile-client` (not this transport manifest), so they
+  // are deliberately absent here until a library surface consumes them.
+  {
+    id: 'avatarLibrary.manifest',
+    method: 'GET',
+    path: '/api/avatar/library/:id/manifest',
+    fixture: 'avatarManifest',
+    note: 'resolved variant manifest + id-addressed asset URLs (stage mount)',
   },
 
   // ── Cross-entity stats (3-4 follow-up) ──────────────────────────────────

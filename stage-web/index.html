@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<!--
+  Avatar stage host page (app host, avatar feature 5-1).
+
+  Generated into the platform asset locations by `scripts/build-stage-assets.cjs`:
+    - Android: android/app/src/main/assets/stage/index.html
+    - iOS:     ios/StageAssets/index.html (needs the one-time Xcode folder ref)
+
+  The page is deliberately minimal: a transparent full-bleed root that the
+  sheet adapter mounts its layers into, a poster placeholder shown until the
+  first rendered frame, and the bundled bootstrap `stage.js`. All protocol code
+  lives in `stage.js` (which is the shared package's bridge codec plus a thin
+  host bootstrap) — nothing here talks to the engine.
+
+  Required WebView props live on the RN side (`AvatarStageWebView`):
+  `allowsInlineMediaPlayback`, `mediaPlaybackRequiresUserAction={false}`,
+  `opaque`. The page itself must never scroll or bounce:
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+    <title>Stage</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        height: 100%;
+        overflow: hidden;
+        background: transparent;
+        -webkit-user-select: none;
+        user-select: none;
+        -webkit-tap-highlight-color: transparent;
+      }
+      #stage-root {
+        position: absolute;
+        inset: 0;
+        overflow: hidden;
+      }
+      #stage-root canvas,
+      #stage-root video,
+      #stage-root img {
+        max-width: 100%;
+        max-height: 100%;
+      }
+      #stage-poster {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        background: transparent;
+        pointer-events: none;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="stage-root" data-avatar-stage-root="1"></div>
+    <img id="stage-poster" alt="" aria-hidden="true" />
+    <script src="./stage.js"></script>
+  </body>
+</html>

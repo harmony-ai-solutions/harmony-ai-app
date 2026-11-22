@@ -1,0 +1,34 @@
+{
+  "name": "@soulbitsai/avatar-profile-client",
+  "version": "0.1.0",
+  "description": "Typed client for the Soulbits avatar management REST surface plus the shared expression-set editor model and gating authoring helpers.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=18"
+  },
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "keywords": [
+    "avatar",
+    "soulbits",
+    "profile",
+    "expression-set",
+    "client"
+  ]
+}

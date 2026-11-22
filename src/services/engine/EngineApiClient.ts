@@ -1424,6 +1424,164 @@ export interface BackupTargetInfoDto {
   note?: string;
 }
 
+// ── Avatar (avatar feature 1-3/1-4; contract 1.13.0/1.14.0) ──────────────
+
+/**
+ * One appearance binding (`database/models.CharacterAppearanceSync`), as the
+ * avatar snapshot/CRUD routes serve it.
+ */
+export interface AvatarAppearanceDto {
+  id: string;
+  character_profile_id: string;
+  library_item_id: string;
+  label: string;
+  gating_text: string;
+  visibility: string;
+  /** JSON-encoded string array; the literal `"null"` = every profile key. */
+  expression_keys_json: string;
+  /** JSON-encoded string array; the literal `"null"` = every profile key. */
+  stance_keys_json: string;
+  /** `0`/`1` (the wire pins the JSON-number convention). */
+  is_active: number;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+}
+
+/** One registered presence inside `expression_set_ref`. */
+export interface AvatarPresenceSummaryDto {
+  plugin_id: string;
+  expressions: number;
+  stances: number;
+}
+
+/** The vocabulary the snapshot expression was validated against. */
+export interface AvatarExpressionSetRefDto {
+  set: string;
+  plugin_id?: string;
+  registry: boolean;
+  presences: AvatarPresenceSummaryDto[];
+}
+
+/**
+ * `GET /api/avatar/entities/:id/state` — the stage snapshot / replay source
+ * (`management/routes_avatar_state.go`). `current_expression` is the engine-side
+ * anchor in the extended `AI_EXPRESSION_UPDATE` shape (null = neutral).
+ */
+export interface AvatarStateDto {
+  entity_id: string;
+  current_expression: Record<string, unknown> | null;
+  active_appearance: AvatarAppearanceDto | null;
+  available_appearances: AvatarAppearanceDto[];
+  expression_set_ref: AvatarExpressionSetRefDto;
+}
+
+/** One library item (`AvatarLibraryItem`) — a device-wide avatar design. */
+export interface AvatarLibraryItemDto {
+  id: string;
+  name: string;
+  variant: string;
+  /** JSON-encoded authored manifest. */
+  manifest_json: string;
+  /** JSON-encoded provenance blob (import source, author, bundle sha). */
+  provenance_json: string;
+  poster_asset_id: string | null;
+  thumb_asset_id: string | null;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+}
+
+/** `GET /api/avatar/library` — page of library items. */
+export interface AvatarLibraryPageDto {
+  items: AvatarLibraryItemDto[];
+}
+
+/** One row of the multipart asset-import result (`AvatarImportResponse`). */
+export interface AvatarAssetImportResultDto {
+  asset: {
+    id: string;
+    library_item_id: string;
+    content_sha256: string;
+    kind: string;
+    path: string;
+    byte_size: number;
+    mime: string;
+    width: number | null;
+    height: number | null;
+    duration_ms: number | null;
+    flags_json: string;
+    created_at: string;
+    updated_at: string;
+    deleted_at: string | null;
+  };
+  filename: string;
+  usable: boolean;
+  warnings: string[];
+  flags: Record<string, unknown>;
+}
+
+/** `POST /api/avatar/library/:id/assets` — per-file import results. */
+export interface AvatarImportResultDto {
+  results: AvatarAssetImportResultDto[];
+  poster_asset_id?: string | null;
+  thumb_asset_id?: string | null;
+}
+
+/** `POST /api/avatar/library/install-bundle` — idempotent `.sba` install. */
+export interface AvatarBundleInstallResultDto {
+  item: AvatarLibraryItemDto;
+  already_installed: boolean;
+  bundle_sha256: string;
+  assets_imported: number;
+  assets_reused: number;
+  warnings: string[];
+}
+
+/** One asset row inside a resolved manifest (`AvatarAssetLink`). */export interface AvatarManifestAssetDto {
+  id: string;
+  kind?: string;
+  mime?: string;
+  width?: number | null;
+  height?: number | null;
+  duration_ms?: number | null;
+  byte_size?: number;
+  content_sha256?: string;
+  url?: string;
+  poster_url?: string;
+  thumb_url?: string;
+  usable?: boolean;
+  flags?: Record<string, unknown>;
+  reject_reasons?: string[];
+  warnings?: string[];
+  [key: string]: unknown;
+}
+
+/** `GET /api/avatar/library/:id/manifest` — the resolved variant manifest. */
+export interface AvatarManifestDto {
+  library_item_id: string;
+  name?: string;
+  variant: string;
+  manifest?: unknown;
+  provenance?: Record<string, unknown>;
+  poster_asset_id?: string;
+  thumb_asset_id?: string;
+  assets?: AvatarManifestAssetDto[];
+  [key: string]: unknown;
+}
+
+/** `GET /api/avatar/entities/:id/expression-set` (REST fallback for the preload). */
+export interface AvatarExpressionSetDto {
+  entity_id: string;
+  plugin_id: string;
+  effective_set: {
+    expressions: Array<{ key: string; description?: string; source?: string; plugin_id?: string }>;
+    stances: Array<{ key: string; description?: string; source?: string; plugin_id?: string }>;
+  };
+  merge_note: string[] | null;
+}
+
 // ── Query helpers ────────────────────────────────────────────────────────
 
 export type QueryValue = string | number | boolean | null | undefined;
@@ -2775,6 +2933,39 @@ export class EngineApiClient {
   /** Probe a target's availability + account (`POST /api/backup/targets/probe`). */
   probeBackupTarget(target: BackupTargetDescriptor): Promise<BackupTargetStatusDto> {
     return this.sendJson<BackupTargetStatusDto>('POST', '/api/backup/targets/probe', target);
+  }
+
+  // ── Avatar reads (avatar feature 5-1: stage snapshot + manifest) ───────
+
+  /**
+   * The stage's snapshot-replay seed (`GET /api/avatar/entities/:id/state`).
+   *
+   * Read-only: posture, expression, stance and the bound appearance all come
+   * back from here, and the stage never assumes warm state across a mount.
+   */
+  getAvatarState(entityId: string): Promise<AvatarStateDto> {
+    return this.getJson<AvatarStateDto>(
+      `/api/avatar/entities/${encodeURIComponent(entityId)}/state`,
+    );
+  }
+
+  /** The resolved variant manifest (`GET /api/avatar/library/:id/manifest`). */
+  getAvatarManifest(libraryItemId: string): Promise<AvatarManifestDto> {
+    return this.getJson<AvatarManifestDto>(
+      `/api/avatar/library/${encodeURIComponent(libraryItemId)}/manifest`,
+    );
+  }
+
+  /**
+   * The REST fallback for the `EXPRESSION_SET` preload
+   * (`GET /api/avatar/entities/:id/expression-set?presence=<pluginID>`).
+   */
+  getAvatarExpressionSet(entityId: string, presence: string): Promise<AvatarExpressionSetDto> {
+    return this.getJson<AvatarExpressionSetDto>(
+      `/api/avatar/entities/${encodeURIComponent(entityId)}/expression-set${buildQuery({
+        presence,
+      })}`,
+    );
   }
 }
 

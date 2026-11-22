@@ -28,6 +28,11 @@ module.exports = {
         '<rootDir>/__tests__/**/*.test.tsx',
       ],
       testPathIgnorePatterns: ['/node_modules/'],
+      // Heavy RNTL screen suites (ChatDetailScreen renders ~40 providers/timers)
+      // routinely need >5 s when the unit project runs ~257 files across many
+      // workers; the per-test timeout is raised rather than the worker count so
+      // a genuinely hung test still fails, just later.
+      testTimeout: 15000,
       transformIgnorePatterns,
       setupFiles: ['./jest.setup.js'],
     },

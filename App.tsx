@@ -28,6 +28,7 @@ import { ErrorBoundary } from './src/components/ErrorBoundary';
 import { DynamicBackground } from './src/components/background/DynamicBackground';
 import { UpdatePrompt } from './src/components/updates/UpdatePrompt';
 import { loadHapticPreference } from './src/utils/haptics';
+import { hydrateAvatarStageStore } from './src/store/avatarStageStore';
 import { probeRestoreOfferOnce } from './src/services/backup/restoreOnboarding';
 import { onBubbleOpen } from './src/services/ChatBubbleService';
 import ChatPreferencesService from './src/services/ChatPreferencesService';
@@ -89,6 +90,10 @@ function AppShell() {
     // Apply the persisted "Haptic feedback" Settings toggle once at startup
     // so the very first button press respects the user's preference.
     loadHapticPreference();
+    // Avatar view-mode preferences (avatar 3-3): the per-entity mode + the
+    // global "avatars off" flag live in AsyncStorage and are read once here, so
+    // the first rendered chat already resolves its mode correctly.
+    void hydrateAvatarStageStore();
     // One-time sweep of dead legacy `chat_entity_pref_*` AsyncStorage keys
     // (Q14) — best-effort, fire-and-forget. Chosen here (app bootstrap) rather
     // than the chat-list seam so it runs exactly once per launch regardless of

@@ -138,5 +138,6 @@
   "transportCloudDesc": "Relay through Soulbits Cloud when you're signed in.",
   "transportOff": "Off",
   "transportOffDesc": "No message alerts, in-app or on the lock screen.",
-  "transportConvenienceNote": "Cloud delivery is a convenience when you're signed in — it's never required."
+  "transportConvenienceNote": "Cloud delivery is a convenience when you're signed in — it's never required.",
+  "avatars": "Avatars"
 }

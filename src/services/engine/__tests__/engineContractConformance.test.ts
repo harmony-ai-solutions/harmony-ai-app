@@ -33,6 +33,12 @@ import {
   FIXTURE_CONTRACT_VERSION,
   audioTagCapabilitiesChatterboxTurboFixture,
   audioTagCapabilitiesElevenV3Fixture,
+  avatarAppearanceFixture,
+  avatarBundleInstallResultFixture,
+  avatarImportResultFixture,
+  avatarLibraryItemFixture,
+  avatarManifestFixture,
+  avatarStateFixture,
   characterImageInfoFixture,
   characterProfileFixture,
   conversationMessageFixture,
@@ -88,7 +94,12 @@ describe('engine contract — version gate', () => {
     expect(checkContractVersion('1.7.0').ok).toBe(false);
     expect(checkContractVersion('1.8.0').ok).toBe(false);
     expect(checkContractVersion('1.11.0').ok).toBe(false);
-    expect(checkContractVersion('1.12.0').ok).toBe(true);
+    // 1.14.0 is the avatar release: 1.12.0/1.13.0 artifacts now lack the avatar
+    // routes the app consumes, so the pinning gate must reject them.
+    expect(checkContractVersion('1.12.0').ok).toBe(false);
+    expect(checkContractVersion('1.13.0').ok).toBe(false);
+    expect(checkContractVersion('1.14.0').ok).toBe(true);
+    expect(checkContractVersion('1.15.0').ok).toBe(true);
     expect(checkContractVersion('1.6.0').ok).toBe(false);
     expect(checkContractVersion('1.5.0').ok).toBe(false);
     expect(checkContractVersion('1.4.0').ok).toBe(false);
@@ -379,6 +390,65 @@ describe('engine contract — RAG collection shapes (camelCase wire keys)', () =
       lastUpdated: '2026-11-16T09:00:00Z',
     });
     expect(CONTRACT_FIXTURES.ragGroups).toBe(ragGroupsFixture);
+  });
+});
+
+describe('engine contract — avatar shapes (1.14.0)', () => {
+  it('declares the stage manifest route the stage mounts from', () => {
+    const ids = REQUIRED_ENGINE_ENDPOINTS.map(e => e.id);
+    expect(ids).toContain('avatarLibrary.manifest');
+    const manifest = REQUIRED_ENGINE_ENDPOINTS.find(e => e.id === 'avatarLibrary.manifest');
+    expect(manifest).toMatchObject({
+      method: 'GET',
+      path: '/api/avatar/library/:id/manifest',
+      fixture: 'avatarManifest',
+    });
+  });
+
+  it('a library item keeps the JSON columns as strings', () => {
+    expect(avatarLibraryItemFixture.variant).toBe('sheet');
+    expect(typeof avatarLibraryItemFixture.manifest_json).toBe('string');
+    expect(JSON.parse(avatarLibraryItemFixture.manifest_json)).toEqual({
+      expressions: { neutral: 'neutral.png' },
+    });
+    expect(CONTRACT_FIXTURES.avatarLibraryPage).toEqual({ items: [avatarLibraryItemFixture] });
+  });
+
+  it('an appearance may declare "null" keys (every profile key ⇒ silent register)', () => {
+    expect(avatarAppearanceFixture.expression_keys_json).toBe('null');
+    expect(avatarAppearanceFixture.stance_keys_json).toBe('null');
+    expect(CONTRACT_FIXTURES.avatarAppearanceList).toEqual({ items: [avatarAppearanceFixture] });
+  });
+
+  it('the resolved manifest carries id-addressed asset URLs the stage can absolutize', () => {
+    expect(avatarManifestFixture.variant).toBe('sheet');
+    expect(avatarManifestFixture.assets?.[0].url).toBe('/api/avatar/assets/avat-3');
+    expect(avatarManifestFixture.assets?.[0].poster_url).toBe('/api/avatar/assets/avat-3/poster');
+    expect(CONTRACT_FIXTURES.avatarManifest).toBe(avatarManifestFixture);
+  });
+
+  it('bundle install is idempotent-shaped (sha + counters)', () => {
+    expect(avatarBundleInstallResultFixture.already_installed).toBe(false);
+    expect(avatarBundleInstallResultFixture.bundle_sha256).toHaveLength(64);
+    expect(avatarBundleInstallResultFixture.assets_imported).toBe(3);
+    expect(CONTRACT_FIXTURES.avatarBundleInstallResult).toBe(
+      avatarBundleInstallResultFixture,
+    );
+  });
+
+  it('the import result reports per-file usability + warnings', () => {
+    const row = avatarImportResultFixture.results[0];
+    expect(row.usable).toBe(true);
+    expect(row.warnings).toEqual([]);
+    expect(row.asset.content_sha256).toHaveLength(64);
+    expect(CONTRACT_FIXTURES.avatarImportResult).toBe(avatarImportResultFixture);
+  });
+
+  it('the stage snapshot seeds posture + the bound appearance', () => {
+    expect(avatarStateFixture.active_appearance?.id).toBe('avap-1');
+    expect(avatarStateFixture.available_appearances).toHaveLength(1);
+    expect(avatarStateFixture.current_expression?.expression_key).toBe('neutral');
+    expect(CONTRACT_FIXTURES.avatarState).toBe(avatarStateFixture);
   });
 });
 

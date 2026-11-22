@@ -1,0 +1,297 @@
+/* eslint-env browser, es2020 */
+/**
+ * Avatar stage WebView bootstrap (app host, avatar feature 5-1).
+ *
+ * This is the ONLY app-authored piece of the stage bundle: everything else is
+ * the shared `@soulbitsai/avatar-stage` ESM (bundled by
+ * `scripts/build-stage-assets.cjs`), so the bridge codec, the reducer, the mode
+ * contract and the sheet adapter are never re-implemented here.
+ *
+ * Boot sequence (matches the mode contract §5.2 snapshot-replay):
+ *
+ *   1. read `window.__AVATAR_STAGE_INIT__` — the host's init event, injected
+ *      before content load: `{v, entityId, variant, manifest, snapshot,
+ *      posterUrl, baseUrl, token, transitionMs}`. The RN host has ALREADY
+ *      fetched `GET /api/avatar/entities/:id/state` and the resolved manifest,
+ *      so the first paint is seeded, never warm state;
+ *   2. create the stage against `#stage-root` (`transitionBudget: "phone"`);
+ *   3. `stage.applySnapshot(snapshot)` → `stage.start()`;
+ *   4. post `stage/ready` after the first frame (the host answers with the
+ *      `host/clock` handshake);
+ *   5. every later message arrives through `window.__avatarStageReceive(json)`
+ *      (host `injectJavaScript`) or a `message` event, decoded with the shared
+ *      `decodeEnvelope`.
+ *
+ * Wire envelopes only: `stage/event` (in), `stage/state` (out, batched ≤60 Hz),
+ * `stage/ready` (out), `host/clock` (both directions).
+ */
+
+import {
+  BRIDGE_ENVELOPE_VERSION,
+  BRIDGE_MESSAGE_TYPE,
+  STAGE_LOCAL_EVENT_TYPE,
+  channelOf,
+  createBridgeBatcher,
+  createHostClock,
+  createStage,
+  decodeEnvelope,
+  encodeEnvelope,
+  toWireState,
+} from '@soulbitsai/avatar-stage';
+// Side-effect import: registers the `sheet` variant. Without it
+// `createStage({variant:"sheet"})` throws `adapter_not_registered`.
+import '@soulbitsai/avatar-stage/adapters/sheet';
+
+/** @typedef {import('@soulbitsai/avatar-stage').Stage} Stage */
+
+const DEFAULT_TRANSITION_MS = 200;
+const FLUSH_INTERVAL_MS = 1000 / 60;
+
+/** @type {Stage|null} */
+let stage = null;
+let readySent = false;
+let bootFailed = false;
+
+const now = () => Date.now();
+const hostClock = createHostClock({ now });
+
+/** Deliver one envelope to the RN host (or the parent frame in a browser). */
+function postRaw(encoded) {
+  try {
+    if (window.ReactNativeWebView && typeof window.ReactNativeWebView.postMessage === 'function') {
+      window.ReactNativeWebView.postMessage(encoded);
+      return;
+    }
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage(encoded, '*');
+      return;
+    }
+    window.postMessage(encoded, '*');
+  } catch (error) {
+    // The bridge must never throw into a frame loop.
+    console.warn('[avatar-stage] post failed', error);
+  }
+}
+
+function postEnvelope(envelope) {
+  postRaw(encodeEnvelope(envelope));
+}
+
+/** One coalesced flush per 60 Hz window; latest-wins per channel. */
+const batcher = createBridgeBatcher({
+  minIntervalMs: FLUSH_INTERVAL_MS,
+  now,
+});
+let flushTimer = null;
+
+function scheduleFlush() {
+  if (flushTimer !== null) return;
+  flushTimer = setTimeout(() => {
+    flushTimer = null;
+    const emitted = batcher.flush({ now: now(), force: true });
+    for (const envelope of emitted) postEnvelope(envelope);
+  }, FLUSH_INTERVAL_MS);
+}
+
+/** @param {import('@soulbitsai/avatar-stage').BridgeEnvelope} envelope */
+function queue(envelope) {
+  batcher.enqueue(envelope);
+  scheduleFlush();
+}
+
+/** Make the manifest's asset URLs absolute against the loopback base URL. */
+function absolutizeManifest(manifest, baseUrl) {
+  if (!manifest || typeof manifest !== 'object') return manifest;
+  const base = typeof baseUrl === 'string' ? baseUrl.replace(/\/+$/, '') : '';
+  if (base === '') return manifest;
+  const absolute = value =>
+    typeof value === 'string' && value !== '' && !/^[a-z]+:\/\//i.test(value) && !value.startsWith('data:')
+      ? `${base}${value.startsWith('/') ? '' : '/'}${value}`
+      : value;
+  const assets = Array.isArray(manifest.assets)
+    ? manifest.assets.map(asset => ({
+        ...asset,
+        url: absolute(asset && asset.url),
+        poster_url: absolute(asset && asset.poster_url),
+        thumb_url: absolute(asset && asset.thumb_url),
+      }))
+    : [];
+  return { ...manifest, assets };
+}
+
+/**
+ * Fetch shim for the stage core. The authored manifest is inline (the host
+ * already fetched it), so this only serves a future `manifestUrl` path; asset
+ * bytes are loaded by the adapter's own `<img>/<video>` elements, which use the
+ * absolutized URLs above.
+ */
+function stageFetch(url) {
+  const init = window.__AVATAR_STAGE_INIT__ || {};
+  const base = typeof init.baseUrl === 'string' ? init.baseUrl.replace(/\/+$/, '') : '';
+  const target = /^[a-z]+:\/\//i.test(url) || base === '' ? url : `${base}${url.startsWith('/') ? '' : '/'}${url}`;
+  const headers = init.token ? { 'X-Loopback-Token': init.token } : {};
+  return fetch(target, { headers }).then(response => ({
+    ok: response.ok,
+    status: response.status,
+    json: () => response.json(),
+  }));
+}
+
+function hidePoster() {
+  const poster = document.getElementById('stage-poster');
+  if (poster) poster.style.display = 'none';
+}
+
+function sendReady() {
+  if (readySent || !stage) return;
+  readySent = true;
+  postEnvelope({
+    v: BRIDGE_ENVELOPE_VERSION,
+    type: BRIDGE_MESSAGE_TYPE.STAGE_READY,
+    variant: stage.variant,
+    manifestId:
+      stage.getManifest() && typeof stage.getManifest().id === 'string'
+        ? stage.getManifest().id
+        : null,
+    transitionMs: stage.transitionMs,
+    t: now(),
+  });
+}
+
+function handleStageEvent(event) {
+  if (!stage || !event || typeof event.type !== 'string') return;
+  if (event.type === STAGE_LOCAL_EVENT_TYPE.SNAPSHOT) {
+    // Defensive: the init path already applied the snapshot.
+    stage.applySnapshot(event.payload);
+    return;
+  }
+  try {
+    stage.dispatch(event);
+  } catch (error) {
+    console.warn('[avatar-stage] dispatch failed', error);
+  }
+}
+
+function receive(raw) {
+  const decoded = decodeEnvelope(raw);
+  if (!decoded.ok) {
+    console.warn('[avatar-stage] rejected envelope', decoded.error);
+    return;
+  }
+  const envelope = decoded.envelope;
+  switch (envelope.type) {
+    case BRIDGE_MESSAGE_TYPE.STAGE_EVENT:
+      handleStageEvent(envelope.event);
+      break;
+    case BRIDGE_MESSAGE_TYPE.HOST_CLOCK:
+      if (typeof envelope.t === 'number') hostClock.apply(envelope);
+      break;
+    default:
+      break;
+  }
+}
+
+/** The single bridge entry point the RN host calls from `injectJavaScript`. */
+window.__avatarStageReceive = receive;
+
+window.addEventListener('message', event => {
+  const data = event && event.data;
+  if (typeof data === 'string' && data.indexOf('"v"') !== -1) receive(data);
+});
+
+function boot() {
+  const init = window.__AVATAR_STAGE_INIT__;
+  if (!init || typeof init !== 'object') {
+    console.warn('[avatar-stage] no init payload; stage not created');
+    bootFailed = true;
+    return;
+  }
+  const root = document.getElementById('stage-root');
+  if (!root) {
+    bootFailed = true;
+    return;
+  }
+
+  // Ask the host for the shared clock immediately; the reply arrives as a
+  // `host/clock` handshake and can beat the `stage/ready` handshake.
+  postEnvelope({
+    v: BRIDGE_ENVELOPE_VERSION,
+    type: BRIDGE_MESSAGE_TYPE.HOST_CLOCK,
+    requestId: 'boot',
+  });
+
+  const manifest = absolutizeManifest(init.manifest, init.baseUrl);
+  createStage({
+    variant: init.variant || (manifest && manifest.variant) || 'sheet',
+    manifest,
+    canvas: root,
+    transitionBudget: 'phone',
+    transitionMs:
+      typeof init.transitionMs === 'number' && init.transitionMs >= 0
+        ? init.transitionMs
+        : DEFAULT_TRANSITION_MS,
+    fetchImpl: stageFetch,
+    onWarning: warning => {
+      console.warn('[avatar-stage] warning', warning && warning.code ? warning.code : warning);
+    },
+    onError: error => {
+      console.error('[avatar-stage] tick error', error);
+    },
+    onState: state => {
+      queue({
+        v: BRIDGE_ENVELOPE_VERSION,
+        type: BRIDGE_MESSAGE_TYPE.STAGE_STATE,
+        state: toWireState(state),
+        t: now(),
+      });
+      hidePoster();
+      sendReady();
+    },
+  })
+    .then(created => {
+      stage = created;
+      if (init.snapshot && typeof init.snapshot === 'object') {
+        stage.applySnapshot(init.snapshot);
+      }
+      stage.start();
+      // A stage with no state change still counts as mounted: post ready on the
+      // first tick so the host can drop the poster even for a neutral pose.
+      setTimeout(() => {
+        hidePoster();
+        sendReady();
+      }, 0);
+      return created;
+    })
+    .catch(error => {
+      bootFailed = true;
+      console.error('[avatar-stage] mount failed', error);
+    });
+}
+
+/**
+ * Host → stage control channel beyond envelopes: the RN host may inject an
+ * updated init payload (a re-seed) through `__avatarStageReseed`.
+ */
+window.__avatarStageReseed = nextInit => {
+  if (!nextInit || typeof nextInit !== 'object') return;
+  window.__AVATAR_STAGE_INIT__ = nextInit;
+  if (!stage) return;
+  if (nextInit.snapshot && typeof nextInit.snapshot === 'object') {
+    stage.applySnapshot(nextInit.snapshot);
+  }
+};
+
+/** Diagnostics for the host's mount timeout (never used for behaviour). */
+window.__avatarStageStatus = () => ({
+  booted: stage !== null,
+  ready: readySent,
+  failed: bootFailed,
+  pending: batcher.pendingCount(),
+  channels: typeof channelOf === 'function' ? 'ok' : 'missing',
+});
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', boot);
+} else {
+  boot();
+}

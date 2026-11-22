@@ -47,6 +47,7 @@ import appLogs from '../i18n/locales/en/appLogs.json';
 import engineStatus from '../i18n/locales/en/engineStatus.json';
 import boot from '../i18n/locales/en/boot.json';
 import providers from '../i18n/locales/en/providers.json';
+import avatar from '../i18n/locales/en/avatar.json';
 
 // ── Storage key ─────────────────────────────────────────────────────────────
 
@@ -109,6 +110,7 @@ const resources = {
     engineStatus,
     boot,
     providers,
+    avatar,
   },
 };
 
@@ -151,6 +153,7 @@ const i18nConfig: InitOptions = {
     'engineStatus',
     'boot',
     'providers',
+    'avatar',
   ],
   interpolation: {
     escapeValue: false, // React already escapes

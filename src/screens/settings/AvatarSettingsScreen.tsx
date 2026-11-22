@@ -1,0 +1,286 @@
+/**
+ * AvatarSettingsScreen — the app's avatar settings (avatar feature 3-3 step 7).
+ *
+ * Two host-owned preferences, both persisted through `avatarStageStore`
+ * (AsyncStorage), never sent to the engine (contract §3):
+ *
+ *   1. the user-level **"avatars off"** switch — forces `chat-only` for every
+ *      entity and HIDES the mode pill; the stored per-character modes are kept
+ *      so turning avatars back on restores them;
+ *   2. the **per-entity mode preference** — a three-state choice per character,
+ *      only effective when the character actually has an appearance bound. With
+ *      nothing stored a chat stays `chat-only` ("never auto-enter").
+ *
+ * The appearance count next to each character is read from the store's snapshot
+ * cache (probed here, read-only) so the list is truthful without the engine
+ * being asked to store presentation state.
+ */
+
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { RefreshControl, ScrollView, StyleSheet, Switch, TouchableOpacity, View } from 'react-native';
+import { useNavigation } from '@react-navigation/native';
+import { useTranslation } from 'react-i18next';
+import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import type { StageMode } from '@soulbitsai/avatar-stage';
+
+import { useAppTheme } from '../../contexts/ThemeContext';
+import { ThemedView } from '../../components/themed/ThemedView';
+import { ThemedText } from '../../components/themed/ThemedText';
+import { ThemedCard } from '../../components/themed/ThemedCard';
+import { SectionHeader } from '../../components/themed/SectionHeader';
+import { ScreenHeader } from '../../components/themed/ScreenHeader';
+import { avatarStageActions, useAvatarStageStore } from '../../store/avatarStageStore';
+import { appearanceCountOf, resolveEntityStageMode } from '../../store/avatarStageUtils';
+import { getEntityAvatarState } from '../../services/avatar/avatarService';
+import { getAllEntities } from '../../database/repositories';
+import { hapticLightPress } from '../../utils/haptics';
+import { createLogger } from '../../utils/logger';
+
+const log = createLogger('[AvatarSettingsScreen]');
+
+const MODE_ORDER: StageMode[] = ['chat-only', 'side-by-side', 'fullscreen'];
+
+const MODE_LABEL_KEY: Record<StageMode, string> = {
+  'chat-only': 'settings.modeChatOnly',
+  'side-by-side': 'settings.modeSideBySide',
+  fullscreen: 'settings.modeFullscreen',
+};
+
+const MODE_ICON: Record<StageMode, string> = {
+  'chat-only': 'message-text-outline',
+  'side-by-side': 'view-split-vertical',
+  fullscreen: 'account-voice',
+};
+
+interface CharacterRow {
+  entityId: string;
+  name: string;
+  appearanceCount: number;
+}
+
+export const AvatarSettingsScreen: React.FC = () => {
+  const { theme } = useAppTheme();
+  const { t } = useTranslation('avatar');
+  const navigation = useNavigation();
+  const insets = useSafeAreaInsets();
+
+  const avatarsOff = useAvatarStageStore(state => state.avatarsOff);
+  const modeByEntity = useAvatarStageStore(state => state.modeByEntity);
+  const snapshotCache = useAvatarStageStore(state => state.snapshotCache);
+
+  const [rows, setRows] = useState<CharacterRow[]>([]);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const entities = await getAllEntities();
+      const aiEntities = entities.filter(entity => entity.entity_type !== 'user');
+      const next: CharacterRow[] = aiEntities.map(entity => ({
+        entityId: entity.id,
+        name: entity.character_profile_name || entity.alias || entity.id,
+        appearanceCount: appearanceCountOf(snapshotCache[entity.id]),
+      }));
+      setRows(next);
+      // Read-only appearance probe so the counts (and the disabled pill state)
+      // are truthful. Failures keep the row at zero appearances.
+      await Promise.all(
+        next.map(row =>
+          avatarStageActions
+            .ensureAvatarState(row.entityId, getEntityAvatarState)
+            .catch(error => {
+              log.debug(`avatar probe failed for ${row.entityId}: ${String(error)}`);
+            }),
+        ),
+      );
+    } catch (error) {
+      log.warn('failed to load characters', error);
+    }
+  }, [snapshotCache]);
+
+  useEffect(() => {
+    void load();
+    // Re-probe once on mount only; the store pushes later updates.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const onRefresh = useCallback(async () => {
+    setRefreshing(true);
+    await load();
+    setRefreshing(false);
+  }, [load]);
+
+  const modeFor = useCallback(
+    (row: CharacterRow): StageMode =>
+      resolveEntityStageMode(
+        { modeByEntity, avatarsOff: false },
+        row.entityId,
+        row.appearanceCount,
+      ),
+    [modeByEntity],
+  );
+
+  const header = useMemo(
+    () => <ScreenHeader title={t('settings.title')} onBack={() => navigation.goBack()} />,
+    [navigation, t],
+  );
+
+  if (!theme) return null;
+
+  const accent = theme.colors.accent.primary;
+
+  return (
+    <ThemedView style={styles.container}>
+      {header}
+      <ScrollView
+        contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 32 }]}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={onRefresh}
+            colors={[accent]}
+            tintColor={accent}
+            progressBackgroundColor={theme.colors.background.surface}
+          />
+        }
+      >
+        {/* ── Global opt-out ── */}
+        <ThemedCard elevated accentStripe style={styles.card}>
+          <View style={styles.row} testID="avatar-settings-avatars-off-row">
+            <View style={styles.rowText}>
+              <ThemedText size={14} weight="medium">
+                {t('settings.avatarsOff')}
+              </ThemedText>
+              <ThemedText size={11} variant="muted">
+                {t('settings.avatarsOffHint')}
+              </ThemedText>
+            </View>
+            <Switch
+              value={avatarsOff}
+              onValueChange={value => {
+                hapticLightPress();
+                avatarStageActions.setAvatarsOff(value);
+              }}
+              trackColor={{ false: theme.colors.border.default, true: accent + '99' }}
+              thumbColor={avatarsOff ? accent : theme.colors.text.muted}
+              accessibilityRole="switch"
+              accessibilityLabel={t('settings.avatarsOff')}
+              accessibilityState={{ checked: avatarsOff }}
+              testID="avatar-settings-avatars-off-switch"
+            />
+          </View>
+        </ThemedCard>
+
+        {/* ── Per-character mode preference ── */}
+        <ThemedCard elevated accentStripe style={styles.card}>
+          <SectionHeader title={t('settings.perEntityTitle')} style={styles.sectionHeader} />
+          <ThemedText size={11} variant="muted" style={styles.hint}>
+            {t('settings.perEntityHint')}
+          </ThemedText>
+
+          {rows.length === 0 ? (
+            <ThemedText size={12} variant="muted" style={styles.empty} testID="avatar-settings-empty">
+              {t('settings.noCharacters')}
+            </ThemedText>
+          ) : null}
+
+          {rows.map(row => {
+            const mode = modeFor(row);
+            const hasAppearance = row.appearanceCount > 0;
+            return (
+              <View key={row.entityId} style={styles.characterBlock} testID={`avatar-settings-${row.entityId}`}>
+                <View style={styles.characterHeader}>
+                  <ThemedText size={13} weight="medium" numberOfLines={1} style={styles.characterName}>
+                    {row.name}
+                  </ThemedText>
+                  <ThemedText size={10} variant="muted">
+                    {hasAppearance
+                      ? t('settings.appearancesCount', { count: row.appearanceCount })
+                      : t('settings.noAppearances')}
+                  </ThemedText>
+                </View>
+                <View style={styles.modeRow}>
+                  {MODE_ORDER.map(candidate => {
+                    const selected = candidate === mode;
+                    // Without an appearance the only valid mode is chat-only;
+                    // the other segments stay visible but inert (contract §4).
+                    const disabled = !hasAppearance && candidate !== 'chat-only';
+                    return (
+                      <TouchableOpacity
+                        key={candidate}
+                        disabled={disabled}
+                        onPress={() => {
+                          if (disabled) return;
+                          hapticLightPress();
+                          avatarStageActions.setMode(row.entityId, candidate);
+                        }}
+                        style={[
+                          styles.modeChip,
+                          {
+                            borderColor: selected
+                              ? accent + 'AA'
+                              : theme.colors.border.default + '66',
+                            backgroundColor: selected ? accent + '1F' : 'transparent',
+                            opacity: disabled ? 0.4 : 1,
+                          },
+                        ]}
+                        accessibilityRole="radio"
+                        accessibilityState={{ selected, disabled }}
+                        accessibilityLabel={t('settings.modeFor', { name: row.name }) + ' ' + t(MODE_LABEL_KEY[candidate])}
+                        testID={`avatar-settings-${row.entityId}-${candidate}`}
+                      >
+                        <Icon
+                          name={MODE_ICON[candidate]}
+                          size={14}
+                          color={selected ? accent : theme.colors.text.muted}
+                        />
+                        <ThemedText
+                          size={11}
+                          numberOfLines={1}
+                          style={{ color: selected ? accent : theme.colors.text.muted }}
+                        >
+                          {t(MODE_LABEL_KEY[candidate])}
+                        </ThemedText>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </View>
+            );
+          })}
+        </ThemedCard>
+      </ScrollView>
+    </ThemedView>
+  );
+};
+
+const styles = StyleSheet.create({
+  container: { flex: 1 },
+  content: { paddingHorizontal: 14, paddingTop: 10, gap: 12 },
+  card: { padding: 14 },
+  sectionHeader: { marginBottom: 4 },
+  hint: { marginBottom: 10 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  rowText: { flex: 1, gap: 2 },
+  empty: { paddingVertical: 8 },
+  characterBlock: {
+    paddingVertical: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: 'rgba(148,163,184,0.25)',
+    gap: 8,
+  },
+  characterHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  characterName: { flex: 1 },
+  modeRow: { flexDirection: 'row', gap: 6 },
+  modeChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+});
+
+export default AvatarSettingsScreen;

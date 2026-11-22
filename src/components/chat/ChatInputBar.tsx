@@ -99,18 +99,35 @@ interface ChatInputBarProps {
   onCancelReply?: () => void;
 }
 
-export const ChatInputBar: React.FC<ChatInputBarProps> = ({
-  onSendText,
-  onSendAudio,
-  onSendImages,
-  onPreviewImage,
-  disabled = false,
-  entityId,
-  showScenarioButton = true,
-  onScenarioPress,
-  replyTo,
-  onCancelReply,
-}) => {
+/**
+ * Imperative surface for hosts that drive the composer's voice path from
+ * outside the bar — call mode's HUD mic FAB (`CallModeHUD`). It deliberately
+ * exposes ONLY the existing recording toggle: no new behaviour, no parallel
+ * recorder, no engine call.
+ */
+export interface ChatInputBarHandle {
+  /** Toggle recording exactly like the in-composer mic button. */
+  toggleRecording(): void;
+  /** Is a recording in flight? */
+  isRecording(): boolean;
+}
+
+export const ChatInputBar = React.forwardRef<ChatInputBarHandle, ChatInputBarProps>(
+  function ChatInputBar(
+    {
+      onSendText,
+      onSendAudio,
+      onSendImages,
+      onPreviewImage,
+      disabled = false,
+      entityId,
+      showScenarioButton = true,
+      onScenarioPress,
+      replyTo,
+      onCancelReply,
+    },
+    ref,
+  ) {
   const { t } = useTranslation('chatDetail');
   const { theme } = useAppTheme();
   const { bottom: safeBottom } = useSafeAreaInsets();
@@ -461,6 +478,16 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = ({
       void startRecording();
     }
   }, [isRecording, finishRecording, startRecording]);
+
+  // Call-mode HUD mic FAB (avatar 3-3): same toggle, no second recorder.
+  React.useImperativeHandle(
+    ref,
+    () => ({
+      toggleRecording: handleToggleRecording,
+      isRecording: () => isRecording,
+    }),
+    [handleToggleRecording, isRecording],
+  );
 
   if (!theme) return null;
 
@@ -844,7 +871,8 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = ({
       )}
     </ThemedView>
   );
-};
+  },
+);
 
 function formatDuration(seconds: number): string {
   const m = Math.floor(seconds / 60);

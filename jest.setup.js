@@ -2,6 +2,9 @@
  * Jest setup file for mocking React Native modules
  */
 
+/* eslint-env jest, node */
+/* global globalThis */
+
 // Signal the logger (src/utils/logger.ts) to use a synchronous transport under
 // Jest — avoids post-teardown "Cannot log after tests are done" errors. Also
 // read by src/services/connection/createWebSocket.ts to select the standard
@@ -292,6 +295,25 @@ jest.mock('react-native-websocket-self-signed', () => ({
     close: jest.fn(),
   })),
 }));
+
+// Mock react-native-webview (the avatar stage host, avatar feature 5-1). The
+// real module is a codegen'd native view; expose a host View that forwards
+// props (so suites can fireEvent 'message' with a bridge envelope) and a
+// `ref` handle whose `injectJavaScript` is a spy.
+jest.mock('react-native-webview', () => {
+  const React = require('react');
+  const { View } = require('react-native');
+  const WebView = React.forwardRef((props, ref) => {
+    React.useImperativeHandle(ref, () => ({
+      injectJavaScript: jest.fn(),
+      reload: jest.fn(),
+      stopLoading: jest.fn(),
+    }));
+    return React.createElement(View, props);
+  });
+  WebView.displayName = 'MockWebView';
+  return { __esModule: true, WebView, default: WebView };
+});
 
 // Mock react-native Platform (RN 0.86+ exports Platform as `.default` from this module)
 jest.mock('react-native/Libraries/Utilities/Platform', () => ({

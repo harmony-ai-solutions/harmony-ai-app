@@ -165,10 +165,15 @@ Runs `test:unit` (isolated — see [Known Issue](#known-issue-better-sqlite3-cro
 npm run test:unit
 ```
 
-This is the **recommended** way to run unit tests. It passes `--maxWorkers=45`.
+This is the **recommended** way to run unit tests. It passes `--maxWorkers=16`.
 The `--maxWorkers` value is a plain parallelism knob today — the
 `better-sqlite3` cross-worker contamination it once guarded against is gone with
-the SQLite stack (see the historical note below).
+the SQLite stack (see the historical note below). It was lowered 45 → 16 after
+the suite grew past ~250 files: at 45 workers the heavy RNTL screen suites
+(ChatDetailScreen and friends) intermittently exceeded their per-test timeout
+from scheduler starvation. The unit project also raises `testTimeout` to 15 s
+for the same reason; raise the worker count only with evidence that the hosts
+have the memory for it.
 
 ### Integration Tests Only
 
@@ -212,7 +217,9 @@ those files are assigned to the **same Jest worker**.
   deterministic.
 - **Fix / workaround**: run unit tests with `--maxWorkers` greater than or equal
   to the number of unit test files so each file gets its own worker (no sharing
-  → no contamination). The `test:unit` script sets `--maxWorkers=45`.
+  → no contamination). The `test:unit` script sets `--maxWorkers=16` today
+  (lowered from 45 once the DB stack was removed and the suite grew past 250
+  files; see the parallelism note above).
 - **Related fix**: `NodeDatabase` no longer applies `PRAGMA journal_mode = WAL`
   to `:memory:` databases — WAL is meaningless for in-memory DBs and asking
   better-sqlite3 to switch an in-memory DB into WAL mode hangs the native

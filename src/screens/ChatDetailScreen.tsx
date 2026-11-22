@@ -42,6 +42,13 @@ import { ThemedText } from '../components/themed/ThemedText';
 import { hapticLightPress } from '../utils/haptics';
 import { ChatBubble, indicatesAudio, isPartnerMessage } from '../components/chat/ChatBubble';
 import { ChatInputBar, PickedImage } from '../components/chat/ChatInputBar';
+import type { ChatInputBarHandle } from '../components/chat/ChatInputBar';
+import { AvatarStageWebView } from '../components/avatar/AvatarStageWebView';
+import { CallModeHUD } from '../components/avatar/CallModeHUD';
+import { ModePill } from '../components/avatar/ModePill';
+import { avatarStageActions, useAvatarStageStore } from '../store/avatarStageStore';
+import { appearanceCountOf } from '../store/avatarStageUtils';
+import { getEntityAvatarState } from '../services/avatar/avatarService';
 import { TypingIndicator } from '../components/chat/TypingIndicator';
 import { NewMessagesDivider } from '../components/chat/NewMessagesDivider';
 import { AlternateGreetingSwiper, parseAlternateGreetings } from '../components/chat/AlternateGreetingSwiper';
@@ -443,6 +450,49 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
     () => participantIds.find(id => id !== ownEntityId) ?? null,
     [participantIds, ownEntityId],
   );
+
+  // ── Avatar stage mode (avatar feature 3-3) ────────────────────────────────
+  // The mode is host-owned presentation state, resolved by the shared
+  // `resolveStageMode` from the cached appearance count + the persisted
+  // preference + the global avatars-off flag. `chat-only` renders no stage at
+  // all (zero-rendering guarantee).
+  const avatarSnapshot = useAvatarStageStore(state =>
+    chatEntityId ? state.snapshotCache[chatEntityId] : undefined,
+  );
+  const avatarStoredMode = useAvatarStageStore(state =>
+    chatEntityId ? state.modeByEntity[chatEntityId] ?? null : null,
+  );
+  const avatarAvatarsOff = useAvatarStageStore(state => state.avatarsOff);
+  const avatarAppearanceCount = appearanceCountOf(avatarSnapshot);
+  const avatarMode = useMemo(
+    () =>
+      chatEntityId
+        ? avatarStageActions.resolvedModeFor(chatEntityId)
+        : ('chat-only' as const),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [chatEntityId, avatarSnapshot, avatarStoredMode, avatarAvatarsOff],
+  );
+  const [callTranscriptOpen, setCallTranscriptOpen] = useState(false);
+  const chatInputBarRef = useRef<ChatInputBarHandle>(null);
+  const avatarEntityId = chatEntityId ?? '';
+
+  // Seed the appearance snapshot for the mode pill / split guard. Read-only:
+  // a missing avatar endpoint is not fatal (the UI stays at zero appearances
+  // ⇒ chat-only), so failures only log.
+  useEffect(() => {
+    if (!avatarEntityId) return;
+    void avatarStageActions
+      .ensureAvatarState(avatarEntityId, getEntityAvatarState)
+      .catch(error => {
+        log.debug(`avatar state probe failed for ${avatarEntityId}: ${String(error)}`);
+      });
+  }, [avatarEntityId]);
+
+  // Leaving a chat always returns to the plain chat surface: a backgrounded
+  // screen must not keep a stage mode armed for the next entity.
+  useEffect(() => {
+    if (avatarMode === 'fullscreen') setCallTranscriptOpen(false);
+  }, [avatarMode]);
 
   // ── Character state (tts-voice-ux Phase 5) ────────────────────────────────
   // The header mood chip is OPT-IN via an app-local, per-conversation
@@ -2899,6 +2949,7 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
           <ActivityIndicator size="large" color={theme?.colors.accent.primary} />
         </ThemedView>
       )}
+      {avatarMode !== 'fullscreen' && (
       <ScreenHeader
         title={headerName}
         onTitlePress={partnerProfileId ? handleOpenPartnerProfile : undefined}
@@ -3027,6 +3078,7 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
           </View>
         }
       />
+      )}
 
       <Modal
         visible={menuVisible}
@@ -3358,6 +3410,66 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
           />
         </View>
       )}
+
+      {/* ── Avatar stage (avatar feature 3-3) ──────────────────────────────
+          Three layouts, one lazily-created WebView (the component itself also
+          guards, so `chat-only` renders nothing at all):
+            side-by-side → stage occupies the top ~40%, chat the rest;
+            fullscreen   → stage full-bleed behind a call-mode HUD, and the chat
+                           collapses into the bottom-sheet transcript below.
+          Fail-open: a stage failure keeps its poster (or nothing) and never
+          blocks the chat surface. */}
+      {avatarMode === 'side-by-side' ? (
+        <View style={styles.avatarSplitStage} testID="chat-avatar-split-stage">
+          <AvatarStageWebView
+            entityId={avatarEntityId}
+            mode={avatarMode}
+            posterUrl={partnerAvatar}
+            testID="chat-avatar-stage"
+          />
+        </View>
+      ) : null}
+
+      {avatarMode === 'fullscreen' ? (
+        <>
+          <View style={StyleSheet.absoluteFill} testID="chat-avatar-call-stage">
+            <AvatarStageWebView
+              entityId={avatarEntityId}
+              mode={avatarMode}
+              posterUrl={partnerAvatar}
+              testID="chat-avatar-stage"
+            />
+          </View>
+          <CallModeHUD
+            characterName={headerName}
+            onExit={() => {
+              setCallTranscriptOpen(false);
+              avatarStageActions.exitFullscreen(avatarEntityId);
+            }}
+            onToggleTranscript={() => setCallTranscriptOpen(open => !open)}
+            transcriptOpen={callTranscriptOpen}
+            micActive={isRecording}
+            micDisabled={isDisabled || isLocked || connectionState !== 'connected'}
+            onToggleMic={() => {
+              // Reuse the composer's existing voice path — the HUD only reports
+              // the press; recording start/stop and the engine utterance are
+              // unchanged.
+              chatInputBarRef.current?.toggleRecording();
+            }}
+            testID="chat-avatar-call-hud"
+          />
+        </>
+      ) : null}
+
+      <View
+        style={[
+          styles.chatBody,
+          avatarMode === 'fullscreen' && styles.callTranscriptSheet,
+          avatarMode === 'fullscreen' && !callTranscriptOpen && styles.callTranscriptSheetHidden,
+        ]}
+        pointerEvents={avatarMode === 'fullscreen' && !callTranscriptOpen ? 'none' : 'auto'}
+        testID="chat-body-surface"
+      >
       <View
         style={[
           styles.content,
@@ -3591,6 +3703,7 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
         </View>
       ) : (
         <ChatInputBar
+          ref={chatInputBarRef}
           onSendText={handleSendTextMessage}
           onSendAudio={handleSendAudioMessage}
           onSendImages={handleSendImages}
@@ -3614,6 +3727,25 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
           onCancelReply={handleCancelReply}
         />
       )}
+      </View>
+
+      {/* ── Mode pill (avatar 3-3 step 5) ──────────────────────────────────
+          Bottom-corner switcher; visibility/enabled come from the shared
+          `resolveModeSwitcher` (hidden under avatarsOff, disabled with zero
+          appearances). In call mode the HUD carries the affordances, so the
+          pill only shows on the chat surfaces. */}
+      {avatarEntityId && avatarMode !== 'fullscreen' && avatarAppearanceCount > 0 && !avatarAvatarsOff ? (
+        <View style={styles.modePillWrap} pointerEvents="box-none">
+          <ModePill
+            entityId={avatarEntityId}
+            mode={avatarMode}
+            onAddAppearance={() => {
+              navigation.navigate('AvatarSettings');
+            }}
+            testID="chat-avatar-mode-pill"
+          />
+        </View>
+      ) : null}
 
       {/* Chat settings (tts-voice-ux Phase 5) — per-conversation display
           options: the opt-in "Show emotional state" toggle + the entry into
@@ -3867,5 +3999,39 @@ const styles = StyleSheet.create({
   },
   sessionErrorAction: {
     color: '#ef4444',
+  },
+  // ── Avatar stage layouts (avatar feature 3-3) ──────────────────────────
+  // Side-by-side: the stage takes the top ~40%, the chat body the rest.
+  avatarSplitStage: {
+    height: '40%',
+    width: '100%',
+  },
+  // The chat body is the existing message list + composer. In the default and
+  // split layouts it simply fills the remaining space.
+  chatBody: {
+    flex: 1,
+  },
+  // Call mode: the chat collapses into a bottom-sheet transcript over the
+  // full-bleed stage. `callTranscriptSheetHidden` keeps it mounted (so the
+  // composer and scroll position survive) but off-screen.
+  callTranscriptSheet: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    height: '52%',
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
+    overflow: 'hidden',
+    backgroundColor: 'rgba(10, 12, 20, 0.92)',
+  },
+  callTranscriptSheetHidden: {
+    transform: [{ translateY: '108%' }],
+  },
+  modePillWrap: {
+    position: 'absolute',
+    right: 12,
+    bottom: 84,
+    alignItems: 'flex-end',
   },
 });

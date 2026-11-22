@@ -21,6 +21,14 @@
 
 import type {
   AudioTagCapabilitiesDto,
+  AvatarAppearanceDto,
+  AvatarBundleInstallResultDto,
+  AvatarExpressionSetDto,
+  AvatarImportResultDto,
+  AvatarLibraryItemDto,
+  AvatarLibraryPageDto,
+  AvatarManifestDto,
+  AvatarStateDto,
   ChatListRowDto,
   CharacterImageInfoDto,
   CharacterProfileDto,
@@ -71,7 +79,7 @@ import type { LanSyncPairingPayload, SyncPairingPayload } from '../../sync/syncC
  * otherwise (bumping one side without the other is the deliberate-drift canary
  * the plan asks for).
  */
-export const FIXTURE_CONTRACT_VERSION = '1.12.0';
+export const FIXTURE_CONTRACT_VERSION = '1.14.0';
 
 const CREATED = '2026-10-12T09:00:00Z';
 const UPDATED = '2026-10-12T10:00:00Z';
@@ -1113,6 +1121,175 @@ export const outreachNotificationLiveEventFixture = {
   delivery: 'live',
 };
 
+// ── Avatar fixtures (contract 1.13.0/1.14.0) ───────────────────────────────
+
+/**
+ * One design in the device-wide Global Avatar Library. `manifest_json` /
+ * `provenance_json` are JSON-encoded strings on the wire (not objects) — the
+ * engine's `AvatarLibraryItem` pins that.
+ */
+export const avatarLibraryItemFixture: AvatarLibraryItemDto = {
+  id: 'avli-1',
+  name: 'Mika',
+  variant: 'sheet',
+  manifest_json: '{"expressions":{"neutral":"neutral.png"}}',
+  provenance_json: '{"source":"import","author":"Studio"}',
+  poster_asset_id: 'avat-1',
+  thumb_asset_id: 'avat-2',
+  created_at: '2026-11-22T10:00:00Z',
+  updated_at: '2026-11-22T10:00:00Z',
+  deleted_at: null,
+};
+
+/** `GET /api/avatar/library` page. */
+export const avatarLibraryPageFixture: AvatarLibraryPageDto = {
+  items: [avatarLibraryItemFixture],
+};
+
+/**
+ * One profile→library binding. `expression_keys_json` / `stance_keys_json`
+ * carry the literal `"null"` when the appearance accepts EVERY key the profile
+ * offers — the register handshake must stay SILENT in that case.
+ */
+export const avatarAppearanceFixture: AvatarAppearanceDto = {
+  id: 'avap-1',
+  character_profile_id: 'prof-1',
+  library_item_id: 'avli-1',
+  label: 'Default look',
+  gating_text: '',
+  visibility: 'public',
+  expression_keys_json: 'null',
+  stance_keys_json: 'null',
+  is_active: 1,
+  sort_order: 0,
+  created_at: '2026-11-22T10:00:00Z',
+  updated_at: '2026-11-22T10:00:00Z',
+  deleted_at: null,
+};
+
+/** `GET /api/avatar/characters/:profileId/appearances`. */
+export const avatarAppearanceListFixture = {
+  items: [avatarAppearanceFixture],
+};
+
+/**
+ * The resolved variant manifest the stage mounts: the authored manifest plus
+ * id-addressed asset URLs. `url`/`poster_url`/`thumb_url` are management paths
+ * (the host absolutizes them against the loopback base).
+ */
+export const avatarManifestFixture: AvatarManifestDto = {
+  library_item_id: 'avli-1',
+  name: 'Mika',
+  variant: 'sheet',
+  manifest: { expressions: { neutral: 'neutral.png' } },
+  provenance: { source: 'import', author: 'Studio' },
+  poster_asset_id: 'avat-1',
+  thumb_asset_id: 'avat-2',
+  assets: [
+    {
+      id: 'avat-3',
+      kind: 'still',
+      mime: 'image/png',
+      width: 1024,
+      height: 1024,
+      duration_ms: null,
+      byte_size: 48123,
+      content_sha256:
+        '37b2b9b6f1b3d5f7f0b0d5c2a1e9f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0',
+      url: '/api/avatar/assets/avat-3',
+      poster_url: '/api/avatar/assets/avat-3/poster',
+      thumb_url: '/api/avatar/assets/avat-3/thumb',
+      flags: { container: 'png', usable: true, probe: 'not_applicable' },
+      usable: true,
+      reject_reasons: [],
+      warnings: [],
+    },
+  ],
+};
+
+/** `POST /api/avatar/library/:id/assets` — one accepted file. */
+export const avatarImportResultFixture: AvatarImportResultDto = {
+  results: [
+    {
+      asset: {
+        id: 'avat-3',
+        library_item_id: 'avli-1',
+        content_sha256:
+          '37b2b9b6f1b3d5f7f0b0d5c2a1e9f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0',
+        kind: 'still',
+        path: 'avatar-library/37/b2/37b2b9b6f1b3d5f7f0b0d5c2a1e9f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0.png',
+        byte_size: 48123,
+        mime: 'image/png',
+        width: 1024,
+        height: 1024,
+        duration_ms: null,
+        flags_json: '{"usable":true}',
+        created_at: '2026-11-22T10:00:00Z',
+        updated_at: '2026-11-22T10:00:00Z',
+        deleted_at: null,
+      },
+      filename: 'neutral.png',
+      usable: true,
+      warnings: [],
+      flags: { usable: true },
+    },
+  ],
+  poster_asset_id: 'avat-1',
+  thumb_asset_id: 'avat-2',
+};
+
+/** `POST /api/avatar/library/install-bundle` — idempotent `.sba` install. */
+export const avatarBundleInstallResultFixture: AvatarBundleInstallResultDto = {
+  item: {
+    ...avatarLibraryItemFixture,
+    id: 'avli-2',
+    provenance_json:
+      '{"source":"marketplace","bundle_sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}',
+    poster_asset_id: 'avat-4',
+    thumb_asset_id: 'avat-5',
+  },
+  already_installed: false,
+  bundle_sha256: '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08',
+  assets_imported: 3,
+  assets_reused: 0,
+  warnings: [],
+};
+
+/**
+ * `GET /api/avatar/entities/:id/state` — the stage's snapshot-replay seed.
+ * Not part of the engine's canonical fixture manifest (it answers live
+ * cognition state), so it is declared here for the avatar-service tests.
+ */
+export const avatarStateFixture: AvatarStateDto = {
+  entity_id: 'ent-1',
+  current_expression: {
+    emotional_state: 'calm',
+    facial_expression: 'soft_smile',
+    expression_key: 'neutral',
+    expression_set: 'character',
+    source: 'turn',
+    entity_id: 'ent-1',
+  },
+  active_appearance: avatarAppearanceFixture,
+  available_appearances: [avatarAppearanceFixture],
+  expression_set_ref: {
+    set: 'character',
+    registry: true,
+    presences: [{ plugin_id: 'soulbits.app.ui', expressions: 0, stances: 0 }],
+  },
+};
+
+/** `GET /api/avatar/entities/:id/expression-set` — REST preload fallback. */
+export const avatarExpressionSetFixture: AvatarExpressionSetDto = {
+  entity_id: 'ent-1',
+  plugin_id: 'soulbits.app.ui',
+  effective_set: {
+    expressions: [{ key: 'neutral', source: 'core' }],
+    stances: [{ key: 'idle', source: 'core' }],
+  },
+  merge_note: [],
+};
+
 /**
  * Every fixture keyed by the `fixture` field of a
  * {@link import('../engineContract').ContractEndpoint}. The loopback smoke uses
@@ -1186,4 +1363,14 @@ export const CONTRACT_FIXTURES: Record<string, unknown> = {
   engineLogLevelOk: engineLogLevelOkFixture,
   outreachNotificationEvent: outreachNotificationEventFixture,
   outreachNotificationLiveEvent: outreachNotificationLiveEventFixture,
+  // Avatar (contract 1.14.0)
+  avatarLibraryItem: avatarLibraryItemFixture,
+  avatarLibraryPage: avatarLibraryPageFixture,
+  avatarAppearance: avatarAppearanceFixture,
+  avatarAppearanceList: avatarAppearanceListFixture,
+  avatarManifest: avatarManifestFixture,
+  avatarImportResult: avatarImportResultFixture,
+  avatarBundleInstallResult: avatarBundleInstallResultFixture,
+  avatarState: avatarStateFixture,
+  avatarExpressionSet: avatarExpressionSetFixture,
 };

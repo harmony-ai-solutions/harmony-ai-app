@@ -23,6 +23,14 @@ import type {
   ParticipantBroadcastPolicy,
   RoutedUtterance,
 } from './participantBroadcastPolicy';
+import { avatarStageActions } from '../store/avatarStageStore';
+import {
+  APP_AVATAR_PLUGIN_ID,
+  buildRegisterPayloads,
+  parseAvatarEngineEvent,
+} from './avatar/avatarStageEvents';
+import { getEntityAvatarState } from './avatar/avatarService';
+import type { AvatarStateSnapshot } from '@soulbitsai/avatar-stage';
 
 const log = createLogger('[EntitySessionService]');
 
@@ -2189,8 +2197,134 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
         log.warn(`Received unexpected SET_REPLY_MODE from server for entity ${entityId} in interaction ${interactionId} — dropping event (server should not broadcast SET_REPLY_MODE)`);
         break;
 
+      // ── Avatar stage wiring (avatar feature 5-1) ───────────────────────
+      // Five engine event types feed the avatar stage. The parsing rules live
+      // in `services/avatar/avatarStageEvents.ts` (pure, desktop-parity), the
+      // side effects here: store cache + the dispatch-queue seam, and the
+      // register handshake answer on the delivering socket.
+      case 'AI_EXPRESSION_UPDATE':
+      case 'APPEARANCE_UPDATE':
+      case 'EXPRESSION_SET':
+      case 'AVATAR_V1_REQUEST_CAPABILITIES':
+      case 'AVATAR_V1_PRESENCE_REJECTED':
+        await this.handleAvatarEngineEvent(entityId, event, connectionId);
+        break;
+
       default:
         log.debug(`Unhandled entity event type: ${event.event_type}`);
+    }
+  }
+
+  /**
+   * Route one avatar engine event (avatar feature 5-1, desktop 4-1 parity).
+   *
+   * `AI_EXPRESSION_UPDATE` → store chip feed + stage event;
+   * `APPEARANCE_UPDATE`    → stage event + forced snapshot refresh (the engine
+   *                          just changed what `…/state` says);
+   * `EXPRESSION_SET`       → stage vocabulary preload;
+   * `AVATAR_V1_REQUEST_CAPABILITIES` → answer with the register payloads when
+   *                          the bound appearance DECLARES its key list (the
+   *                          literal `"null"` means "every profile key" — those
+   *                          keys are not on the wire, so the presence stays
+   *                          silent and the engine keeps owning the set);
+   * `AVATAR_V1_PRESENCE_REJECTED` → diagnostic only (a newer session claimed
+   *                          this plugin id).
+   *
+   * Never throws into the socket path: a malformed payload is logged and
+   * dropped, exactly like the desktop host.
+   */
+  private async handleAvatarEngineEvent(
+    entityId: string,
+    event: any,
+    connectionId?: string,
+  ): Promise<void> {
+    const type = typeof event?.event_type === 'string' ? event.event_type : '';
+    const targetEntityId =
+      typeof event?.payload?.entity_id === 'string' && event.payload.entity_id !== ''
+        ? event.payload.entity_id
+        : entityId;
+    const plan = parseAvatarEngineEvent(type, event?.payload, Date.now());
+    if (!plan) {
+      log.warn(`Avatar event ${type} for ${entityId} had an unusable payload — dropped`);
+      return;
+    }
+
+    switch (plan.kind) {
+      case 'expression':
+        avatarStageActions.setEntityExpression(targetEntityId, plan.payload);
+        avatarStageActions.dispatchStageEvent(targetEntityId, plan.stageEvent);
+        break;
+
+      case 'appearance': {
+        avatarStageActions.dispatchStageEvent(targetEntityId, plan.stageEvent);
+        // The engine repointed the binding: refresh the cached snapshot so the
+        // mode pill's appearance count and the next mount agree with it.
+        try {
+          await avatarStageActions.ensureAvatarState(
+            targetEntityId,
+            getEntityAvatarState,
+            { force: true },
+          );
+        } catch (error) {
+          log.warn(`Avatar snapshot refresh after APPEARANCE_UPDATE failed: ${String(error)}`);
+        }
+        break;
+      }
+
+      case 'expression-set':
+        avatarStageActions.setEntityExpressionSet(targetEntityId, event?.payload);
+        avatarStageActions.dispatchStageEvent(targetEntityId, plan.stageEvent);
+        break;
+
+      case 'request-capabilities': {
+        const requestEntityId = plan.entityId || targetEntityId;
+        let snapshot: AvatarStateSnapshot | undefined =
+          avatarStageActions.getState().snapshotCache[requestEntityId];
+        if (!snapshot) {
+          try {
+            snapshot =
+              (await avatarStageActions.ensureAvatarState(
+                requestEntityId,
+                getEntityAvatarState,
+              )) ?? undefined;          } catch (error) {
+            log.warn(`Avatar state fetch for register handshake failed: ${String(error)}`);
+          }
+        }
+        const register = buildRegisterPayloads(snapshot ?? null, APP_AVATAR_PLUGIN_ID);
+        if (register.messages.length === 0) {
+          log.debug(
+            `Avatar register skipped for ${requestEntityId} (${register.reason}) — staying silent`,
+          );
+          break;
+        }
+        if (!connectionId) {
+          log.warn(`Avatar register for ${requestEntityId} has no delivering socket — dropped`);
+          break;
+        }
+        for (const message of register.messages) {
+          await this.connectionManager.sendEvent(connectionId, {
+            event_id: this.generateEventId(),
+            event_type: message.eventType,
+            status: 'NEW',
+            payload: message.payload,
+          });
+        }
+        log.info(
+          `Avatar register answered for ${requestEntityId} as ${register.pluginId} ` +
+            `(${register.messages.length} message(s), set "${register.expressionSet}")`,
+        );
+        break;
+      }
+
+      case 'presence-rejected':
+        log.warn(
+          `Avatar presence ${plan.pluginId || '?'} rejected for ${plan.entityId || targetEntityId}: ` +
+            `${plan.reason || 'no reason given'}`,
+        );
+        break;
+
+      default:
+        break;
     }
   }
 

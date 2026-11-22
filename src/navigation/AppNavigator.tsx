@@ -29,6 +29,7 @@ import { AppearanceSettingsScreen } from '../screens/settings/AppearanceSettings
 import { ProvidersScreen } from '../screens/settings/ProvidersScreen';
 import { PersonaListScreen } from '../screens/settings/PersonaListScreen';
 import { VoiceInputScreen } from '../screens/settings/VoiceInputScreen';
+import { AvatarSettingsScreen } from '../screens/settings/AvatarSettingsScreen';
 import { DesktopSyncScreen } from '../screens/settings/DesktopSyncScreen';
 import { BackupSettingsScreen } from '../screens/settings/BackupSettingsScreen';
 import { RestoreOnboardingScreen } from '../screens/setup/RestoreOnboardingScreen';
@@ -139,6 +140,7 @@ export type RootStackParamList = {
    *  input): switch/create/disable the linked config, then dive into the
    *  ModuleConfigEdit detail editor. */
   VoiceInput: undefined;
+  AvatarSettings: undefined;
   /** Providers — the shared provider-account management surface (6-2). */
   Providers: undefined;
   /** Desktop sync — the changeset-v1 desktop↔phone sync config + status
@@ -262,6 +264,7 @@ export const AppNavigator: React.FC<AppNavigatorProps> = ({
           <Stack.Screen name="AppearanceSettings" component={AppearanceSettingsScreen} />
           <Stack.Screen name="PersonaList" component={PersonaListScreen} />
           <Stack.Screen name="VoiceInput" component={VoiceInputScreen} />
+          <Stack.Screen name="AvatarSettings" component={AvatarSettingsScreen} />
           <Stack.Screen name="Providers" component={ProvidersScreen} />
           <Stack.Screen name="DesktopSync" component={DesktopSyncScreen} />
           <Stack.Screen name="BackupSettings" component={BackupSettingsScreen} />

@@ -1,0 +1,349 @@
+import { B as BRIDGE_ENVELOPE_VERSION, S as StageEvent, V as Viseme, A as AvatarStageState, a as StageWarning, b as AvatarStateSnapshot } from './reducer-NZ80pHVJ.js';
+export { c as ActiveDyad, d as AiExpressionUpdateEvent, e as AppearancePreview, f as AppearanceUpdateEvent, g as AppearanceUpdatePayload, h as AvatarPresenceRejectedEvent, i as AvatarRegisterEvent, j as AvatarRequestCapabilitiesEvent, C as CANONICAL_VISEMES, k as CharacterAppearanceSync, l as CharacterExpressionPayload, E as ENGINE_EVENT_TYPE, m as EffectiveSet, n as EffectiveSetEntry, o as EngineEventType, p as EntityUtteranceEditEvent, q as EntityUtteranceEvent, r as EnvelopeOptions, s as ExpressionSetEvent, t as ExpressionSetPayload, u as ExpressionSetRef, H as HostPlaybackEvent, v as HostVisemeEvent, I as InitialStateOptions, M as MouthCompositeHooks, w as MouthFrame, x as MouthWriteGuard, N as NEUTRAL_EXPRESSION_KEY, P as PresenceRejectedPayload, y as PresenceSummary, R as RegisterEntryPayload, z as RegisterPayload, D as RequestCapabilitiesPayload, F as RmsOptions, G as STAGE_EVENT_TYPES, J as STAGE_LOCAL_EVENT_TYPE, K as SnapshotEvent, L as StageAppearanceState, O as StageEventBase, Q as StageEventType, T as StageExpressionState, U as StageLocalEventType, W as StageSpeakingState, X as StageState, Y as StageVocabulary, Z as StageWarningCode, _ as SttSpeechEvent, $ as TopEmotionEntry, a0 as TypingIndicatorEvent, a1 as TypingIndicatorPayload, a2 as UtterancePayload, a3 as VISEME_ALIASES, a4 as VRM1_FALLBACK_OF_VISEME, a5 as VRM1_PRESET_OF_VISEME, a6 as VRM1_VISEME_PRESETS, a7 as VisemeOrderError, a8 as Vrm1VisemePreset, a9 as applySnapshot, aa as compositeVisemesLast, ab as createInitialState, ac as createMouthWriteGuard, ad as envelopeFromLevels, ae as envelopeStep, af as fromEngineEvent, ag as isStageEvent, ah as isStageEventType, ai as isViseme, aj as normalizeViseme, ak as parseKeyList, al as reduce, am as reduceAll, an as rmsAmplitude, ao as toVrm1Preset } from './reducer-NZ80pHVJ.js';
+import { A as AppearanceManifest, S as StageMountTarget, a as StageAdapter } from './adapter-DQvyGXEw.js';
+export { b as AdapterCreateOptions, D as DuplicateAdapterError, K as KnownStageVariant, R as RegisterAdapterOptions, d as STAGE_VARIANTS, e as StageAdapterFactory, f as TRANSITION_BUDGETS, g as TRANSITION_BUDGET_RANGE, h as TransitionBudgetName, c as TransitionOptions, T as TransitionReason, i as getAdapterFactory, j as hasAdapter, l as listAdapterVariants, r as registerAdapter, k as resetAdapterRegistry, m as resolveTransitionMs, u as unregisterAdapter } from './adapter-DQvyGXEw.js';
+export { A as AvatarUserPreferences, C as CAPABILITY_FLAGS, a as CAPABILITY_FLAG_IDS, b as CapabilityFlag, c as CapabilityFlagDefinition, d as CapabilityFlagPhase, D as DEFAULT_STAGE_MODE, M as MODE_SWITCHER_CONTEXTS, e as ModeSwitcherContext, f as ModeSwitcherInputs, g as ModeSwitcherState, S as STAGE_MODES, h as STAGE_MODE_ENTRIES, i as STAGE_TRANSITION_ACTIONS, j as StageHandle, k as StageHost, l as StageMode, m as StageModeEntry, n as StageModeInputs, o as StageModeResolution, p as StageModeResolutionReason, q as StageTransitionAction, r as StoredStageModePreference, s as capabilityFlagsForMode, t as getCapabilityFlag, u as isCapabilityFlag, v as isStageMode, w as requiresStageInstance, x as resolveModeSwitcher, y as resolveStageMode, z as resolveStageModeDetailed, B as stageTransitionAction } from './modes-B5jaMbnD.js';
+
+/**
+ * RN <-> WebView bridge protocol.
+ *
+ * Both directions use `window.postMessage` JSON envelopes:
+ *
+ *   host  -> stage : `stage/event` (engine events, host viseme/playback), `host/clock`
+ *   stage -> host  : `stage/ready`, `stage/state`, `host/clock` (clock request)
+ *
+ * Envelope invariants:
+ *   - `v: 1` on every envelope (forward compatibility; unknown versions are
+ *     rejected by the decoder, never crashed on).
+ *   - Events keep the engine's snake_case payload tags verbatim; envelope-level
+ *     fields are camelCase (`requestId`, `replyTo`) and `t` is host-clock ms.
+ *   - Batching flushes at most 60 Hz, keeps one envelope per channel
+ *     (latest-wins) and coalesces the viseme channel into a single envelope
+ *     whose amplitude is the window peak.
+ */
+
+/** Envelope discriminator values. */
+declare const BRIDGE_MESSAGE_TYPE: {
+    /** host -> stage: one stage/engine event. */
+    readonly STAGE_EVENT: "stage/event";
+    /** stage -> host: render telemetry projection. */
+    readonly STAGE_STATE: "stage/state";
+    /** stage -> host: handshake, adapter mounted and first frame rendered. */
+    readonly STAGE_READY: "stage/ready";
+    /** host -> stage (and stage -> host as a query) shared-clock message. */
+    readonly HOST_CLOCK: "host/clock";
+};
+type BridgeMessageType = (typeof BRIDGE_MESSAGE_TYPE)[keyof typeof BRIDGE_MESSAGE_TYPE];
+interface EnvelopeBase {
+    v: typeof BRIDGE_ENVELOPE_VERSION;
+    /** Monotonic sequence number, set by the batcher. */
+    seq?: number;
+    /** Host-clock ms attached by whoever sent the envelope. */
+    t?: number;
+}
+/** `stage/event` — one event for the reducer. */
+interface StageEventEnvelope extends EnvelopeBase {
+    type: "stage/event";
+    event: StageEvent;
+}
+/**
+ * The wire projection of `AvatarStageState`. Stage -> host only (one-way
+ * telemetry); the host rebuilds real state by replaying events/snapshots.
+ */
+interface WireStageState {
+    entity_id: string | null;
+    expression_key: string;
+    expression_set: string | null;
+    expression_source: string | null;
+    stance_key: string | null;
+    appearance_binding_id: string | null;
+    speaking: {
+        active: boolean;
+        amplitude: number;
+        viseme: Viseme | null;
+    };
+    listening: boolean;
+    thinking: boolean;
+    last_event_at: number | null;
+    warnings: number;
+}
+/** `stage/state` — render telemetry. */
+interface StageStateEnvelope extends EnvelopeBase {
+    type: "stage/state";
+    state: WireStageState;
+}
+/** `stage/ready` — handshake after mount + first frame. */
+interface StageReadyEnvelope extends EnvelopeBase {
+    type: "stage/ready";
+    variant: string;
+    manifestId: string | null;
+    transitionMs: number;
+}
+/**
+ * `host/clock` — the shared clock.
+ *
+ * The host sends `{v, type: "host/clock", t: hostNow}` on init and on request.
+ * The stage answers by computing `offset = hostNow - now()`, so stage events can
+ * be timestamped in the host's clock domain. A stage->host query carries a
+ * `requestId` and no `t`; the host should reply with `replyTo: requestId`.
+ */
+interface HostClockEnvelope extends EnvelopeBase {
+    type: "host/clock";
+    /** Host clock reading. Required on host -> stage messages. */
+    t?: number;
+    /** Stage -> host query id. */
+    requestId?: string;
+    /** Host -> stage: answers `requestId`. */
+    replyTo?: string;
+    /** Optional measured round trip; half of it compensates the offset. */
+    roundTripMs?: number;
+}
+/** Every bridge envelope. */
+type BridgeEnvelope = StageEventEnvelope | StageStateEnvelope | StageReadyEnvelope | HostClockEnvelope;
+type BridgeEnvelopeType = BridgeEnvelope["type"];
+/** Result of decoding an inbound frame. */
+type DecodeResult = {
+    ok: true;
+    envelope: BridgeEnvelope;
+} | {
+    ok: false;
+    error: string;
+};
+/** Serialize an envelope (`window.postMessage` takes a string in both hosts). */
+declare function encodeEnvelope(envelope: BridgeEnvelope): string;
+/**
+ * Decode one inbound frame. Never throws: malformed JSON, an unknown version or
+ * an unknown `type` returns `{ok: false, error}` so the host can log-and-drop.
+ */
+declare function decodeEnvelope(raw: string | unknown): DecodeResult;
+/**
+ * Project state for the wire. Warnings collapse to a count: the host already
+ * received each one through `onWarning`.
+ */
+declare function toWireState(state: AvatarStageState): WireStageState;
+/**
+ * Batching channels. Latest-wins per channel; the viseme channel coalesces
+ * (one envelope per flush window, carrying the window's peak amplitude).
+ */
+declare const BRIDGE_CHANNEL: {
+    readonly EXPRESSION: "expression";
+    readonly APPEARANCE: "appearance";
+    readonly VISEME: "viseme";
+    readonly STATE: "state";
+    readonly CONTROL: "control";
+};
+type BridgeChannel = (typeof BRIDGE_CHANNEL)[keyof typeof BRIDGE_CHANNEL];
+/** Which channel an envelope belongs to. */
+declare function channelOf(envelope: BridgeEnvelope): BridgeChannel;
+/** Drop policy applied when a channel already holds an envelope. */
+type DropPolicy = "latest-wins" | "coalesce-viseme";
+/** Options for `createBridgeBatcher`. */
+interface BridgeBatcherOptions {
+    /** Minimum gap between flushes. Default `1000/60` (≤60 Hz). */
+    minIntervalMs?: number;
+    /** Clock. Defaults to `Date.now`. */
+    now?: () => number;
+    /** Max envelopes emitted per flush. Default 16 (five channels ⇒ never hit). */
+    maxEnvelopesPerFlush?: number;
+    /** Called for every envelope discarded by the flush budget. */
+    onDrop?: (envelope: BridgeEnvelope) => void;
+}
+/** Batcher statistics (`dropped` = discarded by the flush budget). */
+interface BridgeBatcherStats {
+    enqueued: number;
+    flushed: number;
+    /** Envelopes replaced by the latest-wins/coalesce policy. */
+    coalesced: number;
+    /** Envelopes discarded by `maxEnvelopesPerFlush`. */
+    dropped: number;
+}
+/** The batching queue. */
+interface BridgeBatcher {
+    enqueue(envelope: BridgeEnvelope): void;
+    /** Flush if the rate window elapsed (or `force`). Returns what was emitted. */
+    flush(options?: {
+        now?: number;
+        force?: boolean;
+    }): BridgeEnvelope[];
+    /** Is a flush due at `now`? */
+    due(now?: number): boolean;
+    /** Pending envelopes by channel (in flush order). */
+    pending(): BridgeEnvelope[];
+    pendingCount(): number;
+    stats(): BridgeBatcherStats;
+    clear(): void;
+}
+/** Default flush interval: 60 Hz. */
+declare const DEFAULT_BRIDGE_INTERVAL_MS: number;
+/**
+ * Create a batching queue.
+ *
+ * Backpressure model: a channel holds at most one envelope. A newer envelope
+ * replaces the pending one (`coalesced++`), which is the designed drop policy —
+ * a stage that cannot keep up renders the newest pose, never a backlog. The
+ * viseme channel additionally merges amplitude as the window peak, so a fast
+ * lip-sync source never loses a syllable's loudest frame.
+ */
+declare function createBridgeBatcher(options?: BridgeBatcherOptions): BridgeBatcher;
+/** Stage-side clock handshake state. */
+interface HostClock {
+    /** `hostNow - stageNow` in ms; `null` before the handshake. */
+    offsetMs: number | null;
+    /** Has a handshake been applied? */
+    synced: boolean;
+    /**
+     * Apply an inbound `host/clock`. Returns the resulting offset (or `null` when
+     * the envelope carries no host reading, i.e. it is a query, not a handshake).
+     */
+    apply(envelope: HostClockEnvelope): number | null;
+    /** Stage timestamp -> host clock domain (null before the handshake). */
+    toHostClock(stageMs: number): number | null;
+    /** Host timestamp -> stage clock domain (null before the handshake). */
+    toStageClock(hostMs: number): number | null;
+    /** Build the stage -> host query (`{v, type:"host/clock", requestId}`). */
+    request(requestId?: string): HostClockEnvelope;
+    /** Reset (stage teardown). */
+    reset(): void;
+}
+/** Options for `createHostClock`. */
+interface HostClockOptions {
+    /** Stage clock (performance.now / Date.now). Defaults to `Date.now`. */
+    now?: () => number;
+}
+/**
+ * Create the stage side of the shared clock.
+ *
+ * `offset = hostNow - stageNow` at handshake (the plan's formula). When the host
+ * reports a measured round trip, half of it is added to compensate one-way
+ * latency: `offset = hostNow + rtt/2 - stageNow`.
+ */
+declare function createHostClock(options?: HostClockOptions): HostClock;
+/** Build a `host/clock` handshake envelope (host side). */
+declare function hostClockHandshake(hostNow: number, replyTo?: string): HostClockEnvelope;
+
+/**
+ * Stage orchestration: fetch the manifest, instantiate the registered adapter,
+ * feed reducer output at rAF cadence, expose `dispatch()` / `snapshot()`.
+ *
+ * Everything is injected (clock, scheduler, fetch), so the core runs in a
+ * WebView, in Node tests, and inside a timer-driven fallback with no host APIs.
+ *
+ * Frame order per tick (this is the viseme-compositing-last guarantee at the
+ * orchestration level):
+ *
+ *   1. drain queued events through the pure reducer
+ *   2. `adapter.transition(state, {crossfadeMs, reason})` when pose changed
+ *   3. `adapter.update(state, dtMs)`            — pose/body only
+ *   4. `adapter.setSpeaking(viseme, amplitude)` — mouth wins, last
+ */
+
+/** Error codes `createStage` / `Stage` raise. */
+type StageErrorCode = "adapter_not_registered" | "manifest_fetch_failed" | "manifest_invalid" | "manifest_variant_mismatch" | "mount_failed" | "adapter_failed" | "destroyed";
+/** Typed stage error (no host APIs, works in every runtime). */
+declare class StageError extends Error {
+    readonly code: StageErrorCode;
+    constructor(code: StageErrorCode, message: string, options?: {
+        cause?: unknown;
+    });
+}
+/** Minimal fetch shape, injected (RN bridge injects a shim; desktop uses window.fetch). */
+interface StageFetchResponse {
+    ok: boolean;
+    status: number;
+    json(): Promise<unknown>;
+}
+/** Injected fetch. */
+type StageFetchLike = (url: string) => Promise<StageFetchResponse>;
+/**
+ * Injected frame scheduler. Receives the frame callback and returns its cancel
+ * function. `createStage` supplies a rAF scheduler when `requestAnimationFrame`
+ * exists and a `setTimeout(16ms)` fallback otherwise.
+ */
+type FrameScheduler = (callback: () => void) => () => void;
+/** Options for `createStage`. */
+interface CreateStageOptions {
+    /** Registered variant id (`"sheet"`, `"rive"`, `"vrm"`, …). */
+    variant: string;
+    /** Manifest inline (host already fetched it). Wins over `manifestUrl`. */
+    manifest?: AppearanceManifest;
+    /** Manifest URL; fetched through `fetchImpl`. */
+    manifestUrl?: string;
+    /** Mount target; when omitted the host calls `stage.mount(target)` later. */
+    canvas?: StageMountTarget;
+    /** Injected fetch (defaults to `globalThis.fetch` when present). */
+    fetchImpl?: StageFetchLike;
+    /** Crossfade budget in ms (host class budgets: 300 desktop / 200 phone / 0 reduced-motion). */
+    transitionMs?: number;
+    /** Host class shorthand for `transitionMs`. */
+    transitionBudget?: "desktop" | "phone" | "reducedMotion";
+    /** `prefers-reduced-motion`: forces a 0 ms budget. */
+    reducedMotion?: boolean;
+    /** Host clock in ms. Defaults to `Date.now`. */
+    now?: () => number;
+    /** Frame scheduler. Defaults to rAF, then a 16 ms timer fallback. */
+    scheduler?: FrameScheduler;
+    /** Start the frame loop immediately (default `false`; hosts call `start()`). */
+    autoStart?: boolean;
+    /** Variant-owned adapter options, passed through verbatim. */
+    adapterOptions?: Record<string, unknown>;
+    /** Seed state (e.g. a snapshot already reduced by the host). */
+    initialState?: AvatarStageState;
+    /** Called after every tick whose state changed. */
+    onState?: (state: AvatarStageState, previous: AvatarStageState) => void;
+    /** Called once per new (deduplicated) warning. */
+    onWarning?: (warning: StageWarning) => void;
+    /** Called when the adapter throws during a tick (the loop then stops). */
+    onError?: (error: unknown) => void;
+}
+/** The stage handle returned by `createStage`. */
+interface Stage {
+    readonly variant: string;
+    readonly adapter: StageAdapter;
+    /** Crossfade budget resolved at creation. */
+    readonly transitionMs: number;
+    /** Current state (immutable; reducer returns new objects). */
+    getState(): AvatarStageState;
+    /** Current state — alias used by snapshot-replay callers. */
+    snapshot(): AvatarStageState;
+    /** Queue an engine/host event; applied on the next tick. */
+    dispatch(event: StageEvent): void;
+    /** Queue several events in order. */
+    dispatchAll(events: readonly StageEvent[]): void;
+    /** Replay seed from `GET /api/avatar/entities/:id/state`. */
+    applySnapshot(snapshot: AvatarStateSnapshot): void;
+    /**
+     * Advance one frame: drain events, transition, update, then speak. Call from
+     * the host loop when `start()` is not used (tests / manual cadence).
+     */
+    tick(nowMs?: number): void;
+    /** Begin the injected frame loop. */
+    start(): void;
+    /** Stop the frame loop (state and adapter survive). */
+    stop(): void;
+    /** Is the frame loop running? */
+    isRunning(): boolean;
+    /** Mount (or re-mount) the adapter on a target. */
+    mount(target: StageMountTarget): Promise<void>;
+    /**
+     * Convenience for the host lip-sync path: queue a `host/viseme` event.
+     * `viseme` may be any known alias; unknown names collapse to `null`.
+     */
+    setSpeaking(viseme: string | null, amplitude?: number): void;
+    /** Swap appearance through the adapter (and remember the manifest). */
+    loadAppearance(manifest: AppearanceManifest): Promise<void>;
+    /** Fetch a manifest, then `loadAppearance`. */
+    loadAppearanceUrl(url: string): Promise<AppearanceManifest>;
+    /** The manifest currently loaded (null before the first load). */
+    getManifest(): AppearanceManifest | null;
+    /** Stop, release the adapter. Idempotent. */
+    destroy(): void;
+}
+/** Default scheduler: rAF when it exists, otherwise a 16 ms timer. */
+declare function defaultFrameScheduler(): FrameScheduler;
+/**
+ * Create a stage. Async because the manifest may need fetching and the adapter's
+ * `mount`/`loadAppearance` may be async.
+ */
+declare function createStage(options: CreateStageOptions): Promise<Stage>;
+
+export { AppearanceManifest, AvatarStageState, AvatarStateSnapshot, BRIDGE_CHANNEL, BRIDGE_ENVELOPE_VERSION, BRIDGE_MESSAGE_TYPE, type BridgeBatcher, type BridgeBatcherOptions, type BridgeBatcherStats, type BridgeChannel, type BridgeEnvelope, type BridgeEnvelopeType, type BridgeMessageType, type CreateStageOptions, DEFAULT_BRIDGE_INTERVAL_MS, type DecodeResult, type DropPolicy, type FrameScheduler, type HostClock, type HostClockEnvelope, type HostClockOptions, type Stage, StageAdapter, StageError, type StageErrorCode, StageEvent, type StageEventEnvelope, type StageFetchLike, type StageFetchResponse, StageMountTarget, type StageReadyEnvelope, type StageStateEnvelope, StageWarning, Viseme, type WireStageState, channelOf, createBridgeBatcher, createHostClock, createStage, decodeEnvelope, defaultFrameScheduler, encodeEnvelope, hostClockHandshake, toWireState };

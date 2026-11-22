@@ -1,0 +1,57 @@
+{
+  "name": "@soulbitsai/avatar-stage",
+  "version": "0.1.0",
+  "description": "Framework-free avatar stage core: engine event reducer, adapter registry, viseme model and the RN <-> WebView bridge protocol.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "sideEffects": [
+    "./dist/adapters/sheet/index.js",
+    "./dist/adapters/sheet/index.cjs"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./package.json": "./package.json",
+    "./testdata": {
+      "import": {
+        "types": "./dist/testdata.d.ts",
+        "default": "./dist/testdata.js"
+      },
+      "require": {
+        "types": "./dist/testdata.d.cts",
+        "default": "./dist/testdata.cjs"
+      }
+    },
+    "./adapters/sheet": {
+      "import": {
+        "types": "./dist/adapters/sheet/index.d.ts",
+        "default": "./dist/adapters/sheet/index.js"
+      },
+      "require": {
+        "types": "./dist/adapters/sheet/index.d.cts",
+        "default": "./dist/adapters/sheet/index.cjs"
+      }
+    }
+  },
+  "keywords": [
+    "avatar",
+    "soulbits",
+    "viseme",
+    "stage",
+    "webview"
+  ]
+}

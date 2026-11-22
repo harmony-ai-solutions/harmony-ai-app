@@ -61,6 +61,7 @@ const DRIVERS: Record<string, () => Promise<unknown>> = {
   'characterProfiles.get': () => engineApiClient.getCharacterProfile('prof-1'),
   'characterProfiles.images': () => engineApiClient.listCharacterImages('prof-1'),
   'characterProfiles.favorite': () => engineApiClient.setCharacterProfileFavorite('prof-1', true),
+  'avatarLibrary.manifest': () => engineApiClient.getAvatarManifest('avli-1'),
   'moduleConfigs.list': () => engineApiClient.listModuleConfigs('tts'),
   'moduleConfigs.ttsEmbedSpeaker': () =>
     engineApiClient.embedSpeaker({ provider: 'soulbitscloud', input_audio: 'UklGRg==' }),

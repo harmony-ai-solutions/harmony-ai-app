@@ -1,0 +1,40 @@
+{
+  "mode": {
+    "chat-only": "Chat",
+    "side-by-side": "Split",
+    "fullscreen": "Call"
+  },
+  "stage": {
+    "loading": "Summoning avatar…",
+    "unavailable": "Avatar unavailable"
+  },
+  "addAppearance": "Add appearance",
+  "hud": {
+    "exit": "Leave call mode",
+    "showTranscript": "Show transcript",
+    "hideTranscript": "Hide transcript"
+  },
+  "capability": {
+    "camera": "Camera",
+    "realtime-chat-in-fullscreen": "Realtime chat",
+    "comingLater": "coming in a later update",
+    "comingInPhase": "coming in phase {{phase}}"
+  },
+  "settings": {
+    "title": "Avatars",
+    "rowLabel": "Avatars",
+    "rowCaption": "Animated avatar stage in chat",
+    "avatarsOff": "Turn avatars off",
+    "avatarsOffHint": "Forces every chat back to the plain text view. Your per-character mode choices are remembered.",
+    "perEntityTitle": "Character modes",
+    "perEntityHint": "Your chosen view mode per character. With no choice stored a chat stays chat-only.",
+    "noCharacters": "No characters yet.",
+    "appearancesCount": "{{count}} appearance",
+    "appearancesCount_plural": "{{count}} appearances",
+    "noAppearances": "No appearance bound",
+    "modeChatOnly": "Chat only",
+    "modeSideBySide": "Split (avatar above chat)",
+    "modeFullscreen": "Call mode (fullscreen avatar)",
+    "modeFor": "View mode for {{name}}"
+  }
+}

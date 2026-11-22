@@ -112,3 +112,14 @@ android/gradle-secrets.*.properties
 # dropped into ios/Frameworks/ by the owner — task 4-2 owner gate; never committed)
 /ios/Frameworks/*.xcframework
 /ios/Frameworks/*.framework
+
+# Vendored avatar packages (avatar feature 5-1): the committed BUILT dist IS the
+# artifact we ship (the packages are unpublished, so `vendor/@soulbitsai/` holds
+# the built copies). Keep these negations if a `dist/` rule is ever added.
+!vendor/@soulbitsai/avatar-stage/dist/
+!vendor/@soulbitsai/avatar-profile-client/dist/
+
+# Generated avatar stage WebView bundle (scripts/build-stage-assets.cjs).
+# Both platform outputs are build artifacts produced by `npm run build:stage-assets`
+# (wired into preandroid/preios); the sources live in `stage-web/`.
+/ios/StageAssets/
