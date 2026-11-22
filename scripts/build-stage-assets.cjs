@@ -46,8 +46,65 @@ const STAGE_WEB_DIR = path.join(APP_ROOT, 'stage-web');
 const VENDOR_STAGE_DIR = path.join(APP_ROOT, 'vendor', '@soulbitsai', 'avatar-stage');
 const VENDOR_DIST = path.join(VENDOR_STAGE_DIR, 'dist');
 
-const ANDROID_OUT = path.join(APP_ROOT, 'android', 'app', 'src', 'main', 'assets', 'stage');
-const IOS_OUT = path.join(APP_ROOT, 'ios', 'StageAssets');
+const ANDROID_OUT =
+  process.env.STAGE_ASSETS_ANDROID_OUT ||
+  path.join(APP_ROOT, 'android', 'app', 'src', 'main', 'assets', 'stage');
+const IOS_OUT =
+  process.env.STAGE_ASSETS_IOS_OUT || path.join(APP_ROOT, 'ios', 'StageAssets');
+
+/** The lazy Rive runtime shim aliased in place of the peer's bare import. */
+const RIVE_SHIM = path.join(STAGE_WEB_DIR, 'rive-runtime-loader.js');
+
+/** The optional peer runtime package (installed as an APP dependency). */
+const RIVE_PACKAGE_DIR = path.join(
+  APP_ROOT,
+  'node_modules',
+  '@rive-app',
+  'canvas-advanced',
+);
+
+/** Files the stage bundle emits without Rive. */
+const BASE_STAGE_FILES = Object.freeze(['index.html', 'stage.js']);
+
+/** Extra files a Rive-capable stage bundle emits (phase 6-2). */
+const RIVE_STAGE_FILES = Object.freeze([
+  'rive-runtime.js',
+  'rive.wasm',
+  'rive_fallback.wasm',
+]);
+
+/**
+ * Locate the installed Rive peer package.
+ *
+ * @param {string} [appRoot]
+ * @returns {{dir: string, entry: string, wasm: string, fallbackWasm: string}|null}
+ */
+function resolveRivePackage(appRoot = APP_ROOT) {
+  const dir = path.join(appRoot, 'node_modules', '@rive-app', 'canvas-advanced');
+  const entry = path.join(dir, 'canvas_advanced.mjs');
+  const wasm = path.join(dir, 'rive.wasm');
+  const fallbackWasm = path.join(dir, 'rive_fallback.wasm');
+  if (
+    !fs.existsSync(entry) ||
+    !fs.existsSync(wasm) ||
+    !fs.existsSync(fallbackWasm)
+  ) {
+    return null;
+  }
+  return { dir, entry, wasm, fallbackWasm };
+}
+
+/**
+ * The file list a build emits (exported for the build-script unit test).
+ *
+ * @param {{rive?: boolean}} [options]
+ * @returns {string[]}
+ */
+function stageAssetFileNames({ rive = false } = {}) {
+  return [...BASE_STAGE_FILES, ...(rive ? RIVE_STAGE_FILES : [])];
+}
+
+module.exports = { resolveRivePackage, stageAssetFileNames };
 
 const argv = process.argv.slice(2);
 const quiet = argv.includes('--quiet');
@@ -74,7 +131,9 @@ const IOS_README = `# StageAssets (generated)
 This folder is **generated** by \`npm run build:stage-assets\`
 (\`scripts/build-stage-assets.cjs\`) and is gitignored. It holds the bundled
 avatar stage WebView page (\`index.html\` + \`stage.js\`) that
-\`src/components/avatar/AvatarStageWebView.tsx\` loads on iOS.
+\`src/components/avatar/AvatarStageWebView.tsx\` loads on iOS — plus, when the optional
+Rive peer is installed, the lazy \`rive-runtime.js\`, \`rive.wasm\` and
+\`rive_fallback.wasm\` the rive adapter loads on demand.
 
 ## One-time Xcode step (required once per checkout)
 
@@ -116,10 +175,25 @@ async function main() {
     path.join(VENDOR_DIST, 'adapters', 'sheet', 'index.js'),
     'vendored sheet adapter bundle',
   );
+  ensureFile(
+    path.join(VENDOR_DIST, 'adapters', 'rive', 'index.js'),
+    'vendored rive adapter bundle',
+  );
+  ensureFile(RIVE_SHIM, 'lazy rive runtime shim');
 
   const synced = fs.existsSync(path.join(VENDOR_STAGE_DIR, 'SYNCED-FROM.json'))
     ? readJson(path.join(VENDOR_STAGE_DIR, 'SYNCED-FROM.json'))
     : { name: '@soulbitsai/avatar-stage', version: null, gitSha: null };
+
+  /** The optional Rive peer: the runtime bundle + WASM are skipped without it. */
+  const rive = resolveRivePackage();
+  if (!rive) {
+    console.warn(
+      '[stage-assets] ⚠ @rive-app/canvas-advanced is not installed; ' +
+        'the bundle will register the rive variant but a rive mount cannot load ' +
+        'its runtime. Run `npm install`.',
+    );
+  }
 
   fs.mkdirSync(ANDROID_OUT, { recursive: true });
   fs.mkdirSync(IOS_OUT, { recursive: true });
@@ -146,18 +220,70 @@ async function main() {
         'sheet',
         'index.js',
       ),
+      // Registration only; the heavy runtime stays in its own script.
+      '@soulbitsai/avatar-stage/adapters/rive': path.join(
+        VENDOR_DIST,
+        'adapters',
+        'rive',
+        'index.js',
+      ),
+      // The adapter's lazy `import("@rive-app/canvas-advanced")` becomes the
+      // small file://-safe shim; the package itself is NOT inlined here.
+      '@rive-app/canvas-advanced': RIVE_SHIM,
     },
     define: { 'process.env.NODE_ENV': '"production"' },
   });
 
   const html = fs.readFileSync(path.join(STAGE_WEB_DIR, 'index.html'));
+
+  let riveRuntimeBytes = 0;
+  let riveWasmBytes = 0;
+  if (rive) {
+    log('bundling the lazy Rive runtime (separate script) …');
+    await esbuild.build({
+      entryPoints: [rive.entry],
+      outfile: path.join(ANDROID_OUT, 'rive-runtime.js'),
+      bundle: true,
+      format: 'iife',
+      globalName: '__avatarStageRiveModule',
+      target: ['es2019'],
+      platform: 'browser',
+      legalComments: 'none',
+      minify: true,
+      sourcemap: false,
+      logLevel: quiet ? 'silent' : 'warning',
+      logOverride: { 'empty-import-meta': 'silent' },
+      define: { 'process.env.NODE_ENV': '"production"' },
+    });
+    fs.copyFileSync(rive.wasm, path.join(ANDROID_OUT, 'rive.wasm'));
+    fs.copyFileSync(
+      rive.fallbackWasm,
+      path.join(ANDROID_OUT, 'rive_fallback.wasm'),
+    );
+    riveRuntimeBytes = fs.statSync(
+      path.join(ANDROID_OUT, 'rive-runtime.js'),
+    ).size;
+    riveWasmBytes = fs.statSync(path.join(ANDROID_OUT, 'rive.wasm')).size;
+  }
+
+  const emitted = stageAssetFileNames({ rive: Boolean(rive) });
+  const sizes = {};
+  for (const name of emitted) {
+    sizes[name] =
+      name === 'index.html'
+        ? html.length
+        : fs.statSync(path.join(ANDROID_OUT, name)).size;
+  }
+
   const version = {
     package: synced.name || '@soulbitsai/avatar-stage',
     version: synced.version ?? null,
     gitSha: synced.gitSha ?? null,
     builtAt: new Date().toISOString(),
     /** Files this bundle contains (for a quick device-side sanity check). */
-    files: ['index.html', 'stage.js'],
+    files: emitted,
+    /** Byte sizes for the same files (a rive runtime is expected to dominate). */
+    sizes,
   };
 
   const writeAll = (dir) => {
@@ -168,21 +294,35 @@ async function main() {
     }
   };
 
-  fs.copyFileSync(outfile, path.join(ANDROID_OUT, 'stage.js'));
+  // Android is the build target; iOS receives copies of every emitted file.
+  for (const name of emitted) {
+    if (name === 'index.html') continue;
+    fs.copyFileSync(
+      path.join(ANDROID_OUT, name),
+      path.join(IOS_OUT, name),
+    );
+  }
   writeAll(ANDROID_OUT);
-
-  fs.copyFileSync(outfile, path.join(IOS_OUT, 'stage.js'));
   writeAll(IOS_OUT);
 
-  const bytes = fs.statSync(outfile).size;
+  const bytes = sizes['stage.js'] ?? 0;
   log(
     `stage.js ${(bytes / 1024).toFixed(1)} KB from ${version.package}@${version.version ?? '?'} ` +
       `(${version.gitSha ? version.gitSha.slice(0, 12) : 'unknown sha'})`,
   );
+  if (rive) {
+    log(
+      `rive-runtime.js ${(riveRuntimeBytes / 1024).toFixed(1)} KB (lazy, separate) · ` +
+        `rive.wasm ${(riveWasmBytes / 1024 / 1024).toFixed(2)} MB ` +
+        `(+ rive_fallback.wasm)`,
+    );
+  }
   log(`android → ${path.relative(APP_ROOT, ANDROID_OUT)}`);
   log(`ios     → ${path.relative(APP_ROOT, IOS_OUT)} (one-time Xcode folder ref in README.md)`);
 }
 
-main().catch((error) => {
-  fail(error instanceof Error ? (error.stack || error.message) : String(error));
-});
+if (require.main === module) {
+  main().catch((error) => {
+    fail(error instanceof Error ? (error.stack || error.message) : String(error));
+  });
+}

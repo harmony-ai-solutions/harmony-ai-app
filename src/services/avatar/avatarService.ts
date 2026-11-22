@@ -16,11 +16,15 @@ import {
   normalizeAvatarStateSnapshot,
   pickStageAppearance,
   posterUrlFromManifest,
+  riveManifestWarnings,
   type ResolvedAvatarManifest,
 } from '../../store/avatarStageUtils';
 import { engineApiClient } from '../engine/EngineApiClient';
 import { getEngineConnection } from '../engine/EngineService';
+import { createLogger } from '../../utils/logger';
 import type { AppearanceManifest, AvatarStateSnapshot } from '@soulbitsai/avatar-stage';
+
+const log = createLogger('[avatarService]');
 
 /** Where the WebView should fetch assets from (loopback management server). */
 export interface AvatarAssetConnection {
@@ -99,6 +103,11 @@ export async function loadAvatarStageSeed(entityId: string): Promise<AvatarStage
 
   const resolved = await getAvatarLibraryManifest(libraryItemId);
   const manifest = buildStageManifest({ resolved, appearance });
+  // Phase 6-2: a rive manifest's structured issues ride along as stage
+  // warnings — they never block the mount (the runtime falls back).
+  for (const warning of riveManifestWarnings(resolved)) {
+    log.warn(`rive manifest ${warning.code}: ${warning.message}`);
+  }
   return {
     entityId,
     snapshot,

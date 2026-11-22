@@ -48,6 +48,8 @@ import { ThemedEmptyState } from '../../components/themed/ThemedEmptyState';
 import { SheetModal } from '../../components/character-card/SheetModal';
 import { AvatarThumb } from '../../components/avatar/AvatarThumb';
 import { AvatarChip as Chip } from '../../components/avatar/AvatarChip';
+import { WatermarkBadge } from '../../components/avatar/WatermarkBadge';
+import { RiveManifestEditor } from '../../components/avatar/RiveManifestEditor';
 import {
   avatarErrorMessage,
   failureReasonCodes,
@@ -55,6 +57,15 @@ import {
   normalizeImportFailure,
 } from '../../utils/avatarRejectCodes';
 import type { ImportFailure } from '../../utils/avatarRejectCodes';
+import {
+  assetIsWatermarked,
+  importProvenance,
+  isRiveFilename,
+  isWatermarkedItem,
+  resolveWatermarkGate,
+  watermarkMarkersOf,
+} from '../../utils/avatarRiveWatermark';
+import { reconcileWatermarkProvenance, scanRiveWatermarkUris } from '../../services/avatar/riveImport';
 import {
   AVATAR_VARIANTS,
   PROVENANCE_SOURCES,
@@ -73,6 +84,7 @@ import {
   importLibraryAssets,
   installLibraryBundle,
   listLibrary,
+  updateLibraryItem,
 } from '../../services/avatar/avatarClient';
 import type {
   AvatarLibraryItem,
@@ -104,17 +116,22 @@ interface PickedFile extends AvatarUploadFile {
   kind: string;
 }
 
-/** A doc-picker result narrowed to what the upload needs. */
+/**
+ * A doc-picker result narrowed to what the upload needs. A picked `.riv` is
+ * auto-kinded `rive` (the engine only accepts `kind: rive` on a rive item,
+ * anything else is `invalid_container`).
+ */
 function toPickedFile(doc: {
   uri: string;
   name?: string | null;
   type?: string | null;
 }): PickedFile {
+  const name = doc.name ?? doc.uri.split('/').pop() ?? 'file';
   return {
     uri: doc.uri,
-    name: doc.name ?? doc.uri.split('/').pop() ?? 'file',
+    name,
     type: doc.type ?? '',
-    kind: '',
+    kind: isRiveFilename(name) ? 'rive' : '',
   };
 }
 
@@ -247,6 +264,7 @@ const LibraryCard: React.FC<LibraryCardProps> = ({ item, onOpen }) => {
   const source = provenanceSourceOf(item);
   const rights = provenanceRightsLine(item);
   const accent = theme?.colors.accent.primary ?? '#b84fd0';
+  const watermarked = isWatermarkedItem(item);
 
   return (
     <TouchableOpacity
@@ -291,6 +309,12 @@ const LibraryCard: React.FC<LibraryCardProps> = ({ item, onOpen }) => {
             {t(`library.source.${source}`)}
           </ThemedText>
         </View>
+        {watermarked ? (
+          <WatermarkBadge
+            variant="inline"
+            testID={`avatar-library-watermark-${item.id}`}
+          />
+        ) : null}
       </View>
       <ThemedText
         size={12}
@@ -345,6 +369,12 @@ export const AvatarImportSheet: React.FC<AvatarImportSheetProps> = ({
   const [failure, setFailure] = useState<ImportFailure | null>(null);
   const [createdItemId, setCreatedItemId] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
+  /** Pre-submit `.riv` watermark scan (phase 6-2). */
+  const [scan, setScan] = useState<{
+    status: 'idle' | 'scanning' | 'done' | 'unreadable';
+    markers: string[];
+  }>({ status: 'idle', markers: [] });
+  const [watermarkOverride, setWatermarkOverride] = useState(false);
 
   const reset = useCallback(() => {
     setName('');
@@ -359,6 +389,8 @@ export const AvatarImportSheet: React.FC<AvatarImportSheetProps> = ({
     setFailure(null);
     setCreatedItemId(null);
     setDone(null);
+    setScan({ status: 'idle', markers: [] });
+    setWatermarkOverride(false);
   }, []);
 
   useEffect(() => {
@@ -374,6 +406,10 @@ export const AvatarImportSheet: React.FC<AvatarImportSheetProps> = ({
         pick({ allowMultiSelection: true }),
       );
       const picked = docs.map(toPickedFile);
+      // The engine only accepts `kind: rive` on a rive item (anything else is
+      // `invalid_container`), so a picked `.riv` switches the variant for the
+      // user instead of letting them import into a sheet item by mistake.
+      if (picked.some(file => isRiveFilename(file.name))) setVariant('rive');
       if (picked.length > 0) setFiles(current => [...current, ...picked]);
     } catch {
       // User cancelled — silent.
@@ -398,6 +434,52 @@ export const AvatarImportSheet: React.FC<AvatarImportSheetProps> = ({
     }
   };
 
+  const riveEntries = useMemo(
+    () =>
+      files.filter(
+        entry => isRiveFilename(entry.name) || entry.kind === 'rive',
+      ),
+    [files],
+  );
+
+  /**
+   * Scan every selected `.riv` before submit. A new file list invalidates the
+   * previous override on purpose: consent is per selection, never sticky.
+   */
+  useEffect(() => {
+    let active = true;
+    setWatermarkOverride(false);
+    if (mode !== 'files' || riveEntries.length === 0) {
+      setScan({ status: 'idle', markers: [] });
+      return () => {
+        active = false;
+      };
+    }
+    setScan({ status: 'scanning', markers: [] });
+    (async () => {
+      const result = await scanRiveWatermarkUris(
+        riveEntries.map(entry => ({ uri: entry.uri, name: entry.name })),
+      );
+      if (!active) return;
+      setScan({ status: result.status, markers: result.markers });
+    })();
+    return () => {
+      active = false;
+    };
+  }, [mode, riveEntries]);
+
+  const watermarkGate = useMemo(
+    () =>
+      resolveWatermarkGate({
+        hasRiveFile: riveEntries.length > 0,
+        watermarked: scan.markers.length > 0,
+        scanning: scan.status === 'scanning',
+        scanFailed: scan.status === 'unreadable',
+        override: watermarkOverride,
+      }),
+    [riveEntries.length, scan.markers.length, scan.status, watermarkOverride],
+  );
+
   const submitFiles = async () => {
     if (name.trim() === '') {
       setLocalError(t('import.needName'));
@@ -407,15 +489,26 @@ export const AvatarImportSheet: React.FC<AvatarImportSheetProps> = ({
       setLocalError(t('import.needFiles'));
       return;
     }
+    if (!watermarkGate.canSubmit) {
+      setLocalError(
+        watermarkGate.reason === 'unreadable'
+          ? t('import.watermark.unreadableBlocked')
+          : t('import.watermark.blocked'),
+      );
+      return;
+    }
     setBusy(true);
     setLocalError('');
     setFailure(null);
     let created: AvatarLibraryItem | null = null;
     try {
-      const provenance: Record<string, unknown> = { source: 'import' };
-      if (author.trim() !== '') provenance.author = author.trim();
-      if (licence.trim() !== '') provenance.licence = licence.trim();
-      if (rightsUrl.trim() !== '') provenance.rights_url = rightsUrl.trim();
+      // Only reachable through the explicit override (the gate blocks
+      // otherwise); persisting the flag is what makes the badge survive every
+      // later list read.
+      const provenance = importProvenance(
+        { author, licence, rightsUrl },
+        scan.markers.length > 0,
+      );
       created = await createLibraryItem({
         name: name.trim(),
         variant: variant as AvatarVariant,
@@ -423,7 +516,19 @@ export const AvatarImportSheet: React.FC<AvatarImportSheetProps> = ({
       });
       setCreatedItemId(created.id);
       await importLibraryAssets(created.id, files);
-      setDone(t('import.done', { name: name.trim() }));
+      // The engine is authoritative: if its gate flagged the rig, the badge
+      // must show even when the local pre-scan missed it (best effort).
+      await reconcileWatermarkProvenance(
+        created.id,
+        created.provenance ?? provenance,
+        { getManifest: getLibraryManifest, updateItem: updateLibraryItem },
+      );
+      setDone(
+        scan.markers.length > 0
+          ? t('import.done', { name: name.trim() }) +
+              ` · ${t('import.watermark.imported')}`
+          : t('import.done', { name: name.trim() }),
+      );
       onImported();
     } catch (error) {
       log.warn('avatar import failed:', String(error));
@@ -447,6 +552,13 @@ export const AvatarImportSheet: React.FC<AvatarImportSheetProps> = ({
     setFailure(null);
     try {
       const result = await installLibraryBundle(bundle, { source: 'import' });
+      // A `.sba` can carry a watermarked rig too; mirror the engine's asset
+      // flag into provenance so the badge survives every list read.
+      await reconcileWatermarkProvenance(
+        result.item?.id,
+        result.item?.provenance,
+        { getManifest: getLibraryManifest, updateItem: updateLibraryItem },
+      );
       setDone(
         result.alreadyInstalled
           ? t('import.alreadyInstalled')
@@ -632,6 +744,95 @@ export const AvatarImportSheet: React.FC<AvatarImportSheetProps> = ({
                 </View>
               </View>
             ))}
+
+            {scan.status === 'scanning' ? (
+              <ThemedText
+                size={10}
+                variant="muted"
+                testID="avatar-import-watermark-scanning"
+              >
+                {t('import.watermark.scanning')}
+              </ThemedText>
+            ) : null}
+
+            {watermarkGate.showPanel && done === null ? (
+              <View
+                style={[
+                  styles.banner,
+                  {
+                    borderColor:
+                      (theme?.colors.status.error ?? '#ef4444') + '66',
+                    backgroundColor:
+                      (theme?.colors.status.error ?? '#ef4444') + '14',
+                  },
+                ]}
+                testID="avatar-import-watermark-panel"
+              >
+                <ThemedText
+                  size={12}
+                  weight="medium"
+                  style={{ color: theme?.colors.status.error }}
+                >
+                  {scan.status === 'unreadable'
+                    ? t('import.watermark.unreadableTitle')
+                    : t('import.watermark.title')}
+                </ThemedText>
+                <ThemedText size={10} variant="muted">
+                  {scan.status === 'unreadable'
+                    ? t('import.watermark.unreadableBody')
+                    : t('import.watermark.body')}
+                </ThemedText>
+                {scan.status !== 'unreadable' ? (
+                  <>
+                    <ThemedText size={10} style={styles.codeText}>
+                      watermark_detected
+                    </ThemedText>
+                    <ThemedText size={10} variant="muted">
+                      {t('reject.codes.watermark_detected')}
+                    </ThemedText>
+                    {scan.markers.length > 0 ? (
+                      <ThemedText size={10} variant="muted">
+                        {t('import.watermark.markers', {
+                          markers: scan.markers.join(', '),
+                        })}
+                      </ThemedText>
+                    ) : null}
+                    <TouchableOpacity
+                      onPress={() =>
+                        setWatermarkOverride(current => !current)
+                      }
+                      disabled={busy}
+                      accessibilityRole="checkbox"
+                      accessibilityState={{ checked: watermarkOverride }}
+                      style={styles.overrideRow}
+                      testID="avatar-import-watermark-override"
+                    >
+                      <Icon
+                        name={
+                          watermarkOverride
+                            ? 'checkbox-marked'
+                            : 'checkbox-blank-outline'
+                        }
+                        size={18}
+                        color={
+                          watermarkOverride
+                            ? theme?.colors.status.error
+                            : theme?.colors.text.muted
+                        }
+                      />
+                      <ThemedText size={11} style={styles.flex}>
+                        {t('import.watermark.override')}
+                      </ThemedText>
+                    </TouchableOpacity>
+                    {watermarkOverride ? (
+                      <ThemedText size={9} variant="muted">
+                        {t('import.watermark.overrideHint')}
+                      </ThemedText>
+                    ) : null}
+                  </>
+                ) : null}
+              </View>
+            ) : null}
           </>
         ) : (
           <>
@@ -694,7 +895,11 @@ export const AvatarImportSheet: React.FC<AvatarImportSheetProps> = ({
           <ThemedButton
             label={busy ? t('import.submitting') : t('import.submit')}
             onPress={submit}
-            disabled={busy || done !== null}
+            disabled={
+              busy ||
+              done !== null ||
+              (mode === 'files' && !watermarkGate.canSubmit)
+            }
             testID="avatar-import-submit"
           />
         </View>
@@ -724,29 +929,27 @@ export const AvatarDetailSheet: React.FC<AvatarDetailSheetProps> = ({
 
   const itemId = item?.id ?? null;
 
-  useEffect(() => {
+  const loadManifest = useCallback(async () => {
     if (!itemId) {
       setManifest(null);
       setError('');
-      return undefined;
+      setLoading(false);
+      return;
     }
-    let cancelled = false;
     setLoading(true);
     setError('');
-    getLibraryManifest(itemId)
-      .then(result => {
-        if (!cancelled) setManifest(result);
-      })
-      .catch(err => {
-        if (!cancelled) setError(avatarErrorMessage(err));
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
+    try {
+      setManifest(await getLibraryManifest(itemId));
+    } catch (err) {
+      setError(avatarErrorMessage(err));
+    } finally {
+      setLoading(false);
+    }
   }, [itemId]);
+
+  useEffect(() => {
+    void loadManifest();
+  }, [loadManifest]);
 
   const counts = useMemo(() => manifestAssetCounts(manifest), [manifest]);
   const manifestJson = useMemo(() => {
@@ -757,6 +960,14 @@ export const AvatarDetailSheet: React.FC<AvatarDetailSheetProps> = ({
       return '';
     }
   }, [manifest]);
+  const watermarked = useMemo(
+    () => isWatermarkedItem(item) || isWatermarkedItem(manifest),
+    [item, manifest],
+  );
+  const watermarkMarkers = useMemo(
+    () => watermarkMarkersOf(manifest as { assets?: unknown[] } | null),
+    [manifest],
+  );
 
   if (!item) return null;
 
@@ -790,6 +1001,38 @@ export const AvatarDetailSheet: React.FC<AvatarDetailSheetProps> = ({
           <ThemedText size={11} variant="accent" numberOfLines={1}>
             {rightsUrl}
           </ThemedText>
+        ) : null}
+
+        {watermarked ? (
+          <View
+            style={[
+              styles.banner,
+              {
+                borderColor: (theme?.colors.status.warning ?? '#f59e0b') + '66',
+                backgroundColor:
+                  (theme?.colors.status.warning ?? '#f59e0b') + '14',
+              },
+            ]}
+            testID="avatar-detail-watermark"
+          >
+            <ThemedText
+              size={12}
+              weight="medium"
+              style={{ color: theme?.colors.status.warning ?? '#f59e0b' }}
+            >
+              {t('watermark.badge')}
+            </ThemedText>
+            <ThemedText size={10} variant="muted">
+              {t('watermark.detailBody')}
+            </ThemedText>
+            {watermarkMarkers.length > 0 ? (
+              <ThemedText size={10} variant="muted">
+                {t('import.watermark.markers', {
+                  markers: watermarkMarkers.join(', '),
+                })}
+              </ThemedText>
+            ) : null}
+          </View>
         ) : null}
 
         <FieldLabel label={t('library.detail.assets')} />
@@ -842,6 +1085,17 @@ export const AvatarDetailSheet: React.FC<AvatarDetailSheetProps> = ({
                     : badge.code}
                 </ThemedText>
               ) : null}
+              {assetIsWatermarked(
+                asset as { flags?: Record<string, unknown>; warnings?: unknown[] },
+              ) ? (
+                <ThemedText
+                  size={10}
+                  style={{ color: theme?.colors.status.warning ?? '#f59e0b' }}
+                  numberOfLines={1}
+                >
+                  {t('watermark.badge')}
+                </ThemedText>
+              ) : null}
             </View>
           );
         })}
@@ -858,6 +1112,16 @@ export const AvatarDetailSheet: React.FC<AvatarDetailSheetProps> = ({
             {manifestJson || '—'}
           </ThemedText>
         </ScrollView>
+
+        {item.variant === 'rive' ? (
+          <RiveManifestEditor
+            item={item}
+            resolved={manifest}
+            onSaved={() => {
+              void loadManifest();
+            }}
+          />
+        ) : null}
 
         <View style={styles.sheetActions}>
           <ThemedButton
@@ -1214,6 +1478,7 @@ const styles = StyleSheet.create({
     left: 12,
     right: 12,
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 4,
   },
   badge: { borderRadius: 6, paddingHorizontal: 5, paddingVertical: 2 },
@@ -1248,6 +1513,8 @@ const styles = StyleSheet.create({
   },
   fileRowHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   fileName: { flex: 1 },
+  overrideRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  flex: { flex: 1 },
   input: {
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: 10,

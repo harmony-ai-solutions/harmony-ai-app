@@ -6,7 +6,9 @@
   "type": "module",
   "sideEffects": [
     "./dist/adapters/sheet/index.js",
-    "./dist/adapters/sheet/index.cjs"
+    "./dist/adapters/sheet/index.cjs",
+    "./dist/adapters/rive/index.js",
+    "./dist/adapters/rive/index.cjs"
   ],
   "engines": {
     "node": ">=18"
@@ -45,6 +47,16 @@
         "types": "./dist/adapters/sheet/index.d.cts",
         "default": "./dist/adapters/sheet/index.cjs"
       }
+    },
+    "./adapters/rive": {
+      "import": {
+        "types": "./dist/adapters/rive/index.d.ts",
+        "default": "./dist/adapters/rive/index.js"
+      },
+      "require": {
+        "types": "./dist/adapters/rive/index.d.cts",
+        "default": "./dist/adapters/rive/index.cjs"
+      }
     }
   },
   "keywords": [
@@ -53,5 +65,13 @@
     "viseme",
     "stage",
     "webview"
-  ]
+  ],
+  "peerDependencies": {
+    "@rive-app/canvas-advanced": "^2.54.0"
+  },
+  "peerDependenciesMeta": {
+    "@rive-app/canvas-advanced": {
+      "optional": true
+    }
+  }
 }

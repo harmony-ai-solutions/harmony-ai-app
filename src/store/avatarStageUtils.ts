@@ -34,6 +34,11 @@ import {
   type StageModeResolution,
   type StageTransitionAction,
 } from '@soulbitsai/avatar-stage';
+import {
+  validateRiveManifest,
+  type RiveManifestIssue,
+  type RiveManifestValidation,
+} from '@soulbitsai/avatar-stage/adapters/rive';
 
 /** AsyncStorage key holding `{ modeByEntity, avatarsOff }` (desktop-shared name). */
 export const AVATAR_STAGE_STORAGE_KEY = 'hl.avatar.stagePrefs';
@@ -285,6 +290,49 @@ export interface ResolvedAvatarManifest {
   poster_asset_id?: string;
   thumb_asset_id?: string;
   [key: string]: unknown;
+}
+
+/**
+ * Validate a resolved rive manifest through the shared `validateRiveManifest()`
+ * (phase 6-2). `null` for every non-rive document, for a missing document, and
+ * for any host-side surprise — the parser is documented as never throwing, but
+ * a mount must still never fail because validation did.
+ */
+export function validateRiveStageManifest(
+  resolved: ResolvedAvatarManifest | null | undefined,
+): RiveManifestValidation | null {
+  if (!resolved || typeof resolved !== 'object') return null;
+  const variant =
+    typeof resolved.variant === 'string' ? resolved.variant.trim() : '';
+  if (variant !== 'rive') return null;
+  try {
+    return validateRiveManifest(resolved);
+  } catch {
+    return null;
+  }
+}
+
+/** A stage warning derived from one structured rive manifest issue. */
+export interface RiveStageManifestWarning {
+  code: string;
+  severity: 'error' | 'warning';
+  message: string;
+}
+
+/**
+ * Map rive manifest issues onto the stage's warning shape (the desktop
+ * controller's `rive_manifest_<code>` naming).
+ */
+export function riveManifestWarnings(
+  resolved: ResolvedAvatarManifest | null | undefined,
+): RiveStageManifestWarning[] {
+  const validation = validateRiveStageManifest(resolved);
+  const issues: RiveManifestIssue[] = validation?.issues ?? [];
+  return issues.map(issue => ({
+    code: `rive_manifest_${issue.code}`,
+    severity: issue.severity,
+    message: `${issue.path === '' ? 'manifest' : issue.path}: ${issue.message}`,
+  }));
 }
 
 /**

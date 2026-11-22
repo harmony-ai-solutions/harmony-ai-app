@@ -40,6 +40,8 @@ import { appearanceCountOf, absoluteAvatarUrl } from '../../store/avatarStageUti
 import { loadAvatarStageSeed, type AvatarStageSeed } from '../../services/avatar/avatarService';
 import { createStageBridge, injectScriptForEnvelope, type StageBridge } from '../../services/avatar/stageBridge';
 import { isLipSyncDriving, registerLipSyncStage } from '../../services/avatar/lipSyncApp';
+import { isWatermarkedManifest } from '../../utils/avatarRiveWatermark';
+import { WatermarkBadge } from './WatermarkBadge';
 import { createLogger } from '../../utils/logger';
 
 const log = createLogger('[avatarStage]');
@@ -277,6 +279,7 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
   const placeholderUri = posterUrl ?? seed?.posterUrl ?? null;
   const showPoster = status !== STAGE_STATUS.READY;
   const assetUri = stageAssetUri();
+  const watermarked = isWatermarkedManifest(seed?.resolved ?? null);
 
   return (
     <View style={[styles.container, style]} testID={testID}>
@@ -323,6 +326,14 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
       {seedError && showPoster ? (
         <View style={styles.errorOverlay} pointerEvents="none" testID={`${testID}-unavailable`} />
       ) : null}
+
+      {watermarked ? (
+        <WatermarkBadge
+          variant="inline"
+          style={styles.watermarkBadge}
+          testID={`${testID}-watermark`}
+        />
+      ) : null}
     </View>
   );
 };
@@ -344,5 +355,10 @@ const styles = StyleSheet.create({
     right: 0,
     bottom: 0,
     backgroundColor: 'transparent',
+  },
+  watermarkBadge: {
+    position: 'absolute',
+    top: 8,
+    right: 8,
   },
 });

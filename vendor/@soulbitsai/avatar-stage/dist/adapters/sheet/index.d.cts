@@ -1,4 +1,4 @@
-import { A as AppearanceManifest, S as StageMountTarget, T as TransitionReason, a as StageAdapter, b as AdapterCreateOptions, c as TransitionOptions, R as RegisterAdapterOptions } from '../../adapter-BB7Y4WgK.cjs';
+import { A as AppearanceManifest, b as StageMountTarget, c as TransitionReason, S as StageAdapter, a as AdapterCreateOptions, T as TransitionOptions, R as RegisterAdapterOptions } from '../../adapter-Bc7CgUKQ.cjs';
 import { A as AvatarStageState, V as Viseme } from '../../reducer-NZ80pHVJ.cjs';
 
 /**
@@ -106,7 +106,7 @@ declare function preferredSource(entry: SheetEntry): SheetSource | null;
 /** Effective entry kind (`clip` when any clip source exists). */
 declare function sheetEntryKind(entry: SheetEntry): SheetSourceKind;
 /** Why an entry key was chosen. */
-type SheetKeyResolutionReason = "exact" | "compound" | "neutral" | "first" | "empty";
+type SheetKeyResolutionReason = "exact" | "namespace" | "compound" | "neutral" | "first" | "empty";
 /** Result of `resolveEntryKey`. */
 interface SheetKeyResolution {
     /** Entry key to render (`null` only when the manifest has no entries at all). */
@@ -124,9 +124,12 @@ interface SheetKeyResolution {
  * adapter resolves **one step toward neutral**:
  *
  *   1. exact key match;
- *   2. for a compound key (`joy+trust`, `joy & trust`), the first component;
- *   3. `neutral`;
- *   4. the first entry in authored order (deterministic last resort).
+ *   2. namespace-aware match (open question #13): `plugin:<id>:<key>` finds the
+ *      authored bare `key`, and a bare key finds its namespaced spelling;
+ *   3. for a compound key (`joy+trust`, `joy & trust`), the first component that
+ *      matches (each component namespace-aware);
+ *   4. `neutral`;
+ *   5. the first entry in authored order (deterministic last resort).
  *
  * Returns `null` when the manifest is empty.
  */

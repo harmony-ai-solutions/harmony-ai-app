@@ -46,6 +46,41 @@ import '@soulbitsai/avatar-stage/adapters/sheet';
 
 const DEFAULT_TRANSITION_MS = 200;
 const FLUSH_INTERVAL_MS = 1000 / 60;
+const RIVE_VARIANT = 'rive';
+
+/** One-shot SIMD probe (Chrome 91+ / iOS 15+; older WebViews get the fallback). */
+const WASM_SIMD_PROBE = new Uint8Array([
+  0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x60,
+  0x00, 0x01, 0x7b, 0x03, 0x02, 0x01, 0x00, 0x0a, 0x0a, 0x01, 0x08, 0x00,
+  0x41, 0x00, 0xfd, 0x0f, 0xfd, 0x62, 0x0b,
+]);
+
+function supportsWasmSimd() {
+  try {
+    return (
+      typeof WebAssembly === 'object' &&
+      typeof WebAssembly.validate === 'function' &&
+      WebAssembly.validate(WASM_SIMD_PROBE)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** The WASM file the runtime should compile (`locateFile` answer). */
+function riveWasmFile() {
+  return supportsWasmSimd() ? 'rive.wasm' : 'rive_fallback.wasm';
+}
+
+/** Resolve a file beside the stage bundle (works from file://). */
+function stageAssetUrl(file) {
+  try {
+    return new URL(file, document.baseURI).href;
+  } catch {
+    return file;
+  }
+}
+
 
 /** @type {Stage|null} */
 let stage = null;
@@ -137,6 +172,55 @@ function stageFetch(url) {
   }));
 }
 
+/** The init payload is injected before content load by the RN host. */
+function stageBytesFetch(url) {
+  const init = window.__AVATAR_STAGE_INIT__ || {};
+  const base =
+    typeof init.baseUrl === 'string' ? init.baseUrl.replace(/\/+$/, '') : '';
+  const target =
+    /^[a-z]+:\/\//i.test(url) || base === ''
+      ? url
+      : `${base}${url.startsWith('/') ? '' : '/'}${url}`;
+  const headers = init.token ? { 'X-Loopback-Token': init.token } : {};
+  return fetch(target, { headers });
+}
+
+/**
+ * Prepare the rive variant: register the adapter (lazy import — a sheet-only
+ * session never evaluates it), surface the manifest's structured issues as
+ * stage warnings, and hand the adapter its WASM location + authenticated
+ * `.riv` bytes fetch.
+ */
+async function prepareRiveAdapter(manifest) {
+  let riveModule = null;
+  try {
+    riveModule = await import('@soulbitsai/avatar-stage/adapters/rive');
+  } catch (error) {
+    console.warn('[avatar-stage] rive adapter unavailable', error);
+  }
+  if (riveModule && typeof riveModule.validateRiveManifest === 'function') {
+    try {
+      const validation = riveModule.validateRiveManifest(manifest);
+      for (const issue of validation.issues || []) {
+        console.warn(
+          `[avatar-stage] rive_manifest_${issue.code}`,
+          issue.path ? `${issue.path}: ${issue.message}` : issue.message,
+        );
+      }
+    } catch (error) {
+      console.warn('[avatar-stage] rive manifest validation failed', error);
+    }
+  }
+  return {
+    locateFile: () => stageAssetUrl(riveWasmFile()),
+    fetchBytes: stageBytesFetch,
+    devicePixelRatio:
+      typeof window.devicePixelRatio === 'number' && window.devicePixelRatio > 0
+        ? window.devicePixelRatio
+        : 1,
+  };
+}
+
 function hidePoster() {
   const poster = document.getElementById('stage-poster');
   if (poster) poster.style.display = 'none';
@@ -199,7 +283,7 @@ window.addEventListener('message', event => {
   if (typeof data === 'string' && data.indexOf('"v"') !== -1) receive(data);
 });
 
-function boot() {
+async function boot() {
   const init = window.__AVATAR_STAGE_INIT__;
   if (!init || typeof init !== 'object') {
     console.warn('[avatar-stage] no init payload; stage not created');
@@ -221,51 +305,63 @@ function boot() {
   });
 
   const manifest = absolutizeManifest(init.manifest, init.baseUrl);
-  createStage({
-    variant: init.variant || (manifest && manifest.variant) || 'sheet',
-    manifest,
-    canvas: root,
-    transitionBudget: 'phone',
-    transitionMs:
-      typeof init.transitionMs === 'number' && init.transitionMs >= 0
-        ? init.transitionMs
-        : DEFAULT_TRANSITION_MS,
-    fetchImpl: stageFetch,
-    onWarning: warning => {
-      console.warn('[avatar-stage] warning', warning && warning.code ? warning.code : warning);
-    },
-    onError: error => {
-      console.error('[avatar-stage] tick error', error);
-    },
-    onState: state => {
-      queue({
-        v: BRIDGE_ENVELOPE_VERSION,
-        type: BRIDGE_MESSAGE_TYPE.STAGE_STATE,
-        state: toWireState(state),
-        t: now(),
-      });
-      hidePoster();
-      sendReady();
-    },
-  })
-    .then(created => {
-      stage = created;
-      if (init.snapshot && typeof init.snapshot === 'object') {
-        stage.applySnapshot(init.snapshot);
-      }
-      stage.start();
-      // A stage with no state change still counts as mounted: post ready on the
-      // first tick so the host can drop the poster even for a neutral pose.
-      setTimeout(() => {
+  const variant = init.variant || (manifest && manifest.variant) || 'sheet';
+
+  // Rive (6-2): the adapter is registered by a lazy import BEFORE createStage,
+  // and the runtime's WASM location + `.riv` byte fetch ride along as
+  // `adapterOptions`. Sheet sessions never resolve any of this.
+  let adapterOptions = null;
+  if (variant === RIVE_VARIANT) {
+    adapterOptions = await prepareRiveAdapter(manifest);
+  }
+
+  try {
+    const created = await createStage({
+      variant,
+      manifest,
+      canvas: root,
+      transitionBudget: 'phone',
+      transitionMs:
+        typeof init.transitionMs === 'number' && init.transitionMs >= 0
+          ? init.transitionMs
+          : DEFAULT_TRANSITION_MS,
+      fetchImpl: stageFetch,
+      ...(adapterOptions ? { adapterOptions } : {}),
+      onWarning: warning => {
+        console.warn(
+          '[avatar-stage] warning',
+          warning && warning.code ? warning.code : warning,
+        );
+      },
+      onError: error => {
+        console.error('[avatar-stage] tick error', error);
+      },
+      onState: state => {
+        queue({
+          v: BRIDGE_ENVELOPE_VERSION,
+          type: BRIDGE_MESSAGE_TYPE.STAGE_STATE,
+          state: toWireState(state),
+          t: now(),
+        });
         hidePoster();
         sendReady();
-      }, 0);
-      return created;
-    })
-    .catch(error => {
-      bootFailed = true;
-      console.error('[avatar-stage] mount failed', error);
+      },
     });
+    stage = created;
+    if (init.snapshot && typeof init.snapshot === 'object') {
+      stage.applySnapshot(init.snapshot);
+    }
+    stage.start();
+    // A stage with no state change still counts as mounted: post ready on the
+    // first tick so the host can drop the poster even for a neutral pose.
+    setTimeout(() => {
+      hidePoster();
+      sendReady();
+    }, 0);
+  } catch (error) {
+    bootFailed = true;
+    console.error('[avatar-stage] mount failed', error);
+  }
 }
 
 /**
@@ -291,7 +387,15 @@ window.__avatarStageStatus = () => ({
 });
 
 if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', boot);
+  document.addEventListener('DOMContentLoaded', () => {
+    boot().catch(error => {
+      bootFailed = true;
+      console.error('[avatar-stage] boot failed', error);
+    });
+  });
 } else {
-  boot();
+  boot().catch(error => {
+    bootFailed = true;
+    console.error('[avatar-stage] boot failed', error);
+  });
 }

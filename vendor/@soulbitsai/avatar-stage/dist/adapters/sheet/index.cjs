@@ -24,6 +24,42 @@ function normalizeVariant(variant) {
 var TRANSITION_BUDGET_RANGE = {
   phone: { max: 220 }};
 
+// src/keys.ts
+var PLUGIN_KEY_PREFIX = "plugin:";
+function parsePluginKey(key) {
+  if (typeof key !== "string") return null;
+  const trimmed = key.trim();
+  if (!trimmed.startsWith(PLUGIN_KEY_PREFIX)) return null;
+  const rest = trimmed.slice(PLUGIN_KEY_PREFIX.length);
+  const separator = rest.indexOf(":");
+  if (separator <= 0) return null;
+  const pluginId = rest.slice(0, separator).trim();
+  const bare = rest.slice(separator + 1).trim();
+  if (pluginId === "" || bare === "") return null;
+  return { pluginId, key: bare };
+}
+function matchAvailableKey(requested, available) {
+  const wanted = typeof requested === "string" ? requested.trim() : "";
+  if (wanted === "") return null;
+  const keys = Array.from(available, (key) => key);
+  const set = new Set(keys);
+  if (set.has(wanted)) return { key: wanted, reason: "exact" };
+  const namespaced = parsePluginKey(wanted);
+  if (namespaced && set.has(namespaced.key)) {
+    return { key: namespaced.key, reason: "namespace" };
+  }
+  for (const candidate of keys) {
+    const parts = parsePluginKey(candidate);
+    if (parts && parts.key === wanted) return { key: candidate, reason: "namespace" };
+  }
+  return null;
+}
+var COMPOUND_KEY_SPLIT = /[\s+&,|/]+/;
+function splitCompoundKey(key) {
+  if (typeof key !== "string") return [];
+  return key.split(COMPOUND_KEY_SPLIT).filter((part) => part !== "");
+}
+
 // src/adapters/sheet/manifest.ts
 var SHEET_VARIANT = "sheet";
 function isRecord(value) {
@@ -230,18 +266,29 @@ function preferredSource(entry) {
 function sheetEntryKind(entry) {
   return sourcesOfKind(entry, "clip").length > 0 ? "clip" : "still";
 }
-var COMPOUND_SPLIT = /[\s+&,|/]+/;
 function resolveEntryKey(manifest, requested) {
   if (manifest.entries.size === 0) return null;
   const wanted = requested.trim();
-  if (wanted !== "" && manifest.entries.has(wanted)) {
-    return { key: wanted, exact: true, fallback: false, reason: "exact" };
+  const match = matchAvailableKey(wanted, manifest.entries.keys());
+  if (match) {
+    return {
+      key: match.key,
+      exact: match.reason === "exact",
+      fallback: false,
+      reason: match.reason
+    };
   }
-  const components = wanted.split(COMPOUND_SPLIT).filter((part) => part !== "");
+  const components = splitCompoundKey(wanted);
   if (components.length > 1) {
     for (const part of components) {
-      if (manifest.entries.has(part)) {
-        return { key: part, exact: false, fallback: true, reason: "compound" };
+      const componentMatch = matchAvailableKey(part, manifest.entries.keys());
+      if (componentMatch) {
+        return {
+          key: componentMatch.key,
+          exact: false,
+          fallback: true,
+          reason: componentMatch.reason === "namespace" ? "namespace" : "compound"
+        };
       }
     }
   }
@@ -1634,6 +1681,12 @@ var SheetAdapter = class {
       if (!this.loggedFallbacks.has(detail)) {
         this.loggedFallbacks.add(detail);
         this.log(`sheet: expression key not in appearance subset; ${detail}`);
+      }
+    } else if (resolved.reason === "namespace") {
+      const detail = `${requested} -> ${resolved.key}`;
+      if (!this.loggedFallbacks.has(detail)) {
+        this.loggedFallbacks.add(detail);
+        this.log(`sheet: resolved plugin-namespaced key; ${detail}`);
       }
     }
     this.player.show(resolved.key, {

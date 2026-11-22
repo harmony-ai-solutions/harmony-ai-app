@@ -51,6 +51,7 @@ const REQUIRED_DIST_FILES = [
     'testdata.js',
     'testdata.cjs',
     path.join('adapters', 'sheet', 'index.js'),
+    path.join('adapters', 'rive', 'index.js'),
 ];
 
 const args = new Set(process.argv.slice(2));

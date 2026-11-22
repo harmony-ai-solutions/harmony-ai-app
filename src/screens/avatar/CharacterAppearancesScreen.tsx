@@ -49,6 +49,7 @@ import { ThemedCard } from '../../components/themed/ThemedCard';
 import { ThemedEmptyState } from '../../components/themed/ThemedEmptyState';
 import { AvatarThumb } from '../../components/avatar/AvatarThumb';
 import { AvatarChip } from '../../components/avatar/AvatarChip';
+import { WatermarkBadge } from '../../components/avatar/WatermarkBadge';
 import type { Theme } from '../../theme/types';
 import type { RootStackParamList } from '../../navigation/AppNavigator';
 import {
@@ -74,6 +75,7 @@ import {
   provenanceSourceOf,
 } from '../../utils/avatarLibraryUtils';
 import { avatarErrorMessage } from '../../utils/avatarRejectCodes';
+import { isWatermarkedItem } from '../../utils/avatarRiveWatermark';
 import { safeCreateEditorState } from '../../utils/avatarExpressionUtils';
 import {
   createAppearance,
@@ -527,6 +529,11 @@ export const AppearanceLibraryPicker: React.FC<
                       {' · '}
                       {t(`library.source.${provenanceSourceOf(item)}`)}
                     </ThemedText>
+                    {isWatermarkedItem(item) ? (
+                      <WatermarkBadge
+                        testID={`appearance-picker-watermark-${item.id}`}
+                      />
+                    ) : null}
                   </View>
                 </TouchableOpacity>
               );
@@ -884,6 +891,11 @@ export const CharacterAppearancesScreen: React.FC = () => {
                   <ThemedText size={10} variant="muted" numberOfLines={1}>
                     {keySubsetLabel(appearance.expressionKeys, t)}
                   </ThemedText>
+                  {item && isWatermarkedItem(item) ? (
+                    <WatermarkBadge
+                      testID={`appearance-watermark-${appearance.id}`}
+                    />
+                  ) : null}
                 </View>
               </View>
 

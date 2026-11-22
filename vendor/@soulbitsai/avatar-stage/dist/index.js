@@ -1,5 +1,7 @@
-import { getAdapterFactory, resolveTransitionMs } from './chunk-SU53TGLI.js';
-export { DuplicateAdapterError, STAGE_VARIANTS, TRANSITION_BUDGETS, TRANSITION_BUDGET_RANGE, getAdapterFactory, hasAdapter, listAdapterVariants, registerAdapter, resetAdapterRegistry, resolveTransitionMs, unregisterAdapter } from './chunk-SU53TGLI.js';
+import { normalizeViseme, isViseme } from './chunk-VYEDY5FL.js';
+export { CANONICAL_VISEMES, VISEME_ALIASES, VRM1_FALLBACK_OF_VISEME, VRM1_PRESET_OF_VISEME, VRM1_VISEME_PRESETS, VisemeOrderError, compositeVisemesLast, createMouthWriteGuard, envelopeFromLevels, envelopeStep, isViseme, normalizeViseme, rmsAmplitude, toVrm1Preset } from './chunk-VYEDY5FL.js';
+import { getAdapterFactory, resolveTransitionMs } from './chunk-OMGKHDDL.js';
+export { COMPOUND_KEY_SPLIT, DuplicateAdapterError, PLUGIN_KEY_PREFIX, STAGE_VARIANTS, TRANSITION_BUDGETS, TRANSITION_BUDGET_RANGE, bareKeyOf, getAdapterFactory, hasAdapter, listAdapterVariants, matchAvailableKey, parsePluginKey, pluginNamespacedKey, registerAdapter, resetAdapterRegistry, resolveTransitionMs, splitCompoundKey, unregisterAdapter } from './chunk-OMGKHDDL.js';
 
 // src/events.ts
 var BRIDGE_ENVELOPE_VERSION = 1;
@@ -69,201 +71,6 @@ function fromEngineEvent(type, payload, t) {
     return { ...event, t };
   }
   return event;
-}
-
-// src/viseme.ts
-var CANONICAL_VISEMES = [
-  "sil",
-  "aa",
-  "E",
-  "I",
-  "O",
-  "U",
-  "MB",
-  "FV",
-  "TH",
-  "DD",
-  "kk",
-  "CH",
-  "SS",
-  "nn",
-  "RR"
-];
-var VRM1_VISEME_PRESETS = ["aa", "ih", "ou", "ee", "oh"];
-var VRM1_PRESET_OF_VISEME = {
-  sil: null,
-  aa: "aa",
-  E: "ee",
-  I: "ih",
-  O: "oh",
-  U: "ou",
-  MB: null,
-  FV: null,
-  TH: null,
-  DD: null,
-  kk: null,
-  CH: null,
-  SS: null,
-  nn: null,
-  RR: null
-};
-var VRM1_FALLBACK_OF_VISEME = {
-  sil: "aa",
-  aa: "aa",
-  E: "ee",
-  I: "ih",
-  O: "oh",
-  U: "ou",
-  MB: "aa",
-  FV: "ih",
-  TH: "aa",
-  DD: "ih",
-  kk: "aa",
-  CH: "ih",
-  SS: "ih",
-  nn: "ih",
-  RR: "ou"
-};
-var VISEME_ALIASES = {
-  sil: "sil",
-  silence: "sil",
-  rest: "sil",
-  neutral: "sil",
-  aa: "aa",
-  a: "aa",
-  ah: "aa",
-  e: "E",
-  ee: "E",
-  eh: "E",
-  i: "I",
-  ih: "I",
-  y: "I",
-  o: "O",
-  oh: "O",
-  ou: "U",
-  u: "U",
-  w: "U",
-  q: "U",
-  mb: "MB",
-  m: "MB",
-  b: "MB",
-  p: "MB",
-  pp: "MB",
-  fv: "FV",
-  f: "FV",
-  v: "FV",
-  ff: "FV",
-  th: "TH",
-  dd: "DD",
-  d: "DD",
-  t: "DD",
-  kk: "kk",
-  k: "kk",
-  g: "kk",
-  ch: "CH",
-  ss: "SS",
-  s: "SS",
-  z: "SS",
-  nn: "nn",
-  n: "nn",
-  rr: "RR",
-  r: "RR",
-  l: "RR"
-};
-function isViseme(value) {
-  return typeof value === "string" && CANONICAL_VISEMES.includes(value);
-}
-function normalizeViseme(value) {
-  if (typeof value !== "string") return null;
-  const key = value.trim().toLowerCase();
-  if (key === "") return null;
-  if (key === "sil") return "sil";
-  if (isViseme(value)) return value;
-  return VISEME_ALIASES[key] ?? null;
-}
-function toVrm1Preset(viseme) {
-  return VRM1_PRESET_OF_VISEME[viseme] ?? VRM1_FALLBACK_OF_VISEME[viseme];
-}
-var DEFAULT_ENVELOPE = {
-  attackMs: 40,
-  releaseMs: 120,
-  floor: 0
-};
-function clamp01(value) {
-  if (!Number.isFinite(value)) return 0;
-  if (value < 0) return 0;
-  if (value > 1) return 1;
-  return value;
-}
-function coefficient(ms, dtMs) {
-  if (ms <= 0) return 1;
-  if (dtMs <= 0) return 0;
-  const tau = ms / 3;
-  return clamp01(1 - Math.exp(-dtMs / tau));
-}
-function envelopeStep(current, target, dtMs, options = {}) {
-  const attackMs = options.attackMs ?? DEFAULT_ENVELOPE.attackMs;
-  const releaseMs = options.releaseMs ?? DEFAULT_ENVELOPE.releaseMs;
-  const floor = clamp01(options.floor ?? DEFAULT_ENVELOPE.floor);
-  const from = clamp01(current);
-  const to = clamp01(target);
-  const coeff = coefficient(to > from ? attackMs : releaseMs, dtMs);
-  const next = from + (to - from) * coeff;
-  const floored = to > 0 ? Math.max(next, Math.min(floor, to)) : next;
-  return clamp01(floored);
-}
-function envelopeFromLevels(levels, frameMs, options = {}) {
-  const out = [];
-  let current = 0;
-  for (const level of levels) {
-    current = envelopeStep(current, level, frameMs, options);
-    out.push(current);
-  }
-  return out;
-}
-function rmsAmplitude(samples, options = {}) {
-  const gain = options.gain ?? 1;
-  const noiseFloor = options.noiseFloor ?? 0.01;
-  const length = samples.length;
-  if (length === 0) return 0;
-  let sum = 0;
-  for (let i = 0; i < length; i += 1) {
-    const sample = samples[i] ?? 0;
-    sum += sample * sample;
-  }
-  const rms = Math.sqrt(sum / length);
-  if (!Number.isFinite(rms) || rms <= noiseFloor) return 0;
-  return clamp01((rms - noiseFloor) * gain);
-}
-var VisemeOrderError = class extends Error {
-  constructor(message = "viseme written before the expression pose (compositing-last rule)") {
-    super(message);
-    this.name = "VisemeOrderError";
-  }
-};
-function createMouthWriteGuard() {
-  let pose = false;
-  let viseme = false;
-  return {
-    beginFrame() {
-      pose = false;
-      viseme = false;
-    },
-    poseWritten() {
-      pose = true;
-    },
-    visemeWritten() {
-      if (!pose) throw new VisemeOrderError();
-      viseme = true;
-    },
-    isOrdered() {
-      return !viseme || pose;
-    }
-  };
-}
-function compositeVisemesLast(hooks, state, frame) {
-  hooks.writeExpressionPose(state);
-  hooks.writeViseme(frame.viseme, clamp01(frame.amplitude ?? 0));
 }
 
 // src/reducer.ts
@@ -625,7 +432,7 @@ var VISEME_CLASSIFIER_TUNING = Object.freeze({
   uMaxLowShare: 0.22,
   minBandEnergy: 1e-4
 });
-function clamp012(value) {
+function clamp01(value) {
   if (typeof value !== "number" || !Number.isFinite(value)) return 0;
   if (value <= 0) return 0;
   if (value >= 1) return 1;
@@ -637,10 +444,10 @@ function resolveTuning(overrides) {
 }
 function classifyWith(config, rms, bands) {
   if (!Number.isFinite(rms) || rms <= config.silenceRms) return SILENCE_VISEME;
-  const low = clamp012(bands?.low);
-  const midMid = clamp012(bands?.midMid);
-  const midHigh = clamp012(bands?.midHigh);
-  const high = clamp012(bands?.high);
+  const low = clamp01(bands?.low);
+  const midMid = clamp01(bands?.midMid);
+  const midHigh = clamp01(bands?.midHigh);
+  const high = clamp01(bands?.high);
   const total = low + midMid + midHigh + high;
   if (total <= config.minBandEnergy) return SILENCE_VISEME;
   const lowShare = low / total;
@@ -1281,6 +1088,6 @@ function capabilityFlagsForMode(mode) {
   return CAPABILITY_FLAGS.filter((flag) => flag.modes.includes(mode));
 }
 
-export { BRIDGE_CHANNEL, BRIDGE_ENVELOPE_VERSION, BRIDGE_MESSAGE_TYPE, CANONICAL_VISEMES, CAPABILITY_FLAGS, CAPABILITY_FLAG_IDS, DEFAULT_BRIDGE_INTERVAL_MS, DEFAULT_STAGE_MODE, ENGINE_EVENT_TYPE, MODE_SWITCHER_CONTEXTS, NEUTRAL_EXPRESSION_KEY, SILENCE_VISEME, STAGE_EVENT_TYPES, STAGE_LOCAL_EVENT_TYPE, STAGE_MODES, STAGE_MODE_ENTRIES, STAGE_TRANSITION_ACTIONS, StageError, VISEME_ALIASES, VISEME_CLASSIFIER_TUNING, VRM1_FALLBACK_OF_VISEME, VRM1_PRESET_OF_VISEME, VRM1_VISEME_PRESETS, VisemeOrderError, applySnapshot, capabilityFlagsForMode, channelOf, classifyViseme, compositeVisemesLast, createBridgeBatcher, createHostClock, createInitialState, createMouthWriteGuard, createStage, createVisemeClassifier, decodeEnvelope, defaultFrameScheduler, encodeEnvelope, envelopeFromLevels, envelopeStep, fromEngineEvent, getCapabilityFlag, hostClockHandshake, isCapabilityFlag, isStageEvent, isStageEventType, isStageMode, isViseme, normalizeViseme, parseKeyList, reduce, reduceAll, requiresStageInstance, resolveModeSwitcher, resolveStageMode, resolveStageModeDetailed, rmsAmplitude, stageTransitionAction, toVrm1Preset, toWireState };
+export { BRIDGE_CHANNEL, BRIDGE_ENVELOPE_VERSION, BRIDGE_MESSAGE_TYPE, CAPABILITY_FLAGS, CAPABILITY_FLAG_IDS, DEFAULT_BRIDGE_INTERVAL_MS, DEFAULT_STAGE_MODE, ENGINE_EVENT_TYPE, MODE_SWITCHER_CONTEXTS, NEUTRAL_EXPRESSION_KEY, SILENCE_VISEME, STAGE_EVENT_TYPES, STAGE_LOCAL_EVENT_TYPE, STAGE_MODES, STAGE_MODE_ENTRIES, STAGE_TRANSITION_ACTIONS, StageError, VISEME_CLASSIFIER_TUNING, applySnapshot, capabilityFlagsForMode, channelOf, classifyViseme, createBridgeBatcher, createHostClock, createInitialState, createStage, createVisemeClassifier, decodeEnvelope, defaultFrameScheduler, encodeEnvelope, fromEngineEvent, getCapabilityFlag, hostClockHandshake, isCapabilityFlag, isStageEvent, isStageEventType, isStageMode, parseKeyList, reduce, reduceAll, requiresStageInstance, resolveModeSwitcher, resolveStageMode, resolveStageModeDetailed, stageTransitionAction, toWireState };
 //# sourceMappingURL=index.js.map
 //# sourceMappingURL=index.js.map

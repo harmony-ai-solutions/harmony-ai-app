@@ -1,7 +1,7 @@
 import { V as Viseme, B as BRIDGE_ENVELOPE_VERSION, S as StageEvent, A as AvatarStageState, a as StageWarning, b as AvatarStateSnapshot } from './reducer-NZ80pHVJ.cjs';
 export { c as ActiveDyad, d as AiExpressionUpdateEvent, e as AppearancePreview, f as AppearanceUpdateEvent, g as AppearanceUpdatePayload, h as AvatarPresenceRejectedEvent, i as AvatarRegisterEvent, j as AvatarRequestCapabilitiesEvent, C as CANONICAL_VISEMES, k as CharacterAppearanceSync, l as CharacterExpressionPayload, E as ENGINE_EVENT_TYPE, m as EffectiveSet, n as EffectiveSetEntry, o as EngineEventType, p as EntityUtteranceEditEvent, q as EntityUtteranceEvent, r as EnvelopeOptions, s as ExpressionSetEvent, t as ExpressionSetPayload, u as ExpressionSetRef, H as HostPlaybackEvent, v as HostVisemeEvent, I as InitialStateOptions, M as MouthCompositeHooks, w as MouthFrame, x as MouthWriteGuard, N as NEUTRAL_EXPRESSION_KEY, P as PresenceRejectedPayload, y as PresenceSummary, R as RegisterEntryPayload, z as RegisterPayload, D as RequestCapabilitiesPayload, F as RmsOptions, G as STAGE_EVENT_TYPES, J as STAGE_LOCAL_EVENT_TYPE, K as SnapshotEvent, L as StageAppearanceState, O as StageEventBase, Q as StageEventType, T as StageExpressionState, U as StageLocalEventType, W as StageSpeakingState, X as StageState, Y as StageVocabulary, Z as StageWarningCode, _ as SttSpeechEvent, $ as TopEmotionEntry, a0 as TypingIndicatorEvent, a1 as TypingIndicatorPayload, a2 as UtterancePayload, a3 as VISEME_ALIASES, a4 as VRM1_FALLBACK_OF_VISEME, a5 as VRM1_PRESET_OF_VISEME, a6 as VRM1_VISEME_PRESETS, a7 as VisemeOrderError, a8 as Vrm1VisemePreset, a9 as applySnapshot, aa as compositeVisemesLast, ab as createInitialState, ac as createMouthWriteGuard, ad as envelopeFromLevels, ae as envelopeStep, af as fromEngineEvent, ag as isStageEvent, ah as isStageEventType, ai as isViseme, aj as normalizeViseme, ak as parseKeyList, al as reduce, am as reduceAll, an as rmsAmplitude, ao as toVrm1Preset } from './reducer-NZ80pHVJ.cjs';
-import { A as AppearanceManifest, S as StageMountTarget, a as StageAdapter } from './adapter-BB7Y4WgK.cjs';
-export { b as AdapterCreateOptions, D as DuplicateAdapterError, K as KnownStageVariant, R as RegisterAdapterOptions, d as STAGE_VARIANTS, e as StageAdapterFactory, f as TRANSITION_BUDGETS, g as TRANSITION_BUDGET_RANGE, h as TransitionBudgetName, c as TransitionOptions, T as TransitionReason, i as getAdapterFactory, j as hasAdapter, l as listAdapterVariants, r as registerAdapter, k as resetAdapterRegistry, m as resolveTransitionMs, u as unregisterAdapter } from './adapter-BB7Y4WgK.cjs';
+import { A as AppearanceManifest, b as StageMountTarget, S as StageAdapter } from './adapter-Bc7CgUKQ.cjs';
+export { a as AdapterCreateOptions, d as AppearanceAsset, D as DuplicateAdapterError, K as KnownStageVariant, R as RegisterAdapterOptions, e as STAGE_VARIANTS, f as StageAdapterFactory, g as TRANSITION_BUDGETS, h as TRANSITION_BUDGET_RANGE, i as TransitionBudgetName, T as TransitionOptions, c as TransitionReason, j as getAdapterFactory, k as hasAdapter, l as listAdapterVariants, r as registerAdapter, m as resetAdapterRegistry, n as resolveTransitionMs, u as unregisterAdapter } from './adapter-Bc7CgUKQ.cjs';
 export { A as AvatarUserPreferences, C as CAPABILITY_FLAGS, a as CAPABILITY_FLAG_IDS, b as CapabilityFlag, c as CapabilityFlagDefinition, d as CapabilityFlagPhase, D as DEFAULT_STAGE_MODE, M as MODE_SWITCHER_CONTEXTS, e as ModeSwitcherContext, f as ModeSwitcherInputs, g as ModeSwitcherState, S as STAGE_MODES, h as STAGE_MODE_ENTRIES, i as STAGE_TRANSITION_ACTIONS, j as StageHandle, k as StageHost, l as StageMode, m as StageModeEntry, n as StageModeInputs, o as StageModeResolution, p as StageModeResolutionReason, q as StageTransitionAction, r as StoredStageModePreference, s as capabilityFlagsForMode, t as getCapabilityFlag, u as isCapabilityFlag, v as isStageMode, w as requiresStageInstance, x as resolveModeSwitcher, y as resolveStageMode, z as resolveStageModeDetailed, B as stageTransitionAction } from './modes-BgRGKuhO.cjs';
 
 /**
@@ -118,6 +118,81 @@ declare function classifyViseme(rms: number, bands?: VisemeBands | null, tuning?
  * switching); see {@link VISEME_CLASSIFIER_TUNING}.
  */
 declare function createVisemeClassifier(tuning?: Partial<VisemeClassifierTuning> | null): VisemeClassifier;
+
+/**
+ * Shared expression/stance key resolution (open question #13).
+ *
+ * The engine's capability registry merges a plugin's registered vocabulary into
+ * a presence's effective set under **namespaced keys**:
+ *
+ * ```
+ * plugin:<pluginID>:<key>      // avatar/capabilities.go PluginNamespacedKey
+ * e.g. plugin:soulbits.desktop.ui:wink
+ * ```
+ *
+ * An `AI_EXPRESSION_UPDATE` may therefore carry a key with that prefix, while an
+ * appearance manifest (sheet entries, Rive input mappings) is authored against
+ * the **bare** keys (`wink`). Matching exactly would degrade every
+ * plugin-registered expression to `neutral`.
+ *
+ * `matchAvailableKey()` is the one shared answer both adapters use: exact match
+ * first, then a namespace-aware match (strip the `plugin:<id>:` prefix from the
+ * requested key, or find the namespaced spelling of a bare requested key), and
+ * only then the adapter's own fallback chain (compound components, `neutral`,
+ * first entry).
+ *
+ * The engine's exact-key overlap rule (a plugin entry that exactly matches a
+ * profile key replaces it *inside that presence*, un-namespaced) keeps working:
+ * that case is an ordinary exact match.
+ */
+/** Prefix the engine puts in front of plugin-only capability keys. */
+declare const PLUGIN_KEY_PREFIX = "plugin:";
+/** A key split into its plugin namespace and the authoring key. */
+interface PluginKeyParts {
+    /** Plugin ID the engine namespaced the key with (`soulbits.desktop.ui`). */
+    pluginId: string;
+    /** The key as the plugin authored it (`wink`). */
+    key: string;
+}
+/**
+ * Split `plugin:<pluginID>:<key>` into its parts. Returns `null` when the string
+ * is not namespaced (or has an empty plugin ID / key). Only the first two colons
+ * are structural: a key may itself contain colons.
+ */
+declare function parsePluginKey(key: string): PluginKeyParts | null;
+/** Namespace a plugin key the way the engine does (`plugin:<id>:<key>`). */
+declare function pluginNamespacedKey(pluginId: string, key: string): string;
+/** The bare authoring key of a possibly namespaced key (`wink` for `plugin:x:wink`). */
+declare function bareKeyOf(key: string): string | null;
+/** Why a key matched the available set. */
+type AvailableKeyMatchReason = "exact" | "namespace";
+/** One successful match of a requested key against the available keys. */
+interface AvailableKeyMatch {
+    /** The key to use — always one of the available keys. */
+    key: string;
+    /** `exact` for a literal match, `namespace` when the plugin prefix was bridged. */
+    reason: AvailableKeyMatchReason;
+}
+/**
+ * Match a requested expression/stance key against the keys an appearance
+ * actually implements.
+ *
+ *   1. exact match;
+ *   2. the requested key is namespaced (`plugin:<id>:<key>`) and its bare key is
+ *      available;
+ *   3. the requested key is bare and an available key is its namespaced spelling
+ *      (first in authored order — deterministic).
+ *
+ * Returns `null` when nothing matches; the caller then runs its fallback chain.
+ */
+declare function matchAvailableKey(requested: string, available: Iterable<string>): AvailableKeyMatch | null;
+/**
+ * Separator set the adapters treat as a compound key (`joy+trust`,
+ * `joy & trust`, `joy / trust`). Shared so sheet and Rive step the same way.
+ */
+declare const COMPOUND_KEY_SPLIT: RegExp;
+/** Split a compound expression key into its components (empty parts dropped). */
+declare function splitCompoundKey(key: string): string[];
 
 /**
  * RN <-> WebView bridge protocol.
@@ -461,4 +536,4 @@ declare function defaultFrameScheduler(): FrameScheduler;
  */
 declare function createStage(options: CreateStageOptions): Promise<Stage>;
 
-export { AppearanceManifest, AvatarStageState, AvatarStateSnapshot, BRIDGE_CHANNEL, BRIDGE_ENVELOPE_VERSION, BRIDGE_MESSAGE_TYPE, type BridgeBatcher, type BridgeBatcherOptions, type BridgeBatcherStats, type BridgeChannel, type BridgeEnvelope, type BridgeEnvelopeType, type BridgeMessageType, type CreateStageOptions, DEFAULT_BRIDGE_INTERVAL_MS, type DecodeResult, type DropPolicy, type FrameScheduler, type HostClock, type HostClockEnvelope, type HostClockOptions, SILENCE_VISEME, type Stage, StageAdapter, StageError, type StageErrorCode, StageEvent, type StageEventEnvelope, type StageFetchLike, type StageFetchResponse, StageMountTarget, type StageReadyEnvelope, type StageStateEnvelope, StageWarning, VISEME_CLASSIFIER_TUNING, Viseme, type VisemeBands, type VisemeClassification, type VisemeClassifier, type VisemeClassifierTuning, type WireStageState, channelOf, classifyViseme, createBridgeBatcher, createHostClock, createStage, createVisemeClassifier, decodeEnvelope, defaultFrameScheduler, encodeEnvelope, hostClockHandshake, toWireState };
+export { AppearanceManifest, type AvailableKeyMatch, type AvailableKeyMatchReason, AvatarStageState, AvatarStateSnapshot, BRIDGE_CHANNEL, BRIDGE_ENVELOPE_VERSION, BRIDGE_MESSAGE_TYPE, type BridgeBatcher, type BridgeBatcherOptions, type BridgeBatcherStats, type BridgeChannel, type BridgeEnvelope, type BridgeEnvelopeType, type BridgeMessageType, COMPOUND_KEY_SPLIT, type CreateStageOptions, DEFAULT_BRIDGE_INTERVAL_MS, type DecodeResult, type DropPolicy, type FrameScheduler, type HostClock, type HostClockEnvelope, type HostClockOptions, PLUGIN_KEY_PREFIX, type PluginKeyParts, SILENCE_VISEME, type Stage, StageAdapter, StageError, type StageErrorCode, StageEvent, type StageEventEnvelope, type StageFetchLike, type StageFetchResponse, StageMountTarget, type StageReadyEnvelope, type StageStateEnvelope, StageWarning, VISEME_CLASSIFIER_TUNING, Viseme, type VisemeBands, type VisemeClassification, type VisemeClassifier, type VisemeClassifierTuning, type WireStageState, bareKeyOf, channelOf, classifyViseme, createBridgeBatcher, createHostClock, createStage, createVisemeClassifier, decodeEnvelope, defaultFrameScheduler, encodeEnvelope, hostClockHandshake, matchAvailableKey, parsePluginKey, pluginNamespacedKey, splitCompoundKey, toWireState };

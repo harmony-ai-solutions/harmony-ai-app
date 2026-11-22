@@ -759,6 +759,52 @@ function resolveTransitionMs(budget, options = {}) {
   return TRANSITION_BUDGETS[budget];
 }
 
+// src/keys.ts
+var PLUGIN_KEY_PREFIX = "plugin:";
+function parsePluginKey(key) {
+  if (typeof key !== "string") return null;
+  const trimmed = key.trim();
+  if (!trimmed.startsWith(PLUGIN_KEY_PREFIX)) return null;
+  const rest = trimmed.slice(PLUGIN_KEY_PREFIX.length);
+  const separator = rest.indexOf(":");
+  if (separator <= 0) return null;
+  const pluginId = rest.slice(0, separator).trim();
+  const bare = rest.slice(separator + 1).trim();
+  if (pluginId === "" || bare === "") return null;
+  return { pluginId, key: bare };
+}
+function pluginNamespacedKey(pluginId, key) {
+  return `${PLUGIN_KEY_PREFIX}${pluginId.trim()}:${key.trim()}`;
+}
+function bareKeyOf(key) {
+  if (typeof key !== "string") return null;
+  const parts = parsePluginKey(key);
+  if (parts) return parts.key;
+  const trimmed = key.trim();
+  return trimmed === "" ? null : trimmed;
+}
+function matchAvailableKey(requested, available) {
+  const wanted = typeof requested === "string" ? requested.trim() : "";
+  if (wanted === "") return null;
+  const keys = Array.from(available, (key) => key);
+  const set = new Set(keys);
+  if (set.has(wanted)) return { key: wanted, reason: "exact" };
+  const namespaced = parsePluginKey(wanted);
+  if (namespaced && set.has(namespaced.key)) {
+    return { key: namespaced.key, reason: "namespace" };
+  }
+  for (const candidate of keys) {
+    const parts = parsePluginKey(candidate);
+    if (parts && parts.key === wanted) return { key: candidate, reason: "namespace" };
+  }
+  return null;
+}
+var COMPOUND_KEY_SPLIT = /[\s+&,|/]+/;
+function splitCompoundKey(key) {
+  if (typeof key !== "string") return [];
+  return key.split(COMPOUND_KEY_SPLIT).filter((part) => part !== "");
+}
+
 // src/bridge.ts
 var BRIDGE_MESSAGE_TYPE = {
   /** host -> stage: one stage/engine event. */
@@ -1342,12 +1388,14 @@ exports.BRIDGE_MESSAGE_TYPE = BRIDGE_MESSAGE_TYPE;
 exports.CANONICAL_VISEMES = CANONICAL_VISEMES;
 exports.CAPABILITY_FLAGS = CAPABILITY_FLAGS;
 exports.CAPABILITY_FLAG_IDS = CAPABILITY_FLAG_IDS;
+exports.COMPOUND_KEY_SPLIT = COMPOUND_KEY_SPLIT;
 exports.DEFAULT_BRIDGE_INTERVAL_MS = DEFAULT_BRIDGE_INTERVAL_MS;
 exports.DEFAULT_STAGE_MODE = DEFAULT_STAGE_MODE;
 exports.DuplicateAdapterError = DuplicateAdapterError;
 exports.ENGINE_EVENT_TYPE = ENGINE_EVENT_TYPE;
 exports.MODE_SWITCHER_CONTEXTS = MODE_SWITCHER_CONTEXTS;
 exports.NEUTRAL_EXPRESSION_KEY = NEUTRAL_EXPRESSION_KEY;
+exports.PLUGIN_KEY_PREFIX = PLUGIN_KEY_PREFIX;
 exports.SILENCE_VISEME = SILENCE_VISEME;
 exports.STAGE_EVENT_TYPES = STAGE_EVENT_TYPES;
 exports.STAGE_LOCAL_EVENT_TYPE = STAGE_LOCAL_EVENT_TYPE;
@@ -1365,6 +1413,7 @@ exports.VRM1_PRESET_OF_VISEME = VRM1_PRESET_OF_VISEME;
 exports.VRM1_VISEME_PRESETS = VRM1_VISEME_PRESETS;
 exports.VisemeOrderError = VisemeOrderError;
 exports.applySnapshot = applySnapshot;
+exports.bareKeyOf = bareKeyOf;
 exports.capabilityFlagsForMode = capabilityFlagsForMode;
 exports.channelOf = channelOf;
 exports.classifyViseme = classifyViseme;
@@ -1391,8 +1440,11 @@ exports.isStageEventType = isStageEventType;
 exports.isStageMode = isStageMode;
 exports.isViseme = isViseme;
 exports.listAdapterVariants = listAdapterVariants;
+exports.matchAvailableKey = matchAvailableKey;
 exports.normalizeViseme = normalizeViseme;
 exports.parseKeyList = parseKeyList;
+exports.parsePluginKey = parsePluginKey;
+exports.pluginNamespacedKey = pluginNamespacedKey;
 exports.reduce = reduce;
 exports.reduceAll = reduceAll;
 exports.registerAdapter = registerAdapter;
@@ -1403,6 +1455,7 @@ exports.resolveStageMode = resolveStageMode;
 exports.resolveStageModeDetailed = resolveStageModeDetailed;
 exports.resolveTransitionMs = resolveTransitionMs;
 exports.rmsAmplitude = rmsAmplitude;
+exports.splitCompoundKey = splitCompoundKey;
 exports.stageTransitionAction = stageTransitionAction;
 exports.toVrm1Preset = toVrm1Preset;
 exports.toWireState = toWireState;

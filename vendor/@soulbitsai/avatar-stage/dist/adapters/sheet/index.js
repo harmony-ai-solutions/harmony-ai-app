@@ -1,4 +1,4 @@
-import { hasAdapter, registerAdapter, TRANSITION_BUDGET_RANGE, DuplicateAdapterError } from '../../chunk-SU53TGLI.js';
+import { hasAdapter, registerAdapter, TRANSITION_BUDGET_RANGE, matchAvailableKey, splitCompoundKey, DuplicateAdapterError } from '../../chunk-OMGKHDDL.js';
 
 // src/adapters/sheet/manifest.ts
 var SHEET_VARIANT = "sheet";
@@ -206,18 +206,29 @@ function preferredSource(entry) {
 function sheetEntryKind(entry) {
   return sourcesOfKind(entry, "clip").length > 0 ? "clip" : "still";
 }
-var COMPOUND_SPLIT = /[\s+&,|/]+/;
 function resolveEntryKey(manifest, requested) {
   if (manifest.entries.size === 0) return null;
   const wanted = requested.trim();
-  if (wanted !== "" && manifest.entries.has(wanted)) {
-    return { key: wanted, exact: true, fallback: false, reason: "exact" };
+  const match = matchAvailableKey(wanted, manifest.entries.keys());
+  if (match) {
+    return {
+      key: match.key,
+      exact: match.reason === "exact",
+      fallback: false,
+      reason: match.reason
+    };
   }
-  const components = wanted.split(COMPOUND_SPLIT).filter((part) => part !== "");
+  const components = splitCompoundKey(wanted);
   if (components.length > 1) {
     for (const part of components) {
-      if (manifest.entries.has(part)) {
-        return { key: part, exact: false, fallback: true, reason: "compound" };
+      const componentMatch = matchAvailableKey(part, manifest.entries.keys());
+      if (componentMatch) {
+        return {
+          key: componentMatch.key,
+          exact: false,
+          fallback: true,
+          reason: componentMatch.reason === "namespace" ? "namespace" : "compound"
+        };
       }
     }
   }
@@ -1610,6 +1621,12 @@ var SheetAdapter = class {
       if (!this.loggedFallbacks.has(detail)) {
         this.loggedFallbacks.add(detail);
         this.log(`sheet: expression key not in appearance subset; ${detail}`);
+      }
+    } else if (resolved.reason === "namespace") {
+      const detail = `${requested} -> ${resolved.key}`;
+      if (!this.loggedFallbacks.has(detail)) {
+        this.loggedFallbacks.add(detail);
+        this.log(`sheet: resolved plugin-namespaced key; ${detail}`);
       }
     }
     this.player.show(resolved.key, {

@@ -31,6 +31,7 @@
   "dependencies": {
     "@emoji-mart/data": "^1.2.1",
     "@harmony-ai-solutions/soulbits-api-client": "git+ssh://git@github.com:harmony-ai-solutions/soulbits-api-client-js.git#5b759181716e0477cea8906c5b8bcfbbc651dc06",
+    "@rive-app/canvas-advanced": "^2.54.0",
     "@soulbitsai/avatar-profile-client": "file:./vendor/@soulbitsai/avatar-profile-client",
     "@soulbitsai/avatar-stage": "file:./vendor/@soulbitsai/avatar-stage",
     "@invertase/react-native-apple-authentication": "^2.5.1",

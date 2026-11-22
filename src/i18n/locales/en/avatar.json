@@ -20,6 +20,11 @@
     "comingLater": "coming in a later update",
     "comingInPhase": "coming in phase {{phase}}"
   },
+  "watermark": {
+    "badge": "Watermarked",
+    "badgeTooltip": "This rig carries a Rive trial watermark. It was imported with an explicit override.",
+    "detailBody": "The engine detected a Rive trial/export watermark in this rig. It only entered the library because someone chose \"import anyway\"; the badge stays on every surface."
+  },
   "settings": {
     "title": "Avatars",
     "rowLabel": "Avatars",
@@ -129,7 +134,20 @@
     "codes": "Engine codes",
     "warnings": "Warnings",
     "filesHeader": "Per-file results",
-    "dismiss": "Dismiss"
+    "dismiss": "Dismiss",
+    "watermark": {
+      "title": "This Rive rig is watermarked",
+      "body": "A Rive trial/export watermark marker was found in the selected .riv file. The engine records it as a warning rather than rejecting the file, so this import is held here: nothing enters the library unless you explicitly override.",
+      "markers": "Markers found: {{markers}}",
+      "override": "Import anyway and mark this avatar as watermarked",
+      "overrideHint": "The avatar will be imported with a persistent \"Watermarked\" badge on its library card, details, appearance picker and stage.",
+      "imported": "Imported with the watermarked badge — the override is recorded in its provenance.",
+      "scanning": "Scanning the .riv file for a trial watermark…",
+      "blocked": "Tick \"Import anyway\" to import a watermarked rig.",
+      "unreadableTitle": "The .riv file could not be scanned",
+      "unreadableBody": "The selected file could not be read, so the watermark check could not run. Remove it and choose the file again.",
+      "unreadableBlocked": "An unreadable .riv file cannot be imported."
+    }
   },
   "reject": {
     "codes": {
@@ -315,6 +333,66 @@
       "expression_entry_locked": "Core keys cannot be removed.",
       "expression_entry_unknown": "The entry does not exist.",
       "expression_idle_rule_unknown": "The idle rule does not exist."
+    }
+  },
+  "riveEditor": {
+    "title": "Rive mapping",
+    "expand": "Edit mapping",
+    "collapse": "Close editor",
+    "proOnly": "Rive artboard and input mapping is an advanced (Pro) feature.",
+    "previewNote": "v1 is validation-only: the artboard preview needs the full Rive runtime, so this editor shows the resolved manifest, the validator's issues and the runtime's fallbacks instead of a live render.",
+    "hint": "The authored document stored in this library item. Rive's state machine owns timing — these rows only route expression, viseme and stance keys to inputs.",
+    "artboard": "Artboard",
+    "artboardPlaceholder": "First artboard (default)",
+    "stateMachine": "State machine",
+    "stateMachinePlaceholder": "First state machine (default)",
+    "defaultState": "Default expression",
+    "mappingsTitle": "Expression mappings",
+    "mappingsHint": "One row per expression key: the state-machine input it drives, and the value written for boolean/number inputs.",
+    "expressionKey": "Expression key",
+    "inputName": "Input",
+    "valueKind": "Value type",
+    "valueKinds": {
+      "unset": "Default",
+      "boolean": "Boolean",
+      "number": "Number"
+    },
+    "value": "Value",
+    "removeRow": "Remove row",
+    "addMapping": "Add mapping",
+    "visemesTitle": "Viseme mappings",
+    "visemesHint": "Canonical viseme → mouth input. The adapter writes these after the expression pose.",
+    "viseme": "Viseme",
+    "addViseme": "Add viseme",
+    "stancesTitle": "Stance mappings",
+    "stancesHint": "Stance key → input. Stances have no neutral fallback: an unmatched stance is cleared.",
+    "stanceKey": "Stance key",
+    "addStance": "Add stance",
+    "triggersTitle": "Activity triggers",
+    "triggers": {
+      "speaking": "Speaking starts",
+      "listening": "Listening starts",
+      "thinking": "Thinking starts"
+    },
+    "errorsTitle": "The manifest will not render until these are fixed",
+    "warningsTitle": "Notes (the runtime falls back where these are missing)",
+    "save": "Save manifest",
+    "saving": "Saving…",
+    "saved": "Manifest saved",
+    "saveFailed": "Could not save the manifest: {{message}}",
+    "blockedByErrors": "Fix the errors above before saving.",
+    "issueCodes": {
+      "not_an_object": "The manifest is not a JSON object.",
+      "missing_source": "No .riv source resolved — import a Rive file for this item.",
+      "missing_artboard": "No artboard named; the runtime uses the file's first artboard.",
+      "missing_state_machine": "No state machine named; the runtime uses the first one.",
+      "no_mappings": "No expression mappings; every expression resolves to the default state.",
+      "malformed_mapping": "A mapping has no usable input and is skipped.",
+      "duplicate_mapping": "The same key is declared twice; the last one wins.",
+      "malformed_viseme": "A viseme mapping has no usable input and is skipped.",
+      "unknown_viseme": "A viseme key is not canonical and is skipped.",
+      "malformed_stance": "A stance mapping has no usable input and is skipped.",
+      "malformed_trigger": "A trigger has no usable input and is ignored."
     }
   }
 }
