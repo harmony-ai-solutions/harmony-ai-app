@@ -39,6 +39,7 @@ import {
 import { appearanceCountOf, absoluteAvatarUrl } from '../../store/avatarStageUtils';
 import { loadAvatarStageSeed, type AvatarStageSeed } from '../../services/avatar/avatarService';
 import { createStageBridge, injectScriptForEnvelope, type StageBridge } from '../../services/avatar/stageBridge';
+import { isLipSyncDriving, registerLipSyncStage } from '../../services/avatar/lipSyncApp';
 import { createLogger } from '../../utils/logger';
 
 const log = createLogger('[avatarStage]');
@@ -129,6 +130,8 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
   const webviewRef = React.useRef<any>(null);
   const bridgeRef = React.useRef<StageBridge | null>(null);
   const handleRef = React.useRef<StageHandle | null>(null);
+  /** Lip-sync stage membership (registered only once the handle is live). */
+  const lipSyncUnregisterRef = React.useRef<(() => void) | null>(null);
   /** Last `stage/state` telemetry (the host-side readback for `snapshot()`). */
   const lastWireStateRef = React.useRef<unknown>(null);
   const [seed, setSeed] = React.useState<AvatarStageSeed | null>(null);
@@ -214,9 +217,19 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
         };
         handleRef.current = handle;
         avatarStageActions.registerStageHandle(entityId, handle);
+        // Lip sync (5-3) joins only now: dispatching 30 Hz frames during
+        // hydration would crowd the bounded pending-event queue. Registering
+        // also seeds an already-open speaking window.
+        lipSyncUnregisterRef.current?.();
+        lipSyncUnregisterRef.current = registerLipSyncStage(entityId);
       },
       onState: wire => {
         lastWireStateRef.current = wire;
+        // While lip sync owns the feed (5-3), its per-frame envelope is
+        // authoritative; telemetry would overwrite it with the amplitude of
+        // the last viseme transition. Telemetry still seeds the mirror when
+        // no host audio is driving the stage.
+        if (isLipSyncDriving(entityId)) return;
         avatarStageActions.setEntitySpeaking(entityId, {
           active: wire.speaking.active,
           viseme: wire.speaking.viseme,
@@ -240,6 +253,10 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
 
     return () => {
       clearTimeout(timeout);
+      if (lipSyncUnregisterRef.current) {
+        lipSyncUnregisterRef.current();
+        lipSyncUnregisterRef.current = null;
+      }
       if (handleRef.current) {
         avatarStageActions.unregisterStageHandle(entityId, handleRef.current);
         handleRef.current = null;

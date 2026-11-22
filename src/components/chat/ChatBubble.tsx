@@ -13,7 +13,6 @@ import {
 import { hasPlaybackStarted, isPlaybackPaused, isPlaybackInProgress } from '../../services/playbackState';
 import { Theme } from '../../theme/types';
 import { ConversationMessage } from '../../database/models';
-import { EmojiAwareText } from '../emoji/EmojiAwareText';
 import EmojiService from '../../services/EmojiService';
 import { hapticLightPress } from '../../utils/haptics';
 import { createLogger } from '../../utils/logger';
@@ -450,7 +449,7 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({
 
           setIsPlaying(false);
           setCurrentPosition(0);
-        } catch (error) {
+        } catch {
           // Playback might have stopped or encountered an error
           setIsPlaying(false);
           setCurrentPosition(0);
@@ -512,11 +511,20 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({
         // Check if the correct audio is loaded
         if (!AudioPlayer.isMessageLoaded(message.id)) {
           log.debug(`Loading audio for message ${message.id} (current: ${AudioPlayer.getCurrentMessageId()})`);
-          // Wrong audio is loaded, load the correct one
+          // Wrong audio is loaded, load the correct one. The 4th argument is
+          // the avatar role (5-3): ONLY the entity's own TTS may drive the
+          // stage's mouth — a user's recording shared in the chat never can.
+          // Mirrors desktop's `drivesAvatar` (`!isOwn` + the partner authored
+          // it; another participant's broadcast must not animate this avatar).
           await AudioPlayer.loadAudioForMessage(
             message.id,
             audioBytes,
-            message.audio_mime_type || 'audio/wav'
+            message.audio_mime_type || 'audio/wav',
+            {
+              entityId: message.entity_id,
+              drivesAvatar:
+                !isOwn && message.sender_entity_id === message.entity_id,
+            },
           );
           
           // Update duration if we get it

@@ -120,6 +120,68 @@ engine keeps owning the set. No appearance = nothing to declare = silence.
 | `src/services/__tests__/entitySessionAvatarWiring.test.ts` | the five engine-event cases end-to-end through `handleEntityEvent` |
 | `src/components/avatar/__tests__/AvatarStageWebView.test.tsx` | lazy mount gate, seeding, ready/handle, teardown, background |
 | `src/components/avatar/__tests__/avatarChrome.test.tsx` | pill hidden/disabled/writes, HUD ⚑ disabled-with-reason, mic/transcript presses |
+| `src/services/avatar/__tests__/nativeRms.test.ts` | WAV decode, band emphasis, tap lifecycle + position anchoring, honest `null` for non-WAV |
+| `src/services/avatar/__tests__/lipSyncApp.test.ts` | classifier vectors through the vendored package, transition-only dispatch, speaking window, stuck mouths, own recordings, ≤60 Hz cadence |
+| `src/services/__tests__/AudioPlayer.playbackEvents.test.ts` | `loaded`/transport events, `drivesAvatar` role, terminal states, subscriber isolation |
+
+## Lip sync (5-3): TTS playback → visemes
+
+The phone's mouth is driven by the app's own playback path, not by the stage:
+
+| piece | file | responsibility |
+| --- | --- | --- |
+| Host RMS tap | `src/services/avatar/nativeRms.ts` | decode the utterance's PCM WAV once, then emit `{rms, bands, t}` at 30 Hz keyed to the player's position |
+| Runtime | `src/services/avatar/lipSyncApp.ts` | shared classifier → transitions only; `host/viseme` + `host/playback`; per-frame `speakingByEntity`; stuck-mouth guards |
+| Playback events | `src/services/AudioPlayer.ts` | `subscribePlayback` + `loaded`/`state` events, the `drivesAvatar` role and the track bytes |
+| Role at the source | `src/components/chat/ChatBubble.tsx` | `drivesAvatar = !isOwn && sender === entity` (mirrors desktop) |
+| Stage membership | `src/components/avatar/AvatarStageWebView.tsx` | `registerLipSyncStage(entityId)` on `stage/ready`, unregister on teardown |
+
+### The tap decision (recorded)
+
+The installed `react-native-track-player@5.0.0-alpha0-nightly` has **no**
+amplitude/waveform hook — its public surface is progress/volume/rate/queue
+(verified in `lib/typescript` and the Android sources). A native tap is larger
+than the problem: RNTP keeps its `QueuedAudioPlayer` private, exposes no audio
+session id, Android `Visualizer` needs that id plus RECORD_AUDIO, and iOS has
+no output-mix analyzer (it would need an `MTAudioProcessingTap` patched onto
+RNTP's `AVPlayerItem`). The app instead analyzes the SAME PCM the player is
+sounding: `AudioPlayer` already holds the (WAV) bytes and sniffs the container,
+so the tap decodes a RIFF payload once and windowed-FFTs it per frame. No
+permission, no native registration, both platforms identical, fully unit-tested.
+Routing audio through the stage WebView's WebAudio (the plan's option d) was
+explicitly not implemented.
+
+**Documented v1 limitation:** only PCM WAV is decoded. mp3/ogg/flac — and a
+WAV header we cannot read — emit no frames, log once, and leave the mouth
+closed (`sil`) while the audio plays. Band-less frames are not synthesized:
+the shared classifier classifies them `sil` anyway. If the engine ever ships
+real mp3, a native decoder can be added behind the same `NativeRmsTap`
+interface with no change to `lipSyncApp.ts`.
+
+### Events and cadence
+
+- `host/viseme` (`{viseme, amplitude}`) — **transitions only**, dispatched
+  through `avatarStageStore.dispatchStageEvent` → the live `StageHandle` →
+  `stageBridge.sendEvent` (the shared ≤60 Hz batcher, latest-wins per channel,
+  viseme coalesced by window peak).
+- `host/playback` (`{active, duration_ms?}`) — the speaking window; `false`
+  clears it.
+- `speakingByEntity` is written every frame (the amplitude stream for
+  Rive/VRM adapters), never persisted.
+- Every exit — pause, `ended`, decoder `error`, an aborted load, a queue
+  `stop`/reset, background teardown and the audio-focus interruption RNTP
+  reports as `paused` — funnels through `end()`: tap stopped, classifier reset,
+  `sil` + `{active:false}` dispatched (idempotent).
+
+### Lip-sync device checks
+
+- Play an entity's voice reply in a stage mode: the mouth follows the voice;
+  pause ⇒ mouth closes; resume ⇒ reopens; scrub ⇒ no stale mouth.
+- Play a user's own voice note: the avatar must NOT animate.
+- Let a call/another app take audio focus mid-reply: mouth closes (RNTP pauses).
+- Leave the screen (or scroll the bubble away) mid-playback: the RNTP
+  `playback-state` event still closes the mouth.
+- Text-only reply, and a non-WAV payload: mouth stays closed.
 
 ## Manual (device-only) verification
 

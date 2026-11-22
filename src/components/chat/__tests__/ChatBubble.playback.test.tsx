@@ -16,7 +16,7 @@
  */
 
 import React from 'react';
-import { StyleSheet, View } from 'react-native';
+import { StyleSheet } from 'react-native';
 import { act, fireEvent, render } from '@testing-library/react-native';
 import { ChatBubble } from '../ChatBubble';
 import { ConversationMessage } from '../../../database/models';
@@ -408,9 +408,37 @@ describe('ChatBubble — metadata-only media (two-phase loading)', () => {
       'meta-audio-1',
       'UVVJRFJBPT0=',
       'audio/wav',
+      {
+        entityId: 'char-entity',
+        // The partner's own TTS drives the avatar's mouth (5-3).
+        drivesAvatar: true,
+      },
     );
     expect(mockResume).toHaveBeenCalled();
     expect(isShowingPlaying(utils)).toBe(true);
+  });
+
+  it('never assigns the avatar role to a user recording (isOwn)', async () => {
+    mockIsMessageLoaded.mockReturnValue(false);
+    const ownAudio: ConversationMessage = {
+      ...audioMessage,
+      id: 'own-audio-1',
+      sender_entity_id: 'user-entity',
+    };
+    const utils = await render(
+      <ChatBubble message={ownAudio} isOwn theme={theme} />,
+    );
+    await flush();
+
+    await fireEvent.press(utils.getByTestId('chat-audio-own-audio-1'));
+    await flush();
+
+    expect(mockLoadAudio).toHaveBeenCalledWith(
+      'own-audio-1',
+      'QUJDRA==',
+      'audio/wav',
+      { entityId: 'char-entity', drivesAvatar: false },
+    );
   });
 
   it('does not render an audio player for a text-only message', async () => {

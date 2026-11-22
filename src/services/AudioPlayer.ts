@@ -49,6 +49,7 @@ import TrackPlayer, {
   Track,
   PlaybackState,
 } from 'react-native-track-player';
+
 import { parseBuffer } from 'music-metadata';
 import { Buffer } from 'buffer';
 import RNFS from 'react-native-fs';
@@ -63,6 +64,76 @@ import {
 const log = createLogger('[AudioPlayer]');
 
 /**
+ * What the loaded track IS, for the avatar lip-sync path (avatar 5-3).
+ *
+ * `drivesAvatar` is the app's mirror of desktop's `drivesAvatar` role: only the
+ * entity's own TTS may move an avatar's mouth. The user's own voice notes are
+ * played by the same single player, so the role must travel with the track —
+ * the default is `false`, i.e. "never animate".
+ */
+export interface AudioPlaybackRole {
+  /** The entity whose stage/model may read the mouth. */
+  entityId?: string | null;
+  /** True only for the entity's TTS (never a user recording / preview). */
+  drivesAvatar?: boolean;
+}
+
+/** Why a playback event was emitted. */
+export type AudioPlaybackReason =
+  | 'loaded'
+  | 'playing'
+  | 'paused'
+  | 'ended'
+  | 'error'
+  | 'stopped';
+
+/**
+ * One playback notification. `loaded` carries the bytes (so the lip-sync tap
+ * can decode them before playback starts); `state` events drive the speaking
+ * window and every stuck-mouth exit.
+ */
+export interface AudioPlaybackEvent {
+  kind: 'loaded' | 'state';
+  playing: boolean;
+  reason: AudioPlaybackReason;
+  messageId: string | null;
+  entityId: string | null;
+  drivesAvatar: boolean;
+  durationSeconds: number;
+  /** Host-clock ms. */
+  at: number;
+  /** Present on `kind: 'loaded'` only. */
+  base64?: string | null;
+  mimeType?: string;
+}
+
+/** What the loaded track currently is (for a late lip-sync binding). */
+export interface AudioPlaybackLoaded {
+  base64: string;
+  mimeType: string;
+  entityId: string | null;
+  drivesAvatar: boolean;
+}
+
+/** The playback source `lipSyncApp` binds to (structurally typed for tests). */
+export interface AudioPlaybackSource {
+  subscribePlayback(listener: (event: AudioPlaybackEvent) => void): () => void;
+  getLoadedAudio?(): AudioPlaybackLoaded | null;
+}
+
+/**
+ * RNTP's wire event names, pinned as literals so this module never depends on
+ * the `Event` enum being present in a partial jest mock. The values are the
+ * installed package's `Event.PlaybackState` / `PlaybackError` /
+ * `PlaybackQueueEnded` string values.
+ */
+const PLAYER_EVENT = Object.freeze({
+  STATE: 'playback-state',
+  ERROR: 'playback-error',
+  QUEUE_ENDED: 'playback-queue-ended',
+});
+
+/**
  * Cache directory for playable audio files (see the file header). Lives under
  * the OS cache root so the system may also reclaim it under storage pressure;
  * our own prune keeps it small in normal use.
@@ -75,6 +146,168 @@ const AUDIO_CACHE_MAX_FILES = 8;
 export class AudioPlayer {
   private isInitialized: boolean = false;
   private currentMessageId: string | null = null;
+  /** Entity + role of the loaded track (avatar 5-3). */
+  private entityId: string | null = null;
+  private drivesAvatar: boolean = false;
+  /** The loaded utterance's bytes, kept for the lip-sync tap (never played from memory). */
+  private loadedBase64: string | null = null;
+  private loadedMimeType: string = 'audio/wav';
+  private durationSeconds: number = 0;
+  /** Playback observers (lip sync). Module users subscribe once. */
+  private playbackSubscribers = new Set<(event: AudioPlaybackEvent) => void>();
+  /** RNTP event listeners are attached once, after `setupPlayer`. */
+  private playerEventsAttached = false;
+
+  /**
+   * Subscribe to playback notifications (avatar lip sync binds here, once).
+   * Returns the unsubscribe function; never throws.
+   */
+  subscribePlayback(listener: (event: AudioPlaybackEvent) => void): () => void {
+    if (typeof listener !== 'function') return () => {};
+    this.playbackSubscribers.add(listener);
+    return () => {
+      this.playbackSubscribers.delete(listener);
+    };
+  }
+
+  /**
+   * The bytes + role of the loaded track, or `null`. Lets a stage that mounts
+   * mid-utterance prime the lip-sync tap without re-reading the file.
+   */
+  getLoadedAudio(): AudioPlaybackLoaded | null {
+    if (!this.loadedBase64) return null;
+    return {
+      base64: this.loadedBase64,
+      mimeType: this.loadedMimeType,
+      entityId: this.entityId,
+      drivesAvatar: this.drivesAvatar,
+    };
+  }
+
+  /**
+   * Attach the RNTP transport events once, after the player exists.
+   *
+   * These are the ONLY reliable stuck-mouth guards when no screen is polling:
+   * a FlatList unmount, a backgrounded bubble, an audio-focus interruption
+   * (`paused` — see `playbackState.ts`), a decoder error, and the queue ending
+   * all arrive here. `loading` / `ready` / `buffering` are transients and
+   * deliberately DO NOT close the window.
+   *
+   * Guarded for partial jest mocks: the bridge is optional.
+   */
+  private attachPlayerEvents(): void {
+    if (this.playerEventsAttached) return;
+    const player = TrackPlayer as unknown as {
+      addEventListener?: (event: string, listener: (payload: any) => void) => unknown;
+    };
+    if (typeof player.addEventListener !== 'function') return;
+    this.playerEventsAttached = true;
+    const safeAttach = (event: string, listener: (payload: any) => void): void => {
+      try {
+        player.addEventListener?.(event, listener);
+      } catch (error) {
+        log.debug(`could not subscribe to ${event}:`, error);
+      }
+    };
+    safeAttach(PLAYER_EVENT.STATE, payload => this.handlePlayerState(payload?.state));
+    safeAttach(PLAYER_EVENT.ERROR, () => this.emitState(false, 'error'));
+    safeAttach(PLAYER_EVENT.QUEUE_ENDED, () => this.emitState(false, 'ended'));
+  }
+
+  /** Translate one RNTP playback state into the lip-sync window vocabulary. */
+  private handlePlayerState(state: unknown): void {
+    switch (state) {
+      case State.Playing:
+        this.emitState(true, 'playing');
+        break;
+      case State.Paused:
+        // External audio-focus loss / iOS interruption. A user tap-pause also
+        // lands here; either way the mouth closes (and a later `playing`
+        // event re-opens it after any auto-resume).
+        this.emitState(false, 'paused');
+        break;
+      case State.Ended:
+        this.emitState(false, 'ended');
+        break;
+      case State.Stopped:
+      case State.None:
+        this.emitState(false, 'stopped');
+        break;
+      case State.Error:
+        this.emitState(false, 'error');
+        break;
+      default:
+        // loading / ready / buffering / connecting: still working on the
+        // utterance; never treat them as an end (playbackState.ts explains why).
+        break;
+    }
+  }
+
+  /** Emit one notification to every subscriber; a bad listener cannot break playback. */
+  private emitPlayback(event: AudioPlaybackEvent): void {
+    for (const listener of [...this.playbackSubscribers]) {
+      try {
+        listener(event);
+      } catch (error) {
+        log.debug('playback listener failed:', error);
+      }
+    }
+  }
+
+  /** Emit a transport state event for the currently loaded track. */
+  private emitState(playing: boolean, reason: AudioPlaybackReason): void {
+    this.emitPlayback({
+      kind: 'state',
+      playing,
+      reason,
+      messageId: this.currentMessageId,
+      entityId: this.entityId,
+      drivesAvatar: this.drivesAvatar,
+      durationSeconds: this.durationSeconds,
+      at: Date.now(),
+    });
+  }
+
+  /** Emit the `loaded` notification (bytes + role) after a track is queued. */
+  private emitLoaded(): void {
+    this.emitPlayback({
+      kind: 'loaded',
+      playing: false,
+      reason: 'loaded',
+      messageId: this.currentMessageId,
+      entityId: this.entityId,
+      drivesAvatar: this.drivesAvatar,
+      durationSeconds: this.durationSeconds,
+      at: Date.now(),
+      base64: this.loadedBase64,
+      mimeType: this.loadedMimeType,
+    });
+  }
+
+  /**
+   * Refresh the cached duration best-effort. The player resolves the container
+   * asynchronously, so this runs after `add()` and never blocks playback.
+   */
+  private refreshDuration(): void {
+    const player = TrackPlayer as unknown as {
+      getProgress?: () => Promise<{ duration?: number }>;
+    };
+    if (typeof player.getProgress !== 'function') return;
+    let pending: Promise<{ duration?: number }>;
+    try {
+      pending = player.getProgress();
+    } catch {
+      return;
+    }
+    pending
+      .then(progress => {
+        const duration = progress?.duration;
+        if (typeof duration === 'number' && Number.isFinite(duration) && duration > 0) {
+          this.durationSeconds = duration;
+        }
+      })
+      .catch(() => {});
+  }
 
   /**
    * Initialize the audio player
@@ -99,6 +332,7 @@ export class AudioPlayer {
       });
 
       this.isInitialized = true;
+      this.attachPlayerEvents();
       log.info('Audio player initialized successfully');
     } catch (error) {
       log.error('Failed to initialize audio player:', error);
@@ -113,12 +347,24 @@ export class AudioPlayer {
    * "Why file-based playback is MANDATORY" section in the file header. Never
    * build a `data:` URI here.
    */
-  async playAudio(base64Audio: string, mimeType: string = 'audio/wav', messageId?: string): Promise<void> {
+  async playAudio(
+    base64Audio: string,
+    mimeType: string = 'audio/wav',
+    messageId?: string,
+    role?: AudioPlaybackRole,
+  ): Promise<void> {
     // Ownership follows the LAST requested track. Assigned BEFORE any await:
     // a session teardown landing between `initialize()`/the file write and the
     // old post-await assignment could otherwise observe the PREVIOUS owner and
     // stop a preview that had just started (owner device, 2026-10-21).
     this.currentMessageId = messageId ?? null;
+    // Previews are never the entity's TTS: keep the mouth shut unless a caller
+    // explicitly says otherwise (the chat path uses `loadAudioForMessage`).
+    this.entityId = role?.entityId ?? null;
+    this.drivesAvatar = role?.drivesAvatar === true;
+    this.loadedBase64 = null;
+    this.loadedMimeType = mimeType || 'audio/wav';
+    this.durationSeconds = 0;
 
     try {
       if (!this.isInitialized) {
@@ -146,6 +392,8 @@ export class AudioPlayer {
       await TrackPlayer.reset();
       await TrackPlayer.add(track);
       await TrackPlayer.play();
+      this.emitLoaded();
+      this.emitState(true, 'playing');
 
       log.info(`Playing audio${messageId ? ` for message ${messageId}` : ''}`);
     } catch (error) {
@@ -161,9 +409,21 @@ export class AudioPlayer {
    * the cache under the message id (a stable name, so replay reuses the file)
    * and the track points at `file://…`. Never a `data:` URI.
    */
-  async loadAudioForMessage(messageId: string, base64Audio: string, mimeType: string = 'audio/wav'): Promise<void> {
+  async loadAudioForMessage(
+    messageId: string,
+    base64Audio: string,
+    mimeType: string = 'audio/wav',
+    role?: AudioPlaybackRole,
+  ): Promise<void> {
     // Ownership FIRST, before any await — see {@link playAudio}.
     this.currentMessageId = messageId;
+    // The chat path is the only one that can drive an avatar: `drivesAvatar`
+    // is true only when ChatBubble says this note is the entity's own TTS.
+    this.entityId = role?.entityId ?? null;
+    this.drivesAvatar = role?.drivesAvatar === true;
+    this.loadedBase64 = base64Audio || null;
+    this.loadedMimeType = mimeType || 'audio/wav';
+    this.durationSeconds = 0;
 
     if (!this.isInitialized) {
       await this.initialize();
@@ -181,6 +441,11 @@ export class AudioPlayer {
 
     await TrackPlayer.reset();
     await TrackPlayer.add(track);
+
+    // `loaded` precedes every `playing` event, so the lip-sync tap can decode
+    // this utterance's bytes before the mouth has to move.
+    this.emitLoaded();
+    this.refreshDuration();
 
     log.info(`Loaded audio for message ${messageId}`);
   }
@@ -308,6 +573,7 @@ export class AudioPlayer {
    */
   async pause(): Promise<void> {
     await TrackPlayer.pause();
+    this.emitState(false, 'paused');
   }
 
   /**
@@ -315,6 +581,7 @@ export class AudioPlayer {
    */
   async resume(): Promise<void> {
     await TrackPlayer.play();
+    this.emitState(true, 'playing');
   }
 
   /**
@@ -325,8 +592,13 @@ export class AudioPlayer {
   async stop(): Promise<void> {
     await TrackPlayer.stop();
     await TrackPlayer.reset();
+    this.emitState(false, 'stopped');
     // Clear the current message ID when stopping
     this.currentMessageId = null;
+    this.entityId = null;
+    this.drivesAvatar = false;
+    this.loadedBase64 = null;
+    this.durationSeconds = 0;
   }
 
   /**

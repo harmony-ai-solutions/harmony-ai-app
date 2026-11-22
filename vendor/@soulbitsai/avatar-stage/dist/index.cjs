@@ -613,6 +613,96 @@ function applySnapshot(state, snapshot, at) {
   return { ...next, lastEventAt: at };
 }
 
+// src/lipsync.ts
+var SILENCE_VISEME = "sil";
+var VISEME_CLASSIFIER_TUNING = Object.freeze({
+  confirmFrames: 2,
+  silenceRms: 0.02,
+  quietRmsMax: 0.09,
+  quietMidShare: 0.45,
+  fricativeShare: 0.4,
+  uMaxLowShare: 0.22,
+  minBandEnergy: 1e-4
+});
+function clamp012(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return 0;
+  if (value <= 0) return 0;
+  if (value >= 1) return 1;
+  return value;
+}
+function resolveTuning(overrides) {
+  if (!overrides || typeof overrides !== "object") return VISEME_CLASSIFIER_TUNING;
+  return Object.freeze({ ...VISEME_CLASSIFIER_TUNING, ...overrides });
+}
+function classifyWith(config, rms, bands) {
+  if (!Number.isFinite(rms) || rms <= config.silenceRms) return SILENCE_VISEME;
+  const low = clamp012(bands?.low);
+  const midMid = clamp012(bands?.midMid);
+  const midHigh = clamp012(bands?.midHigh);
+  const high = clamp012(bands?.high);
+  const total = low + midMid + midHigh + high;
+  if (total <= config.minBandEnergy) return SILENCE_VISEME;
+  const lowShare = low / total;
+  const midMidShare = midMid / total;
+  const midHighShare = midHigh / total;
+  const highShare = high / total;
+  const midShare = midMidShare + midHighShare + highShare;
+  if (rms < config.quietRmsMax && midShare >= config.quietMidShare) {
+    const fricativeShare = midHighShare + highShare;
+    return fricativeShare >= config.fricativeShare ? "FV" : "MB";
+  }
+  if (lowShare >= midMidShare && lowShare >= midHighShare && lowShare >= highShare) {
+    return "aa";
+  }
+  if (midMidShare >= midHighShare && midMidShare >= highShare) {
+    return "O";
+  }
+  if (midHighShare >= highShare) {
+    return lowShare <= config.uMaxLowShare ? "U" : "E";
+  }
+  return "I";
+}
+function classifyViseme(rms, bands, tuning) {
+  return classifyWith(resolveTuning(tuning), rms, bands);
+}
+function createVisemeClassifier(tuning) {
+  const config = resolveTuning(tuning);
+  const confirmFrames = Math.max(1, Math.floor(config.confirmFrames));
+  let current = SILENCE_VISEME;
+  let candidate = null;
+  let candidateFrames = 0;
+  return {
+    classify(rms, bands) {
+      const instant = classifyWith(config, rms, bands);
+      if (instant === current) {
+        candidate = null;
+        candidateFrames = 0;
+        return { viseme: current, changed: false };
+      }
+      if (instant === candidate) {
+        candidateFrames += 1;
+      } else {
+        candidate = instant;
+        candidateFrames = 1;
+      }
+      if (candidateFrames >= confirmFrames) {
+        current = instant;
+        candidate = null;
+        candidateFrames = 0;
+        return { viseme: current, changed: true };
+      }
+      return { viseme: current, changed: false };
+    },
+    current: () => current,
+    pending: () => candidate,
+    reset(viseme = SILENCE_VISEME) {
+      current = isViseme(viseme) ? viseme : SILENCE_VISEME;
+      candidate = null;
+      candidateFrames = 0;
+    }
+  };
+}
+
 // src/adapter.ts
 var STAGE_VARIANTS = ["sheet", "rive", "vrm", "stream"];
 var DuplicateAdapterError = class extends Error {
@@ -1258,6 +1348,7 @@ exports.DuplicateAdapterError = DuplicateAdapterError;
 exports.ENGINE_EVENT_TYPE = ENGINE_EVENT_TYPE;
 exports.MODE_SWITCHER_CONTEXTS = MODE_SWITCHER_CONTEXTS;
 exports.NEUTRAL_EXPRESSION_KEY = NEUTRAL_EXPRESSION_KEY;
+exports.SILENCE_VISEME = SILENCE_VISEME;
 exports.STAGE_EVENT_TYPES = STAGE_EVENT_TYPES;
 exports.STAGE_LOCAL_EVENT_TYPE = STAGE_LOCAL_EVENT_TYPE;
 exports.STAGE_MODES = STAGE_MODES;
@@ -1268,6 +1359,7 @@ exports.StageError = StageError;
 exports.TRANSITION_BUDGETS = TRANSITION_BUDGETS;
 exports.TRANSITION_BUDGET_RANGE = TRANSITION_BUDGET_RANGE;
 exports.VISEME_ALIASES = VISEME_ALIASES;
+exports.VISEME_CLASSIFIER_TUNING = VISEME_CLASSIFIER_TUNING;
 exports.VRM1_FALLBACK_OF_VISEME = VRM1_FALLBACK_OF_VISEME;
 exports.VRM1_PRESET_OF_VISEME = VRM1_PRESET_OF_VISEME;
 exports.VRM1_VISEME_PRESETS = VRM1_VISEME_PRESETS;
@@ -1275,12 +1367,14 @@ exports.VisemeOrderError = VisemeOrderError;
 exports.applySnapshot = applySnapshot;
 exports.capabilityFlagsForMode = capabilityFlagsForMode;
 exports.channelOf = channelOf;
+exports.classifyViseme = classifyViseme;
 exports.compositeVisemesLast = compositeVisemesLast;
 exports.createBridgeBatcher = createBridgeBatcher;
 exports.createHostClock = createHostClock;
 exports.createInitialState = createInitialState;
 exports.createMouthWriteGuard = createMouthWriteGuard;
 exports.createStage = createStage;
+exports.createVisemeClassifier = createVisemeClassifier;
 exports.decodeEnvelope = decodeEnvelope;
 exports.defaultFrameScheduler = defaultFrameScheduler;
 exports.encodeEnvelope = encodeEnvelope;

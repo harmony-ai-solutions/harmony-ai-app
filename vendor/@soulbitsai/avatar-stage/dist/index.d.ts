@@ -1,8 +1,123 @@
-import { B as BRIDGE_ENVELOPE_VERSION, S as StageEvent, V as Viseme, A as AvatarStageState, a as StageWarning, b as AvatarStateSnapshot } from './reducer-NZ80pHVJ.js';
+import { V as Viseme, B as BRIDGE_ENVELOPE_VERSION, S as StageEvent, A as AvatarStageState, a as StageWarning, b as AvatarStateSnapshot } from './reducer-NZ80pHVJ.js';
 export { c as ActiveDyad, d as AiExpressionUpdateEvent, e as AppearancePreview, f as AppearanceUpdateEvent, g as AppearanceUpdatePayload, h as AvatarPresenceRejectedEvent, i as AvatarRegisterEvent, j as AvatarRequestCapabilitiesEvent, C as CANONICAL_VISEMES, k as CharacterAppearanceSync, l as CharacterExpressionPayload, E as ENGINE_EVENT_TYPE, m as EffectiveSet, n as EffectiveSetEntry, o as EngineEventType, p as EntityUtteranceEditEvent, q as EntityUtteranceEvent, r as EnvelopeOptions, s as ExpressionSetEvent, t as ExpressionSetPayload, u as ExpressionSetRef, H as HostPlaybackEvent, v as HostVisemeEvent, I as InitialStateOptions, M as MouthCompositeHooks, w as MouthFrame, x as MouthWriteGuard, N as NEUTRAL_EXPRESSION_KEY, P as PresenceRejectedPayload, y as PresenceSummary, R as RegisterEntryPayload, z as RegisterPayload, D as RequestCapabilitiesPayload, F as RmsOptions, G as STAGE_EVENT_TYPES, J as STAGE_LOCAL_EVENT_TYPE, K as SnapshotEvent, L as StageAppearanceState, O as StageEventBase, Q as StageEventType, T as StageExpressionState, U as StageLocalEventType, W as StageSpeakingState, X as StageState, Y as StageVocabulary, Z as StageWarningCode, _ as SttSpeechEvent, $ as TopEmotionEntry, a0 as TypingIndicatorEvent, a1 as TypingIndicatorPayload, a2 as UtterancePayload, a3 as VISEME_ALIASES, a4 as VRM1_FALLBACK_OF_VISEME, a5 as VRM1_PRESET_OF_VISEME, a6 as VRM1_VISEME_PRESETS, a7 as VisemeOrderError, a8 as Vrm1VisemePreset, a9 as applySnapshot, aa as compositeVisemesLast, ab as createInitialState, ac as createMouthWriteGuard, ad as envelopeFromLevels, ae as envelopeStep, af as fromEngineEvent, ag as isStageEvent, ah as isStageEventType, ai as isViseme, aj as normalizeViseme, ak as parseKeyList, al as reduce, am as reduceAll, an as rmsAmplitude, ao as toVrm1Preset } from './reducer-NZ80pHVJ.js';
 import { A as AppearanceManifest, S as StageMountTarget, a as StageAdapter } from './adapter-DQvyGXEw.js';
 export { b as AdapterCreateOptions, D as DuplicateAdapterError, K as KnownStageVariant, R as RegisterAdapterOptions, d as STAGE_VARIANTS, e as StageAdapterFactory, f as TRANSITION_BUDGETS, g as TRANSITION_BUDGET_RANGE, h as TransitionBudgetName, c as TransitionOptions, T as TransitionReason, i as getAdapterFactory, j as hasAdapter, l as listAdapterVariants, r as registerAdapter, k as resetAdapterRegistry, m as resolveTransitionMs, u as unregisterAdapter } from './adapter-DQvyGXEw.js';
 export { A as AvatarUserPreferences, C as CAPABILITY_FLAGS, a as CAPABILITY_FLAG_IDS, b as CapabilityFlag, c as CapabilityFlagDefinition, d as CapabilityFlagPhase, D as DEFAULT_STAGE_MODE, M as MODE_SWITCHER_CONTEXTS, e as ModeSwitcherContext, f as ModeSwitcherInputs, g as ModeSwitcherState, S as STAGE_MODES, h as STAGE_MODE_ENTRIES, i as STAGE_TRANSITION_ACTIONS, j as StageHandle, k as StageHost, l as StageMode, m as StageModeEntry, n as StageModeInputs, o as StageModeResolution, p as StageModeResolutionReason, q as StageTransitionAction, r as StoredStageModePreference, s as capabilityFlagsForMode, t as getCapabilityFlag, u as isCapabilityFlag, v as isStageMode, w as requiresStageInstance, x as resolveModeSwitcher, y as resolveStageMode, z as resolveStageModeDetailed, B as stageTransitionAction } from './modes-B5jaMbnD.js';
+
+/**
+ * Shared RMS/band → canonical viseme classifier.
+ *
+ * TTS audio is whole-utterance with no phoneme or viseme timings, so the only
+ * mouth-timing source is the waveform the host is already playing. This module
+ * turns coarse analyzer features into one of the canonical visemes from
+ * `src/viseme.ts` (`sil, aa, E, I, O, U, MB, FV, …`).
+ *
+ * It is deliberately PURE — no DOM, no clock, no state outside the returned
+ * hysteresis helper — so the mapping is table-testable in Node. Both hosts feed
+ * the SAME classifier (desktop `AnalyserNode`, app native RMS) instead of
+ * forking it, which is what keeps their mouths in agreement.
+ *
+ * ## The heuristic
+ *
+ * 1. `rms <= silenceRms`, or no band energy at all ⇒ `sil`. This gate runs
+ *    first so a silenced or suspended audio graph can never leave a mouth open.
+ * 2. Quiet-but-not-silent frames with mid-band energy are consonant shapes:
+ *    bilabials (`MB`) are a closed-lip burst, fricatives (`FV`) put their
+ *    energy in the upper bands. This is *only* a shape guess — the canonical
+ *    set is rich enough to carry it.
+ * 3. Otherwise the dominant band picks the vowel: low → `aa`, low-mid → `O`,
+ *    mid-high → `U` (little low energy, a rounded vowel) or `E`, high → `I`.
+ *
+ * ## Hysteresis
+ *
+ * A raw per-frame argmax flickers. The stateful classifier requires the same
+ * candidate for `confirmFrames` consecutive frames (2 by default) before it
+ * becomes the current viseme, so a one-frame blip never moves the mouth.
+ *
+ * ## Tunables
+ *
+ * Every threshold lives in `VISEME_CLASSIFIER_TUNING`; on-device calibration
+ * only edits that object. The shipped values are deliberately conservative:
+ * closing the mouth too eagerly reads better than a permanently open one.
+ */
+
+/** The closed mouth: the safety state and the starting state. */
+declare const SILENCE_VISEME: Viseme;
+/**
+ * Coarse analyzer bands, each 0..1 (any scale works: shares are relative to
+ * their sum). Missing or non-finite values read as 0.
+ */
+interface VisemeBands {
+    readonly low?: number;
+    readonly midMid?: number;
+    readonly midHigh?: number;
+    readonly high?: number;
+}
+/**
+ * Every tunable constant, in one shape. Frozen at runtime so a caller must
+ * spread it to override, and so no runtime path can quietly change a default.
+ *
+ * - `confirmFrames`: consecutive frames a candidate must win before it applies.
+ * - `silenceRms`: at or below this RMS the mouth is closed, always.
+ * - `quietRmsMax`: below this RMS a frame may be read as a consonant.
+ * - `quietMidShare`: share of mid-band energy that makes a quiet frame
+ *   consonant-like at all (otherwise it falls through to the vowel table).
+ * - `fricativeShare`: share of mid-high + high energy that splits `FV` from
+ *   `MB` (sibilance ⇒ `FV`, a closed-lip burst ⇒ `MB`).
+ * - `uMaxLowShare`: `U` needs a rounded mouth: mid-high dominance with at most
+ *   this much low-band energy. Above it the same shape reads as `E`.
+ * - `minBandEnergy`: floor for "there is a spectrum at all".
+ */
+interface VisemeClassifierTuning {
+    readonly confirmFrames: number;
+    readonly silenceRms: number;
+    readonly quietRmsMax: number;
+    readonly quietMidShare: number;
+    readonly fricativeShare: number;
+    readonly uMaxLowShare: number;
+    readonly minBandEnergy: number;
+}
+/** The shipped defaults. Spread to override; never mutate in place. */
+declare const VISEME_CLASSIFIER_TUNING: VisemeClassifierTuning;
+/** One frame's confirmed viseme plus whether this frame was a real transition. */
+interface VisemeClassification {
+    readonly viseme: Viseme;
+    readonly changed: boolean;
+}
+/**
+ * The stateful classifier. `classify()` returns the CONFIRMED viseme every
+ * frame; the caller dispatches only `changed` frames, so the adapter never sees
+ * a flag-day of duplicate events.
+ */
+interface VisemeClassifier {
+    /** Feed one frame. */
+    classify(rms: number, bands?: VisemeBands | null): VisemeClassification;
+    /** The confirmed viseme (never a pending candidate). */
+    current(): Viseme;
+    /** The viseme waiting for confirmation, or `null`. */
+    pending(): Viseme | null;
+    /**
+     * Forget all history and snap to `viseme` (`sil` by default). Used on
+     * playback end/abort/error so a stale candidate cannot resurrect. A
+     * non-canonical value falls back to `sil`.
+     */
+    reset(viseme?: string): void;
+}
+/**
+ * Classify one frame, with no memory: the testable core table.
+ *
+ * @param rms 0..1 from the analyzer (non-finite ⇒ silence).
+ * @param bands Coarse band magnitudes; shares are relative, so any scale works.
+ * @param tuning Partial overrides merged over {@link VISEME_CLASSIFIER_TUNING}.
+ */
+declare function classifyViseme(rms: number, bands?: VisemeBands | null, tuning?: Partial<VisemeClassifierTuning> | null): Viseme;
+/**
+ * Create a stateful classifier with 2-frame hysteresis.
+ *
+ * `confirmFrames` is floored and clamped to at least 1 (1 restores instant
+ * switching); see {@link VISEME_CLASSIFIER_TUNING}.
+ */
+declare function createVisemeClassifier(tuning?: Partial<VisemeClassifierTuning> | null): VisemeClassifier;
 
 /**
  * RN <-> WebView bridge protocol.
@@ -346,4 +461,4 @@ declare function defaultFrameScheduler(): FrameScheduler;
  */
 declare function createStage(options: CreateStageOptions): Promise<Stage>;
 
-export { AppearanceManifest, AvatarStageState, AvatarStateSnapshot, BRIDGE_CHANNEL, BRIDGE_ENVELOPE_VERSION, BRIDGE_MESSAGE_TYPE, type BridgeBatcher, type BridgeBatcherOptions, type BridgeBatcherStats, type BridgeChannel, type BridgeEnvelope, type BridgeEnvelopeType, type BridgeMessageType, type CreateStageOptions, DEFAULT_BRIDGE_INTERVAL_MS, type DecodeResult, type DropPolicy, type FrameScheduler, type HostClock, type HostClockEnvelope, type HostClockOptions, type Stage, StageAdapter, StageError, type StageErrorCode, StageEvent, type StageEventEnvelope, type StageFetchLike, type StageFetchResponse, StageMountTarget, type StageReadyEnvelope, type StageStateEnvelope, StageWarning, Viseme, type WireStageState, channelOf, createBridgeBatcher, createHostClock, createStage, decodeEnvelope, defaultFrameScheduler, encodeEnvelope, hostClockHandshake, toWireState };
+export { AppearanceManifest, AvatarStageState, AvatarStateSnapshot, BRIDGE_CHANNEL, BRIDGE_ENVELOPE_VERSION, BRIDGE_MESSAGE_TYPE, type BridgeBatcher, type BridgeBatcherOptions, type BridgeBatcherStats, type BridgeChannel, type BridgeEnvelope, type BridgeEnvelopeType, type BridgeMessageType, type CreateStageOptions, DEFAULT_BRIDGE_INTERVAL_MS, type DecodeResult, type DropPolicy, type FrameScheduler, type HostClock, type HostClockEnvelope, type HostClockOptions, SILENCE_VISEME, type Stage, StageAdapter, StageError, type StageErrorCode, StageEvent, type StageEventEnvelope, type StageFetchLike, type StageFetchResponse, StageMountTarget, type StageReadyEnvelope, type StageStateEnvelope, StageWarning, VISEME_CLASSIFIER_TUNING, Viseme, type VisemeBands, type VisemeClassification, type VisemeClassifier, type VisemeClassifierTuning, type WireStageState, channelOf, classifyViseme, createBridgeBatcher, createHostClock, createStage, createVisemeClassifier, decodeEnvelope, defaultFrameScheduler, encodeEnvelope, hostClockHandshake, toWireState };
