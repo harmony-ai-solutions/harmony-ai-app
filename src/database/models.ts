@@ -16,6 +16,14 @@ export interface CharacterProfile {
   description: string;
   personality: string;
   voice_characteristics: string;
+  /**
+   * Engine-derived vocal expressiveness (`subdued|natural|expressive`).
+   * READ-ONLY in the app — the engine derives it from the personality and
+   * gates prompt tag vocabulary by it (tts-voice-ux Phase 5 display). Optional
+   * so existing construction sites stay valid; every engine-mapped profile
+   * carries it (blank ⇒ `natural`).
+   */
+  vocal_expressiveness?: string;
   base_prompt: string;
   scenario: string;
   typing_speed_wpm: number;
@@ -179,6 +187,31 @@ export interface OpenAICompatibleProviderConfig {
   deleted_at: Date | null;
 }
 
+/**
+ * OpenCode Go (`opencodego`) — capability half of the provider overlay for
+ * OpenCode's Go / Go Plus / Go Teams subscription (chat-family modules only).
+ * Wire keys mirror the engine's `ToSyncModel` (snake_case); the account half
+ * (`api_key` / `base_url`) lives on the shared `ProviderAccount`.
+ */
+export interface OpenCodeGoProviderConfig {
+  id: string;
+  name: string;
+  model: string | null;
+  max_tokens: number | null;
+  max_completion_tokens: number | null;
+  temperature: number | null;
+  top_p: number | null;
+  frequency_penalty: number | null;
+  presence_penalty: number | null;
+  n: number | null;
+  stop_tokens: string | null; // JSON array
+  seed: number | null;
+  response_format: string | null; // JSON string
+  sampling_preset_name: string;
+  extra_params: string; // JSON string e.g. '{"typical_p": 0.95}'
+  deleted_at: Date | null;
+}
+
 export interface SoulvoiceProviderConfig {
   id: string;
   name: string;
@@ -334,7 +367,7 @@ export interface SoulbitsCloudProviderConfig {
  */
 export interface ProviderAccount {
   id: string;
-  /** One of the 13 surviving provider types. */
+  /** One of the 14 provider types. */
   type: string;
   name: string;
   /** Empty string == keyless self-hosted. */
@@ -557,6 +590,7 @@ export type ProviderConfig =
   | OpenAIProviderConfig
   | OpenRouterProviderConfig
   | OpenAICompatibleProviderConfig
+  | OpenCodeGoProviderConfig
   | SoulvoiceProviderConfig
   | ElevenLabsProviderConfig
   | LocalAIProviderConfig
@@ -662,4 +696,29 @@ export interface EmojiAction {
   isDefault: boolean;
   createdAt: Date;
   updatedAt: Date;
+}
+
+/**
+ * A character category (`character_categories` on the engine).
+ *
+ * Since engine plan step 5 ("path b") this table — plus the
+ * `character_category_members` junction — is on the CHANGESET SYNC surface, so
+ * the phone and the desktop share ONE category list. The app has no local SQL
+ * replica any more: this row is what the management API returns.
+ *
+ * `member_count` / `profile_ids` are engine PROJECTIONS of the junction, not
+ * columns — they let the chip count and the membership checkbox list resolve
+ * from a single read. `deleted_at` never reaches the wire (a soft-deleted
+ * category simply disappears from the list).
+ */
+export interface CharacterCategory {
+  id: string;
+  name: string;
+  sort_order: number;
+  created_at: Date;
+  updated_at: Date;
+  /** Projection: how many profiles belong to the category. */
+  member_count: number;
+  /** Projection: the member profile ids (the complete membership). */
+  profile_ids: string[];
 }

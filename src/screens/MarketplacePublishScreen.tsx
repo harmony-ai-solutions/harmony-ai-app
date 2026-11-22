@@ -20,13 +20,13 @@ import {
   View,
   Text,
   TextInput,
-  ScrollView,
   StyleSheet,
   Pressable,
   ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
   Image,
+  ScrollView,
 } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { useNavigation, useRoute, RouteProp } from '@react-navigation/native';
@@ -37,6 +37,7 @@ import { useToast } from '../contexts/AppToastContext';
 import { useBiometricLock } from '../contexts/BiometricLockContext';
 import { ThemedView } from '../components/themed/ThemedView';
 import { ScreenHeader } from '../components/themed/ScreenHeader';
+import { KeyboardAwareScrollView } from '../components/themed/KeyboardAwareScrollView';
 import { ThemedButton } from '../components/themed/ThemedButton';
 import { hexToRgba } from '../utils/colorUtils';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -510,7 +511,7 @@ export const MarketplacePublishScreen: React.FC = () => {
    * item types remain reachable from the character card's own sub-flow.
    */
   const renderTypeStep = () => (
-    <ScrollView style={styles.flex} contentContainerStyle={styles.stepContent}>
+    <KeyboardAwareScrollView style={styles.flex} contentContainerStyle={styles.stepContent}>
       <Text style={[styles.stepTitle, { color: theme.colors.text.primary }]}>
         {t('sellStepType')}
       </Text>
@@ -538,7 +539,7 @@ export const MarketplacePublishScreen: React.FC = () => {
           );
         })}
       </View>
-    </ScrollView>
+    </KeyboardAwareScrollView>
   );
 
   const renderSourceStep = () => {
@@ -595,7 +596,7 @@ export const MarketplacePublishScreen: React.FC = () => {
     if (itemType === 'character' || editableTextType) {
       if (characters.length === 0 && editableTextType) {
         return (
-          <ScrollView style={styles.flex} contentContainerStyle={styles.stepContent}>
+          <KeyboardAwareScrollView style={styles.flex} contentContainerStyle={styles.stepContent}>
             <Text style={[styles.stepTitle, { color: theme.colors.text.primary }]}>
               {t('sellStepSource')}
             </Text>
@@ -622,11 +623,11 @@ export const MarketplacePublishScreen: React.FC = () => {
                 {t('noCharactersHint')}
               </Text>
             )}
-          </ScrollView>
+          </KeyboardAwareScrollView>
         );
       }
       return (
-        <ScrollView style={styles.flex} contentContainerStyle={styles.stepContent}>
+        <KeyboardAwareScrollView style={styles.flex} contentContainerStyle={styles.stepContent}>
           <Text style={[styles.stepTitle, { color: theme.colors.text.primary }]}>
             {t('sellStepSource')}
           </Text>
@@ -666,24 +667,24 @@ export const MarketplacePublishScreen: React.FC = () => {
               )}
             </>
           )}
-        </ScrollView>
+        </KeyboardAwareScrollView>
       );
     }
     // theme & other — placeholder
     return (
-      <ScrollView style={styles.flex} contentContainerStyle={styles.stepContent}>
+      <KeyboardAwareScrollView style={styles.flex} contentContainerStyle={styles.stepContent}>
         <Text style={[styles.stepTitle, { color: theme.colors.text.primary }]}>
           {t('sellStepSource')}
         </Text>
         <Text style={[styles.hint, { color: theme.colors.text.muted }]}>
           {t('noCharactersHint')}
         </Text>
-      </ScrollView>
+      </KeyboardAwareScrollView>
     );
   };
 
   const renderDetailsStep = () => (
-    <ScrollView style={styles.flex} contentContainerStyle={styles.stepContent}>
+    <KeyboardAwareScrollView style={styles.flex} contentContainerStyle={styles.stepContent}>
       <Text style={[styles.stepTitle, { color: theme.colors.text.primary }]}>
         {t('sellStepDetails')}
       </Text>
@@ -739,11 +740,11 @@ export const MarketplacePublishScreen: React.FC = () => {
           </View>
         </View>
       </Pressable>
-    </ScrollView>
+    </KeyboardAwareScrollView>
   );
 
   const renderPreviewStep = () => (
-    <ScrollView style={styles.flex} contentContainerStyle={styles.stepContent}>
+    <KeyboardAwareScrollView style={styles.flex} contentContainerStyle={styles.stepContent}>
       <Text style={[styles.stepTitle, { color: theme.colors.text.primary }]}>
         {t('sellStepPreview')}
       </Text>
@@ -837,7 +838,7 @@ export const MarketplacePublishScreen: React.FC = () => {
           if (n > 0) setIsFree(false);
         }}
       />
-    </ScrollView>
+    </KeyboardAwareScrollView>
   );
 
   /**
@@ -876,7 +877,7 @@ export const MarketplacePublishScreen: React.FC = () => {
 
   // ── EDIT MODE: a single scrollable form (details + photo + price + Save) ──
   const renderEditForm = () => (
-    <ScrollView style={styles.flex} contentContainerStyle={[styles.stepContent, { paddingBottom: safeBottom + 140 }]}>
+    <KeyboardAwareScrollView style={styles.flex} contentContainerStyle={[styles.stepContent, { paddingBottom: safeBottom + 140 }]}>
       <Text style={[styles.stepTitle, { color: theme.colors.text.primary }]}>
         {t('sellStepDetails')}
       </Text>
@@ -957,7 +958,7 @@ export const MarketplacePublishScreen: React.FC = () => {
           </Pressable>
         </View>
       </View>
-    </ScrollView>
+    </KeyboardAwareScrollView>
   );
 
   return (

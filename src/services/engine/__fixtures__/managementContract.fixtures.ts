@@ -20,32 +20,44 @@
  */
 
 import type {
+  AudioTagCapabilitiesDto,
   ChatListRowDto,
-  ChatListResponseDto,
   CharacterImageInfoDto,
   CharacterProfileDto,
   CharacterStatsResponseDto,
   CloudAccountStatusDto,
   CloudSignInStartDto,
+  CollectionInfoDto,
+  CollectionStatsDto,
   ConversationMessageDto,
+  DocumentDetailsDto,
+  DocumentInfoDto,
   ElevenLabsVoiceCloneResponseDto,
   ElevenLabsVoiceDesignResponseDto,
   EmojiActionDto,
   EmojiActionsResponseDto,
+  EmotionDerivedDto,
   EmotionResponseDto,
   EmotionStateDto,
   EngineLogEntryDto,
   EntityConfigDto,
+  GroupedCollectionViewDto,
   InteractionDto,
   InteractionsResponseDto,
   MemoriesResponseDto,
   MemoryDto,
   MessagesResponseDto,
+  ProviderAccountDto,
   ProviderCapabilitiesDto,
   ProviderListResponseDto,
   ProviderModelsResponseDto,
   ProviderVerifyResultDto,
   ProviderWriteResponseDto,
+  QueryResultDto,
+  RagCollectionDetailResponseDto,
+  RagCollectionsResponseDto,
+  RagDocumentsResponseDto,
+  RagTestQueryResponseDto,
   SpeakerEmbeddingResponseDto,
   SyncClientStatusDto,
   SyncGroupKeyStatusDto,
@@ -59,7 +71,7 @@ import type { LanSyncPairingPayload, SyncPairingPayload } from '../../sync/syncC
  * otherwise (bumping one side without the other is the deliberate-drift canary
  * the plan asks for).
  */
-export const FIXTURE_CONTRACT_VERSION = '1.9.0';
+export const FIXTURE_CONTRACT_VERSION = '1.12.0';
 
 const CREATED = '2026-10-12T09:00:00Z';
 const UPDATED = '2026-10-12T10:00:00Z';
@@ -164,6 +176,50 @@ export const emotionStateFixture: EmotionStateDto = {
   crystallize_min_hours: 24,
 };
 
+/**
+ * The engine's derived emotional view (A2). `intensity_label` carries the new
+ * `>= 9.0 → "overwhelming"` string from the engine's `IntensityLabel()`; the
+ * `intensity_labels` map covers all 8 Ekman names.
+ */
+export const emotionDerivedFixture: EmotionDerivedDto = {
+  dominant_emotion: 'joy',
+  dominant_intensity: 9.4,
+  intensity_label: 'overwhelming',
+  intensity_labels: {
+    joy: 'overwhelming',
+    sadness: 'neutral',
+    trust: 'intense',
+    disgust: 'neutral',
+    fear: 'neutral',
+    anger: 'neutral',
+    surprise: 'neutral',
+    anticipation: 'moderate',
+  },
+  active_dyads: [
+    {
+      keyword: 'affection',
+      type: 'primary',
+      source_emotions: ['joy', 'trust'],
+      source_intensities: [9.4, 6.2],
+      combined_intensity: 15.6,
+      description: 'a warm sense of affection blooms in your heart',
+    },
+    {
+      keyword: 'excitement',
+      type: 'primary',
+      source_emotions: ['joy', 'anticipation'],
+      source_intensities: [9.4, 4.8],
+      combined_intensity: 14.2,
+      description: 'excitement bubbles up within you',
+    },
+  ],
+  top_emotions: [
+    { emotion: 'joy', intensity: 9.4, label: 'overwhelming' },
+    { emotion: 'trust', intensity: 6.2, label: 'intense' },
+    { emotion: 'anticipation', intensity: 4.8, label: 'moderate' },
+  ],
+};
+
 export const memoryFixture: MemoryDto = {
   id: 'mem-1',
   entity_id: 'ent-1',
@@ -198,6 +254,7 @@ export const characterProfileFixture: CharacterProfileDto = {
   card_provenance: '{}',
   character_book: '{}',
   voice_characteristics: '',
+  vocal_expressiveness: 'expressive',
   base_prompt: '',
   typing_speed_wpm: 60,
   audio_response_chance_percent: 50,
@@ -393,12 +450,6 @@ export const engineLogEntryFixture: EngineLogEntryDto = {
 
 // ── Response envelopes ─────────────────────────────────────────────────────
 
-const chatListPageFixture: ChatListResponseDto = {
-  conversations: [chatListRowFixture],
-  has_more: false,
-  next_offset: null,
-};
-
 const messagesPageFixture: MessagesResponseDto = {
   messages: [conversationMessageFixture],
   has_more: false,
@@ -417,6 +468,13 @@ const emojiActionsFixture: EmojiActionsResponseDto = {
 
 const emotionFixture: EmotionResponseDto = {
   emotion_state: emotionStateFixture,
+  emotion_derived: emotionDerivedFixture,
+};
+
+/** No live state: both keys present, both null. */
+export const emotionEmptyFixture: EmotionResponseDto = {
+  emotion_state: null,
+  emotion_derived: null,
 };
 
 const memoriesPageFixture: MemoriesResponseDto = {
@@ -448,6 +506,23 @@ const moduleConfigListFixture: unknown[] = [moduleConfigFixture];
 
 const moduleConfigCreateFixture = { id: 'mc-1', status: 'module configuration created' };
 
+/**
+ * One OpenCode Go provider account (contract 1.12.0). Same account shape as
+ * every other type: the console key is required, `base_url` empty means the
+ * engine's canonical endpoint (`https://opencode.ai/inference/go/openai/v1`).
+ */
+export const openCodeGoAccountFixture: ProviderAccountDto = {
+  id: 'prov-og',
+  type: 'opencodego',
+  name: 'Go',
+  api_key: 'redacted',
+  base_url: '',
+  extra: '{}',
+  created_at: CREATED,
+  updated_at: UPDATED,
+  deleted_at: null,
+};
+
 const providerListFixture: ProviderListResponseDto = {
   providers: {
     soulbitscloud: [
@@ -463,7 +538,68 @@ const providerListFixture: ProviderListResponseDto = {
         deleted_at: null,
       },
     ],
+    opencodego: [openCodeGoAccountFixture],
   },
+};
+
+/**
+ * A Backend module config wired to the OpenCode Go account: the read is
+ * COMPOSITE — the account half (`id`/`name`/`api_key`/`base_url`) merged with
+ * this config's capability overlay under the `<provider>` key (plan §3.4).
+ */
+export const moduleConfigOpenCodeGoFixture: Record<string, unknown> = {
+  id: 'mc-og',
+  name: 'default',
+  provider: 'opencodego',
+  provider_account_id: 'prov-og',
+  opencodego: {
+    id: 'prov-og',
+    type: 'opencodego',
+    name: 'Go',
+    api_key: 'redacted',
+    base_url: '',
+    model: 'deepseek-v4.1-flash',
+    sampling_preset_name: '',
+    temperature: 0.7,
+    top_p: 1.0,
+    frequency_penalty: 0,
+    presence_penalty: 0,
+    max_completion_tokens: 0,
+    seed: 0,
+    extra_params: '{}',
+  },
+};
+
+/**
+ * `POST /api/providers/models` sample for OpenCode Go (live discovery over
+ * `GET https://opencode.ai/inference/go/v1/models`). Only `id` is mandatory;
+ * the richer fields arrive as the discovery tier provides them.
+ */
+export const providerModelsOpenCodeGoFixture: ProviderModelsResponseDto = {
+  models: [
+    {
+      id: 'deepseek-v4.1-flash',
+      label: 'DeepSeek V4.1 Flash',
+      context: 128000,
+      output_limit: 8192,
+      modalities: ['text'],
+      capabilities: ['chat', 'tools'],
+      param_support: ['temperature', 'max_tokens'],
+      source: 'live',
+      provenance: 'detected',
+      meta: { provider: 'opencodego' },
+    },
+    {
+      id: 'kimi-k2',
+      label: 'Kimi K2',
+      context: 131072,
+      output_limit: 8192,
+      modalities: ['text'],
+      capabilities: ['chat'],
+      source: 'live',
+      provenance: 'detected',
+    },
+  ],
 };
 
 const providerWriteFixture: ProviderWriteResponseDto = {
@@ -504,11 +640,269 @@ const providerModelsFixture: ProviderModelsResponseDto = {
   ],
 };
 
+/**
+ * `GET /api/providers/capabilities` (tier-2 catalog, phase 5-2) in the engine's
+ * REAL shape (`providers/catalog.go:CapabilitiesPayload`): `meta` snapshot
+ * metadata + `providers.<type>` slices carrying the model MAP, the canonical→wire
+ * param map and strictness. The retired `catalog` / `param_mapping` keys are
+ * deliberately absent — the app normalizes `providers` itself.
+ */
 const providerCapabilitiesFixture: ProviderCapabilitiesDto = {
-  catalog: {
-    openai: [{ id: 'gpt-4o', label: 'GPT-4o', context: 128000, source: 'catalog' }],
+  meta: {
+    source: 'soulbits-tier2',
+    license: 'CC-BY-4.0',
+    license_notice: 'Model metadata aggregated from public provider documentation.',
+    snapshot_date: '2026-11-01',
+    snapshot_etag: '"3f2c1e0d7a4b"',
+    snapshot_sha256:
+      '9f2c1e0d7a4b6c8e5f3a1b2c4d6e8f0a1b3c5d7e9f0a2b4c6d8e0f1a3b5c7d9e',
+    generator: 'harmony-link/2.4.0',
   },
-  param_mapping: { mistral: { seed: 'random_seed' } },
+  providers: {
+    openai: {
+      wire: {
+        seed: { wire: 'seed', route: 'native' },
+        max_completion_tokens: { wire: 'max_completion_tokens', route: 'native' },
+        temperature: { wire: 'temperature', route: 'native' },
+      },
+      strict: false,
+      strict_allowed: ['temperature', 'top_p'],
+      temperature_max: 2,
+      models: {
+        'gpt-4o': {
+          label: 'GPT-4o',
+          family: 'gpt-4o',
+          context: 128000,
+          output_limit: 16384,
+          modalities: ['text', 'image'],
+          capabilities: ['chat', 'tools', 'vision'],
+          param_support: ['temperature', 'max_tokens'],
+          reasoning_effort: ['low', 'medium', 'high'],
+          status: 'current',
+          source: 'curated',
+        },
+      },
+    },
+    mistral: {
+      wire: {
+        // `extra` folds into the provider's extra params; `drop` has no wire
+        // name (never forwarded) — the app must omit dropped routes.
+        seed: { wire: 'random_seed', route: 'extra' },
+        presence_penalty: { wire: '', route: 'drop' },
+      },
+      strict: true,
+      models: {
+        'mistral-large': {
+          label: 'Mistral Large',
+          context: 131072,
+          modalities: ['text'],
+          capabilities: ['chat'],
+          status: 'current',
+          source: 'tier2',
+        },
+      },
+    },
+    soulbitscloud: {
+      models: {
+        chatterbox: {
+          label: 'Chatterbox',
+          family: 'chatterbox',
+          modalities: ['text', 'audio'],
+          capabilities: ['text_to_speech'],
+          speech_options: {
+            operation_modes: ['single_speaker_tts', 'voice_cloning'],
+            supports_voice_cloning: true,
+            languages: ['en'],
+          },
+          status: 'current',
+          source: 'curated',
+        },
+      },
+    },
+  },
+};
+
+/**
+ * The kinded `audio_tags` block of ElevenLabs v3/v4 as the engine's catalog
+ * seeds it (`providers/catalog_data.json`: 12 cues / 48 tones / 3 breaks, all
+ * OPEN). Mirrors the engine's `cataloggen` count test so a drift in either
+ * vocab shows up as a fixture diff.
+ */
+export const audioTagCapabilitiesElevenV3Fixture: AudioTagCapabilitiesDto = {
+  syntax: '[{}]',
+  cues: {
+    mode: 'open',
+    vocabulary: [
+      'laughs',
+      'chuckles',
+      'giggles',
+      'sighs',
+      'gasps',
+      'groaning',
+      'coughing',
+      'clears throat',
+      'snorts',
+      'exhales',
+      'gulps',
+      'wheezing',
+    ],
+  },
+  tones: {
+    mode: 'open',
+    vocabulary: [
+      'excited',
+      'sad',
+      'happy',
+      'curious',
+      'sarcastic',
+      'whispers',
+      'playful',
+      'amazed',
+      'powerful',
+      'proud',
+      'optimistic',
+      'startled',
+      'mad',
+      'aggressive',
+      'bitter',
+      'critical',
+      'repelled',
+      'anxious',
+      'stressed',
+      'scared',
+      'threatened',
+      'vulnerable',
+      'confused',
+      'busy',
+      'tired',
+      'bored',
+      'distant',
+      'despair',
+      'let down',
+      'peaceful',
+      'content',
+      'thoughtful',
+      'trusting',
+      'shouts',
+      'whispering',
+      'dramatic',
+      'deadpan',
+      'softly',
+      'quietly',
+      'nervous',
+      'hesitant',
+      'worried',
+      'upset',
+      'sorrowful',
+      'angry',
+      'cheerfully',
+      'awed',
+      'elated',
+    ],
+  },
+  breaks: {
+    mode: 'open',
+    vocabulary: ['pause', 'long pause', 'short pause'],
+  },
+};
+
+/**
+ * The kinded `audio_tags` block of Chatterbox Turbo: CLOSED cue/tonal
+ * vocabularies (9 + 10) and NO breaks kind (absent ⇒ `none`). Both providers
+ * (`soulbitscloud`, `soulvoice`) seed the same block.
+ */
+export const audioTagCapabilitiesChatterboxTurboFixture: AudioTagCapabilitiesDto = {
+  syntax: '[{}]',
+  cues: {
+    mode: 'closed',
+    vocabulary: [
+      'laugh',
+      'chuckle',
+      'sigh',
+      'gasp',
+      'groan',
+      'cough',
+      'clear throat',
+      'sniff',
+      'shush',
+    ],
+  },
+  tones: {
+    mode: 'closed',
+    vocabulary: [
+      'angry',
+      'fear',
+      'surprised',
+      'whispering',
+      'advertisement',
+      'dramatic',
+      'narration',
+      'crying',
+      'happy',
+      'sarcastic',
+    ],
+  },
+};
+
+/**
+ * A tier-2 catalog slice carrying `audio_tags` rows, PLUS a tag-free row for
+ * none-state assertions. Consumed by the capability accessor / conformance
+ * tests of Phases 2-3 (additive on top of {@link providerCapabilitiesFixture}).
+ */
+export const providerCapabilitiesAudioTagsFixture: ProviderCapabilitiesDto = {
+  providers: {
+    elevenlabs: {
+      models: {
+        eleven_v3: {
+          label: 'Eleven v3',
+          family: 'eleven_v3',
+          modalities: ['text', 'audio'],
+          capabilities: ['text_to_speech'],
+          speech_options: {
+            operation_modes: ['single_speaker_tts'],
+            paralinguistic_tags: ['[laughs]', '[sighs]', '[pause]'],
+            supported_generation_params: ['stability', 'style', 'seed'],
+            supports_voice_cloning: true,
+          },
+          audio_tags: audioTagCapabilitiesElevenV3Fixture,
+          status: 'current',
+          source: 'curated',
+        },
+        eleven_multilingual_v2: {
+          label: 'Eleven Multilingual v2',
+          family: 'eleven_multilingual',
+          modalities: ['text', 'audio'],
+          capabilities: ['text_to_speech'],
+          speech_options: {
+            operation_modes: ['single_speaker_tts'],
+            // The de-tagged v2 family: speaks tags aloud, so it declares NO
+            // kinded block and an EMPTY flat list.
+            paralinguistic_tags: [],
+            supported_generation_params: ['stability', 'style'],
+          },
+          status: 'current',
+          source: 'curated',
+        },
+      },
+    },
+    soulbitscloud: {
+      models: {
+        chatterbox_turbo: {
+          label: 'Chatterbox Turbo',
+          family: 'chatterbox',
+          modalities: ['text', 'audio'],
+          capabilities: ['text_to_speech'],
+          speech_options: {
+            operation_modes: ['single_speaker_tts', 'voice_cloning'],
+            supports_voice_cloning: true,
+          },
+          audio_tags: audioTagCapabilitiesChatterboxTurboFixture,
+          status: 'current',
+          source: 'curated',
+        },
+      },
+    },
+  },
 };
 
 const characterStatsFixture: CharacterStatsResponseDto = {
@@ -528,6 +922,10 @@ export const ttsSpeechTestFixture: TtsSpeechTestResponseDto = {
   status: 'success',
   audio_base64: 'UklGRg==',
   format: 'audio/mpeg',
+  // tts-voice-ux Phase 3: the engine echoes the input and the EXACT
+  // provider-bound string (`*asterisks*` → `[brackets]`).
+  input_text: '*sighs* Well… *pause* I did not expect that.',
+  text: '[sighs] Well… [short pause] I did not expect that.',
 };
 
 export const elevenLabsVoiceCloneFixture: ElevenLabsVoiceCloneResponseDto = {
@@ -549,6 +947,116 @@ export const elevenLabsVoiceDesignFixture: ElevenLabsVoiceDesignResponseDto = {
     ],
     text: 'Hello there',
   },
+};
+
+// ── RAG collection browser (tts-voice-ux Phase 6) ──────────────────────────
+// Mirrors `modules/rag/base.go:145-246` EXACTLY (camelCase JSON keys) and the
+// route envelopes of `management/server.go:648-678` / `routes_rag.go`.
+// `embedding` is deliberately small but present: the detail sheet must never
+// render it, it only reports `embeddingDim`.
+
+export const ragCollectionLoreFixture: CollectionInfoDto = {
+  name: 'lore',
+  documentCount: 2,
+  lastUpdated: '2026-11-16T09:00:00Z',
+  embeddingDim: 1536,
+};
+
+export const ragCollectionChatHistoryFixture: CollectionInfoDto = {
+  name: 'chat_history',
+  documentCount: 64,
+  lastUpdated: '2026-11-17T08:30:00Z',
+  embeddingDim: 1536,
+};
+
+export const ragCollectionsFixture: RagCollectionsResponseDto = {
+  collections: [ragCollectionLoreFixture, ragCollectionChatHistoryFixture],
+};
+
+export const ragCollectionStatsFixture: CollectionStatsDto = {
+  name: 'lore',
+  totalDocuments: 2,
+  archetypeBreakdown: { character: 1, place: 1 },
+  categoryBreakdown: { character: { bio: 1 }, place: { world: 1 } },
+  nameBreakdown: { 'The lighthouse keeper': 1, 'Harbor lighthouse': 1 },
+  embeddingDimension: 1536,
+  lastUpdated: '2026-11-16T09:00:00Z',
+};
+
+export const ragCollectionDetailFixture: RagCollectionDetailResponseDto = {
+  info: ragCollectionLoreFixture,
+  stats: ragCollectionStatsFixture,
+};
+
+export const ragDocumentLighthouseFixture: DocumentInfoDto = {
+  id: 'doc-1',
+  content: 'The lighthouse keeper has watched the harbor for thirty years.',
+  metadata: { source: 'manual', entry_id: 'lore-1' },
+  archetype: 'character',
+  category: 'bio',
+  name: 'The lighthouse keeper',
+  createdAt: '2026-11-16T09:00:00Z',
+};
+
+export const ragDocumentHarborFixture: DocumentInfoDto = {
+  id: 'doc-2',
+  content: 'The harbor freezes over in late December.',
+  metadata: { source: 'manual' },
+  archetype: 'place',
+  category: 'world',
+  name: 'Harbor lighthouse',
+  createdAt: '2026-11-16T09:05:00Z',
+};
+
+export const ragDocumentsFixture: RagDocumentsResponseDto = {
+  documents: [ragDocumentLighthouseFixture, ragDocumentHarborFixture],
+  total: 2,
+};
+
+export const ragDocumentDetailsFixture: DocumentDetailsDto = {
+  ...ragDocumentLighthouseFixture,
+  embedding: [0.012, -0.034, 0.056],
+};
+
+export const ragQueryResultFixture: QueryResultDto = {
+  documentId: 'doc-1',
+  content: 'The lighthouse keeper has watched the harbor for thirty years.',
+  metadata: { source: 'manual', entry_id: 'lore-1' },
+  similarity: 0.91,
+  archetype: 'character',
+  category: 'bio',
+  name: 'The lighthouse keeper',
+};
+
+export const ragTestQueryFixture: RagTestQueryResponseDto = {
+  query: 'who keeps the lighthouse?',
+  results: [ragQueryResultFixture],
+};
+
+export const ragGroupsFixture: GroupedCollectionViewDto = {
+  collectionName: 'lore',
+  groups: {
+    character: [
+      {
+        archetype: 'character',
+        name: 'The lighthouse keeper',
+        documentCount: 1,
+        categories: { bio: 1 },
+        lastUpdated: '2026-11-16T09:00:00Z',
+      },
+    ],
+    place: [
+      {
+        archetype: 'place',
+        name: 'Harbor lighthouse',
+        documentCount: 1,
+        categories: { world: 1 },
+        lastUpdated: '2026-11-16T09:05:00Z',
+      },
+    ],
+  },
+  totalDocuments: 2,
+  supported: true,
 };
 
 const backupTargetsFixture = {
@@ -613,7 +1121,6 @@ export const outreachNotificationLiveEventFixture = {
 export const CONTRACT_FIXTURES: Record<string, unknown> = {
   conversationMessage: conversationMessageFixture,
   chatListRow: chatListRowFixture,
-  chatListPage: chatListPageFixture,
   messagesPage: messagesPageFixture,
   interaction: interactionFixture,
   interactionsPage: interactionsPageFixture,
@@ -621,6 +1128,8 @@ export const CONTRACT_FIXTURES: Record<string, unknown> = {
   emojiActions: emojiActionsFixture,
   emotion: emotionFixture,
   emotionState: emotionStateFixture,
+  emotionDerived: emotionDerivedFixture,
+  emotionEmpty: emotionEmptyFixture,
   memory: memoryFixture,
   memoriesPage: memoriesPageFixture,
   characterProfile: characterProfileFixture,
@@ -633,15 +1142,28 @@ export const CONTRACT_FIXTURES: Record<string, unknown> = {
   moduleConfigList: moduleConfigListFixture,
   moduleConfigCreate: moduleConfigCreateFixture,
   providerList: providerListFixture,
+  openCodeGoAccount: openCodeGoAccountFixture,
+  moduleConfigOpenCodeGo: moduleConfigOpenCodeGoFixture,
+  providerModelsOpenCodeGo: providerModelsOpenCodeGoFixture,
   providerWrite: providerWriteFixture,
   providerRefresh: providerRefreshFixture,
   providerVerify: providerVerifyFixture,
   providerModels: providerModelsFixture,
   providerCapabilities: providerCapabilitiesFixture,
+  providerCapabilitiesAudioTags: providerCapabilitiesAudioTagsFixture,
+  audioTagCapabilitiesElevenV3: audioTagCapabilitiesElevenV3Fixture,
+  audioTagCapabilitiesChatterboxTurbo: audioTagCapabilitiesChatterboxTurboFixture,
   speakerEmbedding: speakerEmbeddingFixture,
   ttsSpeechTest: ttsSpeechTestFixture,
   elevenLabsVoiceClone: elevenLabsVoiceCloneFixture,
   elevenLabsVoiceDesign: elevenLabsVoiceDesignFixture,
+  ragCollections: ragCollectionsFixture,
+  ragCollectionDetail: ragCollectionDetailFixture,
+  ragCollectionStats: ragCollectionStatsFixture,
+  ragDocuments: ragDocumentsFixture,
+  ragDocumentDetails: ragDocumentDetailsFixture,
+  ragTestQuery: ragTestQueryFixture,
+  ragGroups: ragGroupsFixture,
   syncClientStatus: syncClientStatusFixture,
   syncGroupKeyStatus: syncGroupKeyStatusFixture,
   lanPairingPayload: lanPairingPayloadFixture,

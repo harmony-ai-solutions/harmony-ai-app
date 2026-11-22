@@ -27,7 +27,7 @@ import {
 } from '../../database/repositories';
 import { resolvePersonaId } from '../../database/repositories';
 import {
-  getPhoneConversationsPage,
+  getGlobalInboxPage,
   PhoneConversationPageRow,
   getLastInteractionMessage,
 } from '../../database/repositories';
@@ -47,7 +47,6 @@ import {
   deleteConversationByParticipantKey,
   markConversationMessagesRead,
   markConversationMessagesUnread,
-  getUnreadCountByParticipantKeys,
 } from '../../database/repositories';
 import { ProfileAvatar } from '../../components/profile/ProfileAvatar';
 import { ChatConversationMenuModal } from '../../components/chat/ChatConversationMenuModal';
@@ -62,6 +61,7 @@ import EntitySessionService from '../../services/EntitySessionService';
 import { getLockedEntityIds } from '../../services/variant/entityAccess';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { hexToRgba } from '../../utils/colorUtils';
+import { getShowEmotionState, setShowEmotionState } from '../../utils/chatDisplayPrefs';
 
 const log = createLogger('[ArchivedChatsScreen]');
 
@@ -107,6 +107,8 @@ export const ArchivedChatsScreen: React.FC = () => {
   const [menuItem, setMenuItem] = useState<ArchivedItem | null>(null);
   // A6 reply pacing for the conversation whose menu is open.
   const [menuReplyMode, setMenuReplyMode] = useState<ChatReplyMode>('realistic');
+  // tts-voice-ux Phase 5: per-conversation "Show emotional state" parity toggle.
+  const [menuEmotionStateVisible, setMenuEmotionStateVisible] = useState(false);
   // Guards the async reply-mode load: only apply if the same conversation is
   // still the one whose menu is open.
   const menuItemKeyRef = useRef<string | null>(null);
@@ -121,6 +123,13 @@ export const ArchivedChatsScreen: React.FC = () => {
     menuItemKeyRef.current = item.participantKey;
     setMenuReplyMode('realistic');
     setMenuItem(item);
+    // tts-voice-ux Phase 5: optimistic default, then the persisted app-local pref.
+    setMenuEmotionStateVisible(false);
+    getShowEmotionState(item.participantKey).then(visible => {
+      if (menuItemKeyRef.current === item.participantKey) {
+        setMenuEmotionStateVisible(visible);
+      }
+    });
     // 4-4 (A6): read the SYNCED reply pacing from the settings column.
     getReplyMode(item.participantKey).then(mode => {
       if (menuItemKeyRef.current === item.participantKey) {
@@ -146,9 +155,15 @@ export const ArchivedChatsScreen: React.FC = () => {
       // Store-variant lock (7-14 V3): no-op / empty in the full variant.
       const lockedIds = await getLockedEntityIds();
 
-      // F6: same conversation-level query the chat list uses — deduped by
-      // participant_key and ordered by last-message created_at.
-      const rows = await getPhoneConversationsPage(impersonated, { limit: 200, offset: 0 });
+      // Same global inbox the chat list reads: its archived threads arrive in
+      // a separate bounded array, already deduped by participant_key and
+      // ordered by last-message time.
+      const page = await getGlobalInboxPage(impersonated, {
+        limit: 200,
+        offset: 0,
+        includeArchived: true,
+      });
+      const rows = page.archived;
       const candidates: ArchivedItem[] = [];
       const seenKeys = new Set<string>();
 
@@ -171,7 +186,12 @@ export const ArchivedChatsScreen: React.FC = () => {
         if (!entityMap.has(partnerEntityId)) continue;
 
         const entity = entityMap.get(partnerEntityId);
-        const lastMsg = await getLastInteractionMessage(impersonated, participantKey);
+        // The global archived row already carries its last message — only
+        // hand-built rows pay the `/messages` read.
+        const lastMsg =
+          row.lastMessage !== undefined
+            ? row.lastMessage
+            : await getLastInteractionMessage(impersonated, participantKey);
         let avatarUri: string | null = null;
         let characterProfileName: string | null = null;
         if (entity?.character_profile_id) {
@@ -197,26 +217,23 @@ export const ArchivedChatsScreen: React.FC = () => {
           muted: entity?.is_muted === 1,
           disabled: entity?.is_disabled === 1,
           locked: lockedIds.has(partnerEntityId),
-          unreadCount: 0,
+          // Pre-hydrated by the global inbox (unread_count per conversation).
+          unreadCount: row.unreadCount ?? 0,
         });
       }
 
-      // Filter to archived only. pin/archive come from the settings batch;
-      // mute/disabled are entity flags (already set above); unread is derived
-      // from conversation_messages.is_read (A2-scoped).
+      // Filter to archived only. pin comes from the settings batch (the same
+      // global read); mute/disabled are entity flags (already set above).
+      // Unread was pre-hydrated on the row — mute/lock only suppress it.
       const keys = candidates.map(c => c.participantKey);
       const settingsMap = await getChatConversationSettingsBatch(keys);
-      const unreadMap = await getUnreadCountByParticipantKeys(keys, impersonated);
       const archived = candidates.filter(c => settingsMap.get(c.participantKey)?.archived);
       for (const item of archived) {
         const s = settingsMap.get(item.participantKey);
         if (s) {
           item.pinned = s.pinned;
         }
-        item.unreadCount =
-          item.muted || item.locked
-            ? 0
-            : (unreadMap.get(item.participantKey) ?? 0);
+        if (item.muted || item.locked) item.unreadCount = 0;
       }
       archived.sort((a, b) => {
         if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
@@ -294,6 +311,15 @@ export const ArchivedChatsScreen: React.FC = () => {
       // ignore — storage failure shouldn't block the menu
     }
   }, [menuItem, menuReplyMode, showToast, t]);
+
+  // tts-voice-ux Phase 5 — "Show emotional state" parity toggle (app-local pref).
+  const handleToggleEmotionState = useCallback(async () => {
+    const item = menuItem;
+    if (!item) return;
+    const next = !menuEmotionStateVisible;
+    setMenuEmotionStateVisible(next);
+    await setShowEmotionState(item.participantKey, next);
+  }, [menuItem, menuEmotionStateVisible]);
 
   const handleOpenBubble = useCallback(async () => {
     const item = menuItem;
@@ -480,6 +506,8 @@ export const ArchivedChatsScreen: React.FC = () => {
         onToggleRead={handleToggleRead}
         onToggleDisable={handleToggleDisable}
         onToggleReplyMode={handleToggleReplyMode}
+        emotionStateVisible={menuEmotionStateVisible}
+        onToggleEmotionState={handleToggleEmotionState}
         onDelete={handleDelete}
       />
     </ThemedView>

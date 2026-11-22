@@ -10,9 +10,14 @@
 
 import type { ConversationMessage, Interaction } from '../../../database/models';
 import { engineApiClient } from '../EngineApiClient';
-import type { InteractionDto } from '../EngineApiClient';
+import type {
+  ChatListRowDto,
+  GlobalChatListResponseDto,
+  GlobalChatListRowDto,
+  InteractionDto,
+} from '../EngineApiClient';
 import { mapConversationMessage, mapInteraction } from '../engineApiMappers';
-import { EngineApiUnsupportedError } from '../EngineApiClient';
+import { EngineApiError, EngineApiUnsupportedError } from '../EngineApiClient';
 
 /** One row of the paginated phone-conversation list (re-homed from the SQLite repo). */
 export interface PhoneConversationPageRow {
@@ -22,7 +27,7 @@ export interface PhoneConversationPageRow {
   participantIds: string;
   /**
    * Pre-hydrated fields straight off the engine's chat-list row
-   * (`GET /api/entities/:id/chat-list`). The screen uses them as-is instead of
+   * (`GET /api/entities/chat-list`). The screen uses them as-is instead of
    * re-fetching the last message / profile / settings per conversation; they
    * stay OPTIONAL so callers that build rows by hand (tests) still work.
    */
@@ -32,6 +37,30 @@ export interface PhoneConversationPageRow {
   pinned?: boolean;
   archived?: boolean;
   replyMode?: 'realistic' | 'instant';
+  /**
+   * GLOBAL inbox extras (`GET /api/entities/chat-list`, task 02-1). The
+   * route fills them so the inbox can name/badge a row without another
+   * request.
+   *
+   * `entityId` is the AI companion that owns the thread (NOT the persona the
+   * list is pivoted on), `partnerEntityId` is the other side of a 1:1 thread.
+   */
+  entityId?: string;
+  partnerEntityId?: string;
+  partnerDisplayName?: string;
+  partnerProfileId?: string;
+  /** Companion's `entities.is_muted` / `entities.is_disabled`. */
+  muted?: boolean;
+  entityDisabled?: boolean;
+  lastActivityAt?: string | null;
+}
+
+/** One global-inbox page: active rows plus the bounded archived array. */
+export interface GlobalInboxPage {
+  rows: PhoneConversationPageRow[];
+  archived: PhoneConversationPageRow[];
+  hasMore: boolean;
+  nextOffset: number | null;
 }
 
 /**
@@ -115,18 +144,11 @@ export async function getInteractionByParticipantKey(
   return rows.length > 0 ? mapInteraction(rows[0]) : null;
 }
 
-export async function getPhoneConversationsPage(
-  entity_id: string,
-  options: { limit: number; offset: number },
-): Promise<PhoneConversationPageRow[]> {
-  const res = await engineApiClient.entityChatList(entity_id, {
-    limit: options.limit,
-    offset: options.offset,
-  });
-  // The engine's chat-list row is already fully hydrated (last message, unread
-  // count, pin/archive, reply mode) — carry every field through so the chat
-  // list never re-fetches them one conversation at a time.
-  return (res.conversations ?? []).map(row => ({
+/**
+ * Map one engine chat-list row onto the shape the screen consumes.
+ */
+function mapChatListRow(row: ChatListRowDto): PhoneConversationPageRow {
+  return {
     interactionId: row.interaction_id,
     interactionScope: row.interaction_scope,
     participantKey: row.participant_key,
@@ -137,7 +159,79 @@ export async function getPhoneConversationsPage(
     pinned: Boolean(row.pinned),
     archived: Boolean(row.archived),
     replyMode: row.reply_mode === 'instant' ? 'instant' : 'realistic',
-  }));
+  };
+}
+
+/** Same mapping plus the global-inbox companion metadata (task 02-1). */
+function mapGlobalChatListRow(row: GlobalChatListRowDto): PhoneConversationPageRow {
+  return {
+    ...mapChatListRow(row),
+    entityId: row.entity_id || undefined,
+    partnerEntityId: row.partner_entity_id || undefined,
+    partnerDisplayName: row.partner_display_name || undefined,
+    partnerProfileId: row.partner_profile_id || undefined,
+    muted: typeof row.muted === 'boolean' ? row.muted : undefined,
+    entityDisabled: typeof row.entity_disabled === 'boolean' ? row.entity_disabled : undefined,
+    lastActivityAt: row.last_activity_at ?? null,
+  };
+}
+
+/**
+ * One page of the GLOBAL inbox (`GET /api/entities/chat-list`, task 02-1):
+ * every conversation across every companion in a single call, ordered by the
+ * engine (pinned DESC, last activity DESC, deduped by participant_key) and
+ * pivoted on `povEntityId` for the dedupe/unread count.
+ *
+ * Archived threads arrive in a SEPARATE bounded array (only when
+ * `includeArchived` is set — callers should ask for it on the first page
+ * only). Both arrays carry the same fully-hydrated row shape, so the screen's
+ * Phase-B hydration fallbacks stay no-ops.
+ *
+ * Contract mismatch (a response without a `conversations` array, or a 404)
+ * throws {@link EngineApiUnsupportedError} so the caller can surface a real
+ * contract failure. Any other error propagates unchanged.
+ *
+ * `povEntityId` is the persona the inbox is pivoted on. Omit it for the
+ * unpivoted companion view (every thread, `entityId` = owning companion).
+ */
+export async function getGlobalInboxPage(
+  povEntityId: string | undefined,
+  options: { limit: number; offset: number; includeArchived?: boolean },
+): Promise<GlobalInboxPage> {
+  let res: GlobalChatListResponseDto;
+  try {
+    res = await engineApiClient.globalChatList({
+      povEntityId,
+      limit: options.limit,
+      offset: options.offset,
+      includeArchived: options.includeArchived,
+    });
+  } catch (error) {
+    if (error instanceof EngineApiUnsupportedError) throw error;
+    if (error instanceof EngineApiError && error.isNotFound) {
+      throw new EngineApiUnsupportedError('getGlobalInboxPage (global chat-list route absent)');
+    }
+    throw error;
+  }
+
+  // A 200 alone is not proof of support: a route that answers with some other
+  // JSON shape is just as unusable as a 404.
+  if (!Array.isArray(res?.conversations)) {
+    throw new EngineApiUnsupportedError('getGlobalInboxPage (unexpected response shape)');
+  }
+
+  return {
+    rows: res.conversations.map(mapGlobalChatListRow),
+    archived: (res.archived ?? []).map(row => ({
+      ...mapGlobalChatListRow(row),
+      archived: true,
+    })),
+    hasMore: Boolean(res.has_more),
+    nextOffset:
+      typeof res.next_offset === 'number' && Number.isFinite(res.next_offset)
+        ? res.next_offset
+        : null,
+  };
 }
 
 export async function entityHasPhoneInteraction(

@@ -24,7 +24,6 @@ import {
   ActivityIndicator,
   Modal,
   RefreshControl,
-  ScrollView,
   StyleSheet,
   TouchableOpacity,
   View,
@@ -41,6 +40,7 @@ import { ThemedText } from '../../components/themed/ThemedText';
 import { ThemedCard } from '../../components/themed/ThemedCard';
 import { SectionHeader } from '../../components/themed/SectionHeader';
 import { ScreenHeader } from '../../components/themed/ScreenHeader';
+import { KeyboardAwareScrollView } from '../../components/themed/KeyboardAwareScrollView';
 import { TAB_BAR_CONTENT_PAD } from '../../components/navigation/GlassTabBar';
 import { AccountForm } from '../../components/providers/AccountForm';
 import { hapticLightPress } from '../../utils/haptics';
@@ -71,7 +71,7 @@ import {
 
 const log = createLogger('[ProvidersScreen]');
 
-/** Canonical provider-type display order + labels (13 surviving types). */
+/** Canonical provider-type display order + labels (14 provider types). */
 const PROVIDER_TYPE_ORDER: readonly string[] = [
   'openai',
   'anthropic',
@@ -81,6 +81,7 @@ const PROVIDER_TYPE_ORDER: readonly string[] = [
   'openrouter',
   'elevenlabs',
   'openaicompatible',
+  'opencodego',
   'ollama',
   'localai',
   'comfyui',
@@ -97,6 +98,7 @@ const PROVIDER_TYPE_LABELS: Record<string, string> = {
   openrouter: 'OpenRouter',
   elevenlabs: 'ElevenLabs',
   openaicompatible: 'OpenAI Compatible',
+  opencodego: 'OpenCode Go',
   ollama: 'Ollama',
   localai: 'LocalAI',
   comfyui: 'ComfyUI',
@@ -520,7 +522,7 @@ export const ProvidersScreen: React.FC = () => {
         }
       />
 
-      <ScrollView
+      <KeyboardAwareScrollView
         contentContainerStyle={[styles.scrollContent, { paddingBottom: TAB_BAR_CONTENT_PAD + safeBottom }]}
         showsVerticalScrollIndicator={false}
         refreshControl={
@@ -557,7 +559,7 @@ export const ProvidersScreen: React.FC = () => {
             </ThemedCard>
           ))
         )}
-      </ScrollView>
+      </KeyboardAwareScrollView>
 
       <Modal
         visible={editor !== null}
@@ -569,7 +571,18 @@ export const ProvidersScreen: React.FC = () => {
           <View
             style={[styles.modalShell, { backgroundColor: theme.colors.background.surface }]}
           >
-            {editor && (editor.type === '' ? renderTypePicker() : renderAccountEditor(editor))}
+            {editor &&
+              (editor.type === '' ? (
+                renderTypePicker()
+              ) : (
+                <KeyboardAwareScrollView
+                  style={styles.modalScroll}
+                  contentContainerStyle={styles.modalScrollContent}
+                  showsVerticalScrollIndicator={false}
+                >
+                  {renderAccountEditor(editor)}
+                </KeyboardAwareScrollView>
+              ))}
           </View>
         </View>
       </Modal>
@@ -651,6 +664,8 @@ const styles = StyleSheet.create({
     padding: 20,
     maxHeight: '85%',
   },
+  modalScroll: { flexShrink: 1 },
+  modalScrollContent: { paddingBottom: 8 },
   modalTitle: { marginBottom: 12 },
   typeRow: {
     flexDirection: 'row',

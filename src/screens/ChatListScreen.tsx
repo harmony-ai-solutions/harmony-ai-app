@@ -30,8 +30,9 @@ import {
 } from '../database/repositories';
 import { resolvePersonaId } from '../database/repositories';
 import {
-  getPhoneConversationsPage,
+  getGlobalInboxPage,
   PhoneConversationPageRow,
+  GlobalInboxPage,
   getLastInteractionMessage,
   deriveScopeFromParticipants,
   deriveParticipantKey,
@@ -57,6 +58,7 @@ import { openCharacterChat } from '../services/CharacterChatService';
 import { getLockedEntityIds } from '../services/variant/entityAccess';
 import { ProfileAvatar } from '../components/profile/ProfileAvatar';
 import { createLogger } from '../utils/logger';
+import { getShowEmotionState, setShowEmotionState } from '../utils/chatDisplayPrefs';
 import { copyAppDiagnosticsWithToast } from '../services/diagnostics/appDiagnostics';
 import {
   getChatConversationSettingsBatch,
@@ -109,7 +111,9 @@ const CHAT_LIST_RELOAD_DEBOUNCE_MS = 400;
 /**
  * Sort conversations: pinned first, then by last-message time (newest first);
  * conversations without messages sort to the bottom. Recency is the last
- * message's `created_at` — the SAME source the pagination query uses (F6/O11).
+ * message's `created_at` — the SAME rule the engine's global inbox orders by
+ * (pinned DESC, last_message_at DESC, message-less last), so the live-update
+ * path stays consistent with the server order it re-sorts.
  */
 function sortListItems(items: ChatListItem[]): ChatListItem[] {
   items.sort((a, b) => {
@@ -120,6 +124,134 @@ function sortListItems(items: ChatListItem[]): ChatListItem[] {
     return b.lastMessageTime.getTime() - a.lastMessageTime.getTime();
   });
   return items;
+}
+
+/** One row after Phase-A planning (dedupe + scope + blocked/deleted filter). */
+export interface PlannedInboxRow {
+  row: PhoneConversationPageRow;
+  participantIds: string[];
+  participantKey: string;
+  scope: string;
+  /** Private scope only — the non-impersonated participant (the companion). */
+  partnerEntityId?: string;
+}
+
+/**
+ * Phase A of the list build: synchronous, network-free planning. Dedupes by
+ * participant_key, derives the scope, applies the blocked-users filter (F5),
+ * skips group chats with a blocked participant and drops private rows whose
+ * partner entity no longer exists (deleted / never synced).
+ *
+ * Exported so the filtering rules stay testable without rendering the screen.
+ */
+export function planInboxRows(
+  rows: PhoneConversationPageRow[],
+  activeEntityId: string,
+  filteredIds: Set<string>,
+  knownEntityIds: ReadonlySet<string>,
+): PlannedInboxRow[] {
+  const seenPrivateKeys = new Set<string>(); // For deduping private interactions per D-01
+  const plans: PlannedInboxRow[] = [];
+
+  for (const row of rows) {
+    let participantIds: string[];
+    try {
+      participantIds = JSON.parse(row.participantIds);
+    } catch {
+      participantIds = [];
+    }
+
+    const scope = row.interactionScope;
+    const participantKey = row.participantKey || '';
+    if (!participantKey) continue;
+
+    if (scope === 'private') {
+      // Private interactions: group by participant_key per D-01
+      if (seenPrivateKeys.has(participantKey)) continue;
+      seenPrivateKeys.add(participantKey);
+
+      // Find the partner entity (the one that's NOT the impersonated entity)
+      const partnerEntityId = participantIds.find(id => id !== activeEntityId);
+      if (!partnerEntityId) continue;
+
+      // F5: blocked users do not appear in the chat list.
+      if (filteredIds.has(partnerEntityId)) continue;
+
+      // Defensive: skip interactions whose partner entity no longer exists.
+      // getAllEntities() only returns non-deleted entities, so a partner
+      // absent from the entity set means the entity was deleted (or never
+      // synced). Without this skip, a deleted partner renders as a bare
+      // entity ID row with no profile info. This only applies to private
+      // (pair) interactions — group chats handle missing members by name.
+      if (!knownEntityIds.has(partnerEntityId)) continue;
+
+      plans.push({ row, participantIds, participantKey, scope, partnerEntityId });
+    } else if (scope === 'group') {
+      // F5: skip group conversations containing a blocked participant.
+      if (participantIds.some(id => filteredIds.has(id))) continue;
+      plans.push({ row, participantIds, participantKey, scope });
+    }
+  }
+
+  return plans;
+}
+
+/** Result of one inbox page read (the global engine inbox). */
+export interface InboxPageRead {
+  rows: PhoneConversationPageRow[];
+  /** Archived rows from the separate bounded array. */
+  archivedRows: PhoneConversationPageRow[];
+  hasMore: boolean;
+  nextOffset: number | null;
+}
+
+/**
+ * Read ONE inbox page for the persona `povEntityId`.
+ *
+ * The engine's GLOBAL inbox is the only route: one call for every companion,
+ * rows already ordered (pinned first, then last-message time, message-less
+ * last) + hydrated, archived split into its own array. The engine is EMBEDDED
+ * in the app and both ship in one release, so there is no "older engine without
+ * the route" case to fall back from — an error here is a real failure and
+ * propagates to the caller.
+ *
+ * Exported for the screen's inbox tests (a full render is not viable in the
+ * node test env — see ChatListScreen.test.tsx).
+ */
+export async function readInboxPage(params: {
+  povEntityId: string;
+  limit: number;
+  offset: number;
+  includeArchived?: boolean;
+}): Promise<InboxPageRead> {
+  const { povEntityId, limit, offset, includeArchived = false } = params;
+
+  const page: GlobalInboxPage = await getGlobalInboxPage(povEntityId, {
+    limit,
+    offset,
+    includeArchived,
+  });
+  return {
+    rows: page.rows,
+    archivedRows: page.archived,
+    hasMore: page.hasMore,
+    nextOffset: page.nextOffset,
+  };
+}
+
+/**
+ * Merge the global inbox's separate archived array into the row list. The
+ * screen splits rows back into main / archived by the `archived` flag; active
+ * rows win on a duplicate key.
+ */
+export function mergeArchivedInboxRows(
+  rows: PhoneConversationPageRow[],
+  archivedRows: PhoneConversationPageRow[],
+): PhoneConversationPageRow[] {
+  if (archivedRows.length === 0) return rows;
+  const seen = new Set(rows.map(row => row.participantKey));
+  const extra = archivedRows.filter(row => !seen.has(row.participantKey));
+  return extra.length > 0 ? [...rows, ...extra] : rows;
 }
 
 /**
@@ -280,6 +412,9 @@ export const ChatListScreen: React.FC = () => {
     unreadCount: 0,
     replyMode: 'realistic',
   });
+  // tts-voice-ux Phase 5: per-conversation "Show emotional state" parity toggle
+  // (app-local AsyncStorage pref, keyed by participantKey — no engine change).
+  const [menuEmotionStateVisible, setMenuEmotionStateVisible] = useState(false);
   // Guards the async reply-mode load in handleLongPress: only apply the result
   // if the SAME conversation is still the one whose menu is open.
   const menuItemKeyRef = useRef<string | null>(null);
@@ -300,9 +435,10 @@ export const ChatListScreen: React.FC = () => {
   // event subscription reads it synchronously without re-subscribing.
   const chatListRef = useRef<ChatListItem[]>([]);
 
-  // Offset pagination (F6): pages already loaded, whether another page may
-  // exist, and an in-flight guard so onEndReached cannot stack fetches.
-  const listPageRef = useRef(0);
+  // Offset pagination (F6): the next page's offset (the engine's
+  // `next_offset`), whether another page may exist, and an in-flight guard so
+  // onEndReached cannot stack fetches.
+  const listNextOffsetRef = useRef<number | null>(null);
   const listHasMoreRef = useRef(true);
   const loadingMoreRef = useRef(false);
   const reloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -325,62 +461,13 @@ export const ChatListScreen: React.FC = () => {
       const entities = await getAllEntities();
       const entityMap = new Map(entities.map(e => [e.id, e]));
 
-      const seenPrivateKeys = new Set<string>(); // For deduping private interactions per D-01
-
-      interface PlannedRow {
-        row: PhoneConversationPageRow;
-        participantIds: string[];
-        participantKey: string;
-        scope: string;
-        /** Private scope only — the non-impersonated participant. */
-        partnerEntityId?: string;
-      }
-
       // Phase A — synchronous planning: dedupe, scope and blocked/deleted
       // filtering. No network calls here, so the row set is known immediately.
-      const plans: PlannedRow[] = [];
-      for (const row of rows) {
-        let participantIds: string[];
-        try {
-          participantIds = JSON.parse(row.participantIds);
-        } catch {
-          participantIds = [];
-        }
-
-        const scope = row.interactionScope;
-        const participantKey = row.participantKey || '';
-        if (!participantKey) continue;
-
-        if (scope === 'private') {
-          // Private interactions: group by participant_key per D-01
-          if (seenPrivateKeys.has(participantKey)) continue;
-          seenPrivateKeys.add(participantKey);
-
-          // Find the partner entity (the one that's NOT the impersonated entity)
-          const partnerEntityId = participantIds.find(id => id !== activeEntityId);
-          if (!partnerEntityId) continue;
-
-          // F5: blocked users do not appear in the chat list.
-          if (filteredIds.has(partnerEntityId)) continue;
-
-          // Defensive: skip interactions whose partner entity no longer exists.
-          // getAllEntities() only returns non-deleted entities, so a partner
-          // absent from entityMap means the entity was deleted (or never
-          // synced). Without this skip, a deleted partner renders as a bare
-          // entity ID row with no profile info. This only applies to private
-          // (pair) interactions — group chats handle missing members by name.
-          if (!entityMap.has(partnerEntityId)) continue;
-
-          plans.push({ row, participantIds, participantKey, scope, partnerEntityId });
-        } else if (scope === 'group') {
-          // F5: skip group conversations containing a blocked participant.
-          if (participantIds.some(id => filteredIds.has(id))) continue;
-          plans.push({ row, participantIds, participantKey, scope });
-        }
-      }
+      // (Shared with the tests — see `planInboxRows`.)
+      const plans = planInboxRows(rows, activeEntityId, filteredIds, new Set(entityMap.keys()));
 
       // Phase B — hydrate previews + profile names IN PARALLEL. Rows from
-      // `getPhoneConversationsPage` are already hydrated by the engine's
+      // `getGlobalInboxPage` are already hydrated by the engine's global
       // chat-list (`lastMessage`, `pinned`, `archived`, `unreadCount`), so the
       // only reads left are the legacy fallbacks for hand-built rows. Avatars
       // are deliberately NOT fetched here: they are filled by
@@ -586,7 +673,8 @@ export const ChatListScreen: React.FC = () => {
   /**
    * Second paint pass: fill avatars for the rows already on screen. Updates the
    * live list by participant key (so a concurrent live message update is not
-   * clobbered) and re-sorts only if nothing structural changed.
+   * clobbered). Row ORDER is never touched here: the global inbox's order is
+   * authoritative (and the legacy path was already sorted before the paint).
    */
   const applyResolvedAvatars = useCallback(async (base: ChatListItem[]) => {
     if (!base.some(item => item.avatarProfileId)) return;
@@ -609,14 +697,12 @@ export const ChatListScreen: React.FC = () => {
       const hydrated = await hydrateListAvatars(base, undefined, paintResolved);
       const avatarByKey = new Map(hydrated.map(item => [item.participantKey, item.avatarUri]));
       let changed = false;
-      const merged = sortListItems(
-        chatListRef.current.map(item => {
-          const avatarUri = avatarByKey.get(item.participantKey);
-          if (!avatarUri || item.avatarUri) return item;
-          changed = true;
-          return { ...item, avatarUri };
-        }),
-      );
+      const merged = chatListRef.current.map(item => {
+        const avatarUri = avatarByKey.get(item.participantKey);
+        if (!avatarUri || item.avatarUri) return item;
+        changed = true;
+        return { ...item, avatarUri };
+      });
       if (!changed) return;
       chatListRef.current = merged;
       setChatList(merged.filter(item => !item.archived));
@@ -627,52 +713,64 @@ export const ChatListScreen: React.FC = () => {
   }, []);
 
   /**
-   * Full chat-list (re)load — page 0 of the paginated conversation query
-   * (F6). Resets pagination state. The focus effect awaits persona resolution
-   * (F7) before calling this so the first load never flashes the default
-   * 'user' perspective.
+   * Full chat-list (re)load — page 0 of the paginated inbox. Resets pagination
+   * state. The focus effect awaits persona resolution (F7) before calling this
+   * so the first load never flashes the default 'user' perspective.
+   *
+   * The route is the engine's GLOBAL inbox (one call for every companion,
+   * pivoted on the persona, rows already ordered + hydrated, archived split out
+   * into its own bounded array).
    */
   const loadChatList = useCallback(
     async (activeEntityId: string) => {
       try {
-        listPageRef.current = 0;
+        listNextOffsetRef.current = 0;
         listHasMoreRef.current = true;
 
-        // Filters, store-lock flags and the conversation page are independent
-        // reads — start all three together instead of chaining awaits.
-        const [filteredIds, lockedIds, rows] = await Promise.all([
+        // Filters, store-lock flags and the inbox page are independent reads —
+        // start all three together instead of chaining awaits.
+        const [filteredIds, lockedIds, page] = await Promise.all([
           loadFilteredEntityIds(),
           // Store-variant runtime lock (7-14 V3): locked entities stay VISIBLE,
           // so they are NOT added to the filtered (hidden) set — the flag rides
           // the row for greying / badge suppression / detail gating.
           getLockedEntityIds(),
-          getPhoneConversationsPage(activeEntityId, {
+          // Archived rides along on the first page ONLY (the engine returns a
+          // separate bounded array) — later pages omit it.
+          readInboxPage({
+            povEntityId: activeEntityId,
             limit: CHAT_LIST_PAGE_SIZE,
             offset: 0,
+            includeArchived: true,
           }),
         ]);
 
+        // Global rows carry archived threads in their own array; merge them so
+        // the SAME archived section below (split by the `archived` flag) works.
+        const rows = mergeArchivedInboxRows(page.rows, page.archivedRows);
+
         const items = await buildListItems(activeEntityId, rows, filteredIds, lockedIds);
-        const sorted = sortListItems(items);
-        chatListRef.current = sorted;
+        // The global order is authoritative (contract) — no client re-sort.
+        const arranged = items;
+        chatListRef.current = arranged;
 
         // Disabled conversations are FILTERED OUT (the disabled entity is off,
         // A4 union) — an enabled-but-archived conversation moves to the
         // separate archived section below the main list.
-        setChatList(sorted.filter(item => !item.archived));
-        setArchivedList(sorted.filter(item => item.archived));
+        setChatList(arranged.filter(item => !item.archived));
+        setArchivedList(arranged.filter(item => item.archived));
 
-        // Track how many pages are loaded for load-more (1 page now loaded).
-        listPageRef.current = rows.length === CHAT_LIST_PAGE_SIZE ? 1 : 0;
-        listHasMoreRef.current = rows.length === CHAT_LIST_PAGE_SIZE;
+        // Track the next page offset for load-more (page 0 is loaded now).
+        listNextOffsetRef.current = page.nextOffset ?? CHAT_LIST_PAGE_SIZE;
+        listHasMoreRef.current = page.hasMore;
 
         // Keep the floating bubble's unread badge in sync with the
         // conversation that currently has the bubble shown (if any).
-        syncBubbleUnreadBadge(sorted);
+        syncBubbleUnreadBadge(arranged);
 
         // Avatars arrive AFTER the first paint — rows (name, preview, time)
         // render immediately; the thumbnail pass fills them in.
-        void applyResolvedAvatars(sorted);
+        void applyResolvedAvatars(arranged);
       } catch (error) {
         log.error('Failed to load chat list:', error);
       } finally {
@@ -691,32 +789,41 @@ export const ChatListScreen: React.FC = () => {
     loadingMoreRef.current = true;
     setLoadingMore(true);
     try {
-      // Same three independent reads as loadChatList — issue them together.
-      const [filteredIds, lockedIds, rows] = await Promise.all([
+      // Same independent reads as loadChatList — issue them together.
+      const [filteredIds, lockedIds, page] = await Promise.all([
         loadFilteredEntityIds(),
         getLockedEntityIds(),
-        getPhoneConversationsPage(activeEntityId, {
+        readInboxPage({
+          povEntityId: activeEntityId,
           limit: CHAT_LIST_PAGE_SIZE,
-          offset: listPageRef.current * CHAT_LIST_PAGE_SIZE,
+          offset: listNextOffsetRef.current ?? 0,
+          // Archived threads are already on screen from the first page; the
+          // global route would re-send the same bounded array otherwise.
+          includeArchived: false,
         }),
       ]);
 
-      if (rows.length === 0) {
+      if (page.rows.length === 0) {
         listHasMoreRef.current = false;
         return;
       }
 
-      const items = await buildListItems(activeEntityId, rows, filteredIds, lockedIds);
-      listPageRef.current += 1;
-      listHasMoreRef.current = rows.length === CHAT_LIST_PAGE_SIZE;
+      const items = await buildListItems(activeEntityId, page.rows, filteredIds, lockedIds);
+      listNextOffsetRef.current = page.nextOffset;
+      listHasMoreRef.current = page.hasMore;
 
       // Defensive dedupe — the page query groups by participant_key so keys
       // never repeat across pages, but guard against re-added rows anyway.
       const existingKeys = new Set(chatListRef.current.map(item => item.participantKey));
       const fresh = items.filter(item => !existingKeys.has(item.participantKey));
-      if (fresh.length === 0) return;
+      if (fresh.length === 0) {
+        // Everything on this page was already known — still honour has_more.
+        listHasMoreRef.current = page.hasMore;
+        return;
+      }
 
-      const merged = sortListItems([...chatListRef.current, ...fresh]);
+      // Server pages append in server order (no client re-sort).
+      const merged = [...chatListRef.current, ...fresh];
       chatListRef.current = merged;
       setChatList(merged.filter(item => !item.archived));
       setArchivedList(merged.filter(item => item.archived));
@@ -837,7 +944,10 @@ export const ChatListScreen: React.FC = () => {
             unreadCount: nextUnread,
           };
 
-          // Re-sort the full list with the refreshed row, then split.
+          // Re-sort the full list with the refreshed row, then split. The
+          // comparator mirrors the server rule exactly (pinned → last MESSAGE
+          // time desc → message-less last), so the incremental update cannot
+          // disagree with the next page's server order.
           const nextList = sortListItems(
             chatListRef.current.map(item =>
               item.participantKey === participantKey ? updated : item,
@@ -976,6 +1086,13 @@ export const ChatListScreen: React.FC = () => {
       replyMode: 'realistic',
     });
     setMenuItem(item);
+    // tts-voice-ux Phase 5: optimistic default, then the persisted app-local pref.
+    setMenuEmotionStateVisible(false);
+    getShowEmotionState(item.participantKey).then(visible => {
+      if (menuItemKeyRef.current === item.participantKey) {
+        setMenuEmotionStateVisible(visible);
+      }
+    });
     // 4-4 (A6): read the SYNCED reply pacing from the settings column. The
     // legacy AsyncStorage migration happens inside getReplyMode.
     getReplyMode(item.participantKey).then(mode => {
@@ -1054,6 +1171,17 @@ export const ChatListScreen: React.FC = () => {
       log.error('Failed to set reply mode:', error);
     }
   }, [menuItem, menuSettings.replyMode, showToast, t]);
+
+  // tts-voice-ux Phase 5 — "Show emotional state" parity toggle. App-local
+  // AsyncStorage preference keyed by participantKey; the chat header reads the
+  // same key on focus, so the chip flips without an engine round-trip.
+  const handleToggleEmotionState = useCallback(async () => {
+    const item = menuItem;
+    if (!item) return;
+    const next = !menuEmotionStateVisible;
+    setMenuEmotionStateVisible(next);
+    await setShowEmotionState(item.participantKey, next);
+  }, [menuItem, menuEmotionStateVisible]);
 
   const handleToggleRead = useCallback(async () => {
     const item = menuItem;
@@ -1379,6 +1507,8 @@ export const ChatListScreen: React.FC = () => {
         onToggleRead={handleToggleRead}
         onToggleDisable={handleToggleDisable}
         onToggleReplyMode={handleToggleReplyMode}
+        emotionStateVisible={menuEmotionStateVisible}
+        onToggleEmotionState={handleToggleEmotionState}
         onDelete={handleDelete}
       />
     </ThemedView>

@@ -10,7 +10,6 @@ import {
   FlatList,
   ActivityIndicator,
   RefreshControl,
-  Keyboard,
   Platform,
   ToastAndroid,
   NativeScrollEvent,
@@ -49,6 +48,14 @@ import { AlternateGreetingSwiper, parseAlternateGreetings } from '../components/
 import { EmptyChatCTA } from '../components/chat/EmptyChatCTA';
 import { GreetingBubble } from '../components/chat/GreetingBubble';
 import { ScenarioGeneratorSheet, ScenarioGuidedInputs } from '../components/chat/ScenarioGeneratorSheet';
+import { CharacterStateSheet } from '../components/chat/CharacterStateSheet';
+import { ChatSettingsSheet } from '../components/chat/ChatSettingsSheet';
+import { getEmotionDisplay } from '../components/chat/EmotionBars';
+import { useEmotionState } from '../hooks/useEmotionState';
+import {
+  getShowEmotionState,
+  setShowEmotionState,
+} from '../utils/chatDisplayPrefs';
 import { DayDivider } from '../components/chat/DayDivider';
 import EntityEmojiActionService from '../services/EntityEmojiActionService';
 import { useEntitySession } from '../contexts/EntitySessionContext';
@@ -74,7 +81,9 @@ import {
 import { getReplyMode } from '../database/repositories';
 import { getUserPersona } from '../database/repositories';
 import { PersonaSwitcherModal } from '../components/modals/PersonaSwitcherModal';
+import { ImageViewerModal } from '../components/modals/ImageViewerModal';
 import { useSyncConnection } from '../contexts/SyncConnectionContext';
+import { useKeyboardHeight } from '../hooks/useKeyboardHeight';
 import ChatPreferencesService from '../services/ChatPreferencesService';
 import ChatBackgroundService from '../services/ChatBackgroundService';
 import { createLogger } from '../utils/logger';
@@ -435,6 +444,88 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
     [participantIds, ownEntityId],
   );
 
+  // ── Character state (tts-voice-ux Phase 5) ────────────────────────────────
+  // The header mood chip is OPT-IN via an app-local, per-conversation
+  // preference (no engine change). The combined State | Memories | Knowledge
+  // sheet is reachable from the chip and from chat settings.
+  const [showEmotionState, setShowEmotionStatePref] = useState(false);
+  const [chatSettingsVisible, setChatSettingsVisible] = useState(false);
+  const [stateSheetVisible, setStateSheetVisible] = useState(false);
+
+  // Read the preference whenever the conversation (participantKey) resolves.
+  // The in-memory mirror in chatDisplayPrefs makes the toggle flip instantly.
+  useEffect(() => {
+    let cancelled = false;
+    if (!participantKey) {
+      setShowEmotionStatePref(false);
+      return;
+    }
+    void getShowEmotionState(participantKey).then(value => {
+      if (!cancelled) setShowEmotionStatePref(value);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [participantKey]);
+
+  const toggleShowEmotionState = useCallback(
+    (enabled: boolean) => {
+      setShowEmotionStatePref(enabled);
+      void setShowEmotionState(participantKey || null, enabled);
+    },
+    [participantKey],
+  );
+
+  // Assistant turns are the only signal the app has that the engine's emotion
+  // vector may have moved (there is no live emotion event) — each completed
+  // assistant turn re-reads the vector while the indicator/sheet is in use.
+  const assistantTurnCount = useMemo(
+    () =>
+      messages.reduce(
+        (count, message) =>
+          message.sender_entity_id !== ownEntityId && !message.deleted_at
+            ? count + 1
+            : count,
+        0,
+      ),
+    [messages, ownEntityId],
+  );
+
+  const {
+    emotion: emotionState,
+    derived: emotionDerived,
+    dominant: dominantEmotion,
+    loading: emotionLoading,
+    error: emotionError,
+    refresh: refreshEmotion,
+  } = useEmotionState(chatEntityId, {
+    enabled: showEmotionState || stateSheetVisible,
+    refreshToken: assistantTurnCount,
+  });
+
+  // Pull-based freshness: re-read on every chat focus (the sheet open and the
+  // assistant-turn bump are handled above / by the hook).
+  useFocusEffect(
+    useCallback(() => {
+      void refreshEmotion();
+    }, [refreshEmotion]),
+  );
+
+  const openCharacterStateSheet = useCallback(() => {
+    hapticLightPress();
+    setStateSheetVisible(true);
+    // Sheet open = refresh (the other triggers are chat focus and each
+    // assistant turn). A pref that is still off flips `enabled` instead, which
+    // the hook already turns into a fetch — one request, never two.
+    void refreshEmotion();
+  }, [refreshEmotion]);
+  const closeCharacterStateSheet = useCallback(() => {
+    setStateSheetVisible(false);
+  }, []);
+  const handleRefreshEmotion = useCallback(() => {
+    void refreshEmotion();
+  }, [refreshEmotion]);
+
   /** Resolved background image + image opacity + scrim opacity for the chat. */
   const [chatBackground, setChatBackground] = useState<{
     source: ImageSourcePropType | null;
@@ -451,6 +542,13 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
     useState<ConversationMessage | null>(null);
   const [forwardPickerVisible, setForwardPickerVisible] = useState(false);
   const [forwardMessageText, setForwardMessageText] = useState('');
+  // Full-screen zoomable viewer shared by image BUBBLES and composer
+  // thumbnails. `imageUri` is the data URL handed to ImageViewerModal; it is
+  // kept after close so the fade-out doesn't flash an empty frame.
+  const [imageViewer, setImageViewer] = useState<{
+    visible: boolean;
+    imageUri: string | null;
+  }>({ visible: false, imageUri: null });
   const [isDisabled, setIsDisabled] = useState(false);
   // True once the partner entity's disabled flag has been read from the DB.
   // The init effect gates on this so it never sends INIT while the flag is
@@ -544,41 +642,29 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
   const [headerName, setHeaderName] = useState<string>('Chat');
 
   // ── Keyboard — keep the last messages visible & scrollable above the IME ──
-  // The input bar lifts itself above the keyboard (ChatInputBar translateY),
-  // so the message list must shrink by the same amount. Adding the keyboard
-  // height as bottom padding to the list's content makes the newest messages
-  // scroll into the space above the keyboard instead of being covered.
-  const [keyboardHeight, setKeyboardHeight] = useState(0);
+  // The input bar lifts itself above the keyboard (ChatInputBar translateY) by
+  // the same shared height, so the message list must move with it. Translating
+  // the list (instead of shrinking it) keeps the full scroll range and keeps its
+  // bottom aligned with the input bar top.
+  const keyboardHeight = useKeyboardHeight();
   // True while the soft keyboard is up. Used to re-scroll after the keyboard
   // padding applies so a just-sent message is never left behind the keyboard.
   const keyboardVisibleRef = useRef(false);
+  // The first run reports height 0 for a hidden keyboard — don't scroll on mount
+  // (initial positioning is owned by the message-load effects).
+  const keyboardEffectMountedRef = useRef(false);
   useEffect(() => {
-    const onShow = (e: any) => {
-      const height =
-        e?.endCoordinates?.height ?? (Platform.OS === 'android' ? 300 : 336);
-      keyboardVisibleRef.current = true;
-      setKeyboardHeight(height);
-      // Reveal the latest message above the keyboard.
-      requestAnimationFrame(() => {
-        flatListRef.current?.scrollToEnd({ animated: true });
-      });
-    };
-    const onHide = () => {
-      keyboardVisibleRef.current = false;
-      setKeyboardHeight(0);
-      // Return to the true bottom once the keyboard is gone.
+    if (!keyboardEffectMountedRef.current) {
+      keyboardEffectMountedRef.current = true;
+      return;
+    }
+    keyboardVisibleRef.current = keyboardHeight > 0;
+    // Reveal the latest message above the keyboard (show) / return to the true
+    // bottom (hide).
+    requestAnimationFrame(() => {
       flatListRef.current?.scrollToEnd({ animated: true });
-    };
-    const subs = [
-      Keyboard.addListener('keyboardWillShow', onShow),
-      Keyboard.addListener('keyboardDidShow', onShow),
-      Keyboard.addListener('keyboardWillHide', onHide),
-      Keyboard.addListener('keyboardDidHide', onHide),
-    ];
-    return () => {
-      subs.forEach(s => s.remove());
-    };
-  }, []);
+    });
+  }, [keyboardHeight]);
 
   // Derive participantKey if not provided (for group chats or new)
   useEffect(() => {
@@ -1025,7 +1111,7 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
   // Guarded EXACTLY like the re-arm path above (owner device, 2026-10-21). This
   // effect used to call initializeSession() unconditionally, so every re-run —
   // and it re-ran on every render while the provider's callbacks were unstable —
-  // paid a GET /api/entities/:id/chat-list (~330 ms) followed by a reused INIT,
+  // paid a chat-list read (~330 ms) followed by a reused INIT,
   // then stored the identical session under a fresh Map, which restarted the
   // cycle. A live session for this participant set (CONNECTING included) or an
   // INIT already in flight means there is nothing to do. Mount is unaffected:
@@ -1871,11 +1957,13 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
   );
 
   const handleSendImages = useCallback(
-    async (images: PickedImage[]) => {
+    async (images: PickedImage[], caption?: string) => {
       if (isDisabled) {
         log.warn('Cannot send images: AI is disabled');
         showToast(t('disabledBanner'));
-        return;
+        // Rethrow so the input bar keeps the previews AND the caption for a
+        // retry — same contract as the session-not-active guard below.
+        throw new Error('AI is disabled');
       }
       if (!isSessionActive(currentInteractionIdRef.current)) {
         log.warn('Cannot send images: session not active');
@@ -1885,12 +1973,27 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
       }
 
       try {
-        for (const image of images) {
-          await EntitySessionService.sendImageMessage(
-            currentInteractionIdRef.current,
-            image.base64,
-            image.mimeType,
-          );
+        const trimmedCaption = caption?.trim();
+        for (let i = 0; i < images.length; i++) {
+          const image = images[i];
+          const isLast = i === images.length - 1;
+          // Caption rides on the LAST image only: the transcript then reads
+          // like a caption under the image stack, and the rapid-fire
+          // utterances merge into one engine turn.
+          if (isLast && trimmedCaption) {
+            await EntitySessionService.sendImageMessage(
+              currentInteractionIdRef.current,
+              image.base64,
+              image.mimeType,
+              trimmedCaption,
+            );
+          } else {
+            await EntitySessionService.sendImageMessage(
+              currentInteractionIdRef.current,
+              image.base64,
+              image.mimeType,
+            );
+          }
         }
 
         log.info(`Sent ${images.length} image message(s) for interaction ${routeInteractionId}`);
@@ -1918,6 +2021,35 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
       t,
     ],
   );
+
+  // ---------------------------------------------------------------------------
+  // Full-screen image viewer (chat bubbles + composer thumbnails)
+  // ---------------------------------------------------------------------------
+
+  /** Open the shared viewer for a base64 payload (bubble bytes / picked image). */
+  const openImageViewer = useCallback((base64: string, mimeType: string) => {
+    setImageViewer({
+      visible: true,
+      imageUri: `data:${mimeType || 'image/jpeg'};base64,${base64}`,
+    });
+  }, []);
+
+  /** ChatBubble `onImagePress` — bytes are guaranteed present by the bubble. */
+  const handleBubbleImagePress = useCallback(
+    (imageBase64: string, mimeType: string) =>
+      openImageViewer(imageBase64, mimeType),
+    [openImageViewer],
+  );
+
+  /** Composer thumbnail tap — preview the image before sending. */
+  const handlePreviewPickedImage = useCallback(
+    (image: PickedImage) => openImageViewer(image.base64, image.mimeType),
+    [openImageViewer],
+  );
+
+  const closeImageViewer = useCallback(() => {
+    setImageViewer(prev => ({ ...prev, visible: false }));
+  }, []);
 
   const handleReplyToMessage = useCallback(
     (message: ConversationMessage) => {
@@ -2100,6 +2232,13 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
   const handleOpenPersonaSwitcher = useCallback(() => {
     setMenuVisible(false);
     setPersonaSwitcherVisible(true);
+  }, []);
+
+  // Chat settings (tts-voice-ux Phase 5) — per-conversation display options
+  // (the opt-in "Show emotional state" toggle + the character-state entry).
+  const openChatSettings = useCallback(() => {
+    setMenuVisible(false);
+    setChatSettingsVisible(true);
   }, []);
 
   // Switch the active persona for this chat ('user' = chat as own profile).
@@ -2645,7 +2784,7 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
           partnerAvatar={!isOwn ? partnerAvatar : null}
           partnerName={partnerName}
           repliedMessage={repliedMessage}
-          onImagePress={() => {}}
+          onImagePress={handleBubbleImagePress}
           onSendMessage={handleConfirmAndSendMessage}
           onEdit={handleEditMessage}
           onRetryTranscription={handleRetryTranscription}
@@ -2675,6 +2814,7 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
       handleRegenerateGreeting,
       handleLongPressMessage,
       handleReactToMessage,
+      handleBubbleImagePress,
     ],
   );
 
@@ -2741,6 +2881,13 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
     );
   }, [charName, ownEntityName, theme, t]);
 
+  // Header mood chip (opt-in). Nothing renders until the engine reports an
+  // emotion vector — the chip "appears after the first turn" by design.
+  const moodChipDisplay =
+    showEmotionState && dominantEmotion
+      ? getEmotionDisplay(dominantEmotion.emotion)
+      : null;
+
   return (
     <ThemedView style={styles.container}>
       {!isReadyToShow && (
@@ -2756,7 +2903,8 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
         title={headerName}
         onTitlePress={partnerProfileId ? handleOpenPartnerProfile : undefined}
         titleRight={
-          connectionState === 'connected' ? (
+          <View style={styles.titleRightRow}>
+            {connectionState === 'connected' ? (
             <View
               style={styles.statusDotWrap}
               accessibilityRole="image"
@@ -2805,7 +2953,32 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
                 style={[styles.statusDot, styles.statusDotOffline]}
               />
             </View>
-          )
+          )}
+
+            {/* Mood chip (opt-in) — tap opens the combined character-state sheet. */}
+            {moodChipDisplay && dominantEmotion ? (
+              <TouchableOpacity
+                onPress={openCharacterStateSheet}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                accessibilityRole="button"
+                accessibilityLabel={t('openCharacterState')}
+                testID="chat-mood-chip"
+                style={[
+                  styles.moodChip,
+                  {
+                    borderColor: moodChipDisplay.color + '66',
+                    backgroundColor: moodChipDisplay.color + '1A',
+                  },
+                ]}
+              >
+                <ThemedText size={11} numberOfLines={1}>
+                  {moodChipDisplay.emoji} {t(moodChipDisplay.labelKey)}{' '}
+                  {dominantEmotion.intensity.toFixed(1)}
+                  {dominantEmotion.crystallized ? ' ✦' : ''}
+                </ThemedText>
+              </TouchableOpacity>
+            ) : null}
+          </View>
         }
         onBack={() => navigation.goBack()}
         left={
@@ -2947,6 +3120,40 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
                     </ThemedText>
                     <ThemedText variant="muted" size={11}>
                       {t('partnerSettingsCaption', { name: headerName })}
+                    </ThemedText>
+                  </View>
+                  <Icon name="chevron-right" size={18} color={theme!.colors.text.muted} />
+                </TouchableOpacity>
+                <View
+                  style={[
+                    styles.menuItemSeparator,
+                    { backgroundColor: theme!.colors.border.default + '44' },
+                  ]}
+                />
+                <TouchableOpacity
+                  style={styles.menuItem}
+                  onPress={openChatSettings}
+                  activeOpacity={0.65}
+                  testID="chat-open-settings"
+                >
+                  <View
+                    style={[
+                      styles.menuIconBadge,
+                      { backgroundColor: theme!.colors.accent.primary + '1A' },
+                    ]}
+                  >
+                    <Icon
+                      name="tune-variant"
+                      size={18}
+                      color={theme!.colors.accent.primary}
+                    />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <ThemedText size={15} weight="medium">
+                      {t('chatSettings')}
+                    </ThemedText>
+                    <ThemedText variant="muted" size={11}>
+                      {t('chatSettingsCaption', { name: headerName })}
                     </ThemedText>
                   </View>
                   <Icon name="chevron-right" size={18} color={theme!.colors.text.muted} />
@@ -3110,6 +3317,13 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
         messageText={forwardMessageText}
         onSelect={handleForwardSelect}
         onClose={() => setForwardPickerVisible(false)}
+      />
+
+      {/* Full-screen zoomable viewer — chat image bubbles + composer previews */}
+      <ImageViewerModal
+        visible={imageViewer.visible}
+        imageUri={imageViewer.imageUri}
+        onClose={closeImageViewer}
       />
 
       <View
@@ -3380,6 +3594,7 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
           onSendText={handleSendTextMessage}
           onSendAudio={handleSendAudioMessage}
           onSendImages={handleSendImages}
+          onPreviewImage={handlePreviewPickedImage}
           disabled={connectionState !== 'connected'}
           entityId={ownEntityId}
           showScenarioButton={!hasFirstMes}
@@ -3399,6 +3614,35 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
           onCancelReply={handleCancelReply}
         />
       )}
+
+      {/* Chat settings (tts-voice-ux Phase 5) — per-conversation display
+          options: the opt-in "Show emotional state" toggle + the entry into
+          the combined character-state sheet. */}
+      <ChatSettingsSheet
+        visible={chatSettingsVisible}
+        onClose={() => setChatSettingsVisible(false)}
+        showEmotionState={showEmotionState}
+        onToggleShowEmotionState={toggleShowEmotionState}
+        onOpenCharacterState={openCharacterStateSheet}
+        characterName={headerName}
+      />
+
+      {/* Combined character state — ONE surface: State | Memories | Knowledge.
+          Mounted once; the Memories/Knowledge tabs only fetch when activated. */}
+      <CharacterStateSheet
+        visible={stateSheetVisible}
+        onClose={closeCharacterStateSheet}
+        entityId={chatEntityId}
+        characterName={headerName}
+        avatarUri={partnerAvatar}
+        emotion={emotionState}
+        dominant={dominantEmotion}
+        derived={emotionDerived}
+        emotionLoading={emotionLoading}
+        emotionError={emotionError}
+        onRefreshEmotion={handleRefreshEmotion}
+        vocalExpressiveness={partnerProfile?.vocal_expressiveness}
+      />
 
       {/* Scenario generator bottom sheet (§2-4) — paper Modal+Portal (§A18).
           Generate collapses the sheet and dispatches GENERATE_GREETING /
@@ -3481,6 +3725,18 @@ const styles = StyleSheet.create({
   },
   statusDotWrap: {
     marginLeft: 2,
+  },
+  titleRightRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  moodChip: {
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    maxWidth: 132,
   },
   statusDot: {
     width: 10,

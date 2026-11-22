@@ -47,6 +47,42 @@ offline launch still knows what it knew before.
 
 ---
 
+## Check the current versions first
+
+Before dispatching, read the **live** versions — never guess from a repo file.
+Both repos' version inputs are free text, and their fallbacks are stale by
+design (see the last row).
+
+| What you need | Authoritative source |
+|---------------|----------------------|
+| Latest app **dev** release | `https://download.soulbits.app/app/dev/latest.json` → `version` (e.g. `v0.4.50-dev`). Dispatch the **next** number **without** the suffix (`v0.4.51`). |
+| Latest app **prod** release | `https://download.soulbits.app/app/prod/latest.json` → `version` (tag runs only; a `403 AccessDenied` means nothing has been published on that channel yet). |
+| Latest engine **dev sidecar** | `s3://soulbits-releases/engine/<version>/<abi>/libengine.so` — list the prefixes with the release AWS credentials, or read the last `android_only=true` engine dispatch. |
+
+```bash
+# App: the channel manifest is written by the release itself, so it is exact.
+curl -s https://download.soulbits.app/app/dev/latest.json | jq -r .version
+
+# Engine: list published versions (needs the release AWS credentials)…
+aws s3 ls s3://soulbits-releases/engine/ | tail -5
+
+# …or, without AWS credentials, read the last dev-loop dispatch's version:
+gh run list -R harmony-ai-solutions/harmony-link-private --workflow=build.yml --limit 5
+gh run view <run-id> --log | grep "INPUTS_VERSION="
+
+# Then confirm the candidate sidecar really exists (both ABIs):
+curl -sI https://download.soulbits.app/engine/v0.4.30-dev/arm64/libengine.so | head -1
+curl -sI https://download.soulbits.app/engine/v0.4.30-dev/x86_64/libengine.so | head -1
+```
+
+> **`engine/latest.json` is not a dev-version source.** Only tag runs — or a
+> dispatch with `ios=true` — write it; the `android_only` dev-loop job publishes
+> the sidecars and deliberately never touches the manifest. Equally, the
+> `ENGINE_SIDECAR_VERSION` repo variable and `android/app/build.gradle`'s
+> `VERSION_NAME` default are fallbacks for convenience, not release state.
+
+---
+
 ## Local dev-release APK
 
 Build a signed dev APK locally that is **signature-consistent with CI** (so a CI
@@ -118,23 +154,29 @@ The dev-release loop spans two repos.
 
 ### Engine repo — publish the sidecar
 
-1. **Actions → Run workflow** on branch `feat/app-engine-parity`.
-2. Inputs: `android_only=true`, `version=vX.Y.Z`.
-3. Verify the artifact is live:
+1. **Actions → Run workflow** on branch `main` (the sidecar workflow lives in
+   this repo's default branch).
+2. Inputs: `android_only=true`, `version=vX.Y.Z-dev`. Dev-loop sidecars are
+   published **with** the `-dev` suffix (`engine/v0.4.30-dev/…`); the plain
+   `vX.Y.Z` rule below applies to the **app** dispatch only.
+3. Verify the artifact is live (both ABIs):
 
    ```bash
-   curl -sI https://download.soulbits.app/engine/vX.Y.Z/arm64/libengine.so | head -1
+   curl -sI https://download.soulbits.app/engine/vX.Y.Z-dev/arm64/libengine.so | head -1
+   curl -sI https://download.soulbits.app/engine/vX.Y.Z-dev/x86_64/libengine.so | head -1
    # → HTTP/1.1 200 OK
    ```
 
 ### App repo — build + publish the dev APK
 
-1. **Actions → Build Release → Run workflow** on `feat/app-engine-parity`.
+1. **Actions → Build Release → Run workflow** on `main`.
 2. Inputs:
-   - `version=vY.Y.Z` (PLAIN — no `-dev`)
+   - `version=vY.Y.Z` (PLAIN — no `-dev`; the dev flavour appends it)
    - `publish_latest=true` (writes `app/dev/latest.json`)
-   - `engine_version=vX.Y.Z` — or set the `ENGINE_SIDECAR_VERSION` repo variable
-     once and omit this input.
+   - `engine_version=vX.Y.Z-dev` — pass the sidecar version **explicitly**:
+     the `ENGINE_SIDECAR_VERSION` repo variable is only a fallback and can lag
+     the live sidecar. `android/app/build.gradle`'s `VERSION_NAME` default is
+     likewise for local builds only; CI always uses this dispatch input.
 3. The run builds the dev + prod APKs and publishes **only**
    `app/dev/latest.json` (prod is untouched on a dispatch).
 

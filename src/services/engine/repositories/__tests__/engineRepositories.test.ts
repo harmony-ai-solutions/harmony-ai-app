@@ -20,6 +20,7 @@ import * as entitiesRepo from '../entities';
 import * as providersRepo from '../providers';
 import * as modulesRepo from '../modules';
 import * as userEntitiesRepo from '../userEntities';
+import * as ragRepo from '../ragCollections';
 
 const CONN = {
   wsPort: 1,
@@ -59,83 +60,6 @@ afterAll(() => {
 });
 
 describe('interactions adapter', () => {
-  it('maps the chat-list page to PhoneConversationPageRow[]', async () => {
-    const server = createMockManagementServer([
-      {
-        method: 'GET',
-        path: /chat-list/,
-        json: { conversations: [chatListRow()], has_more: false, next_offset: null },
-      },
-    ]);
-    install(server);
-    const rows = await interactionsRepo.getPhoneConversationsPage('e1', { limit: 50, offset: 0 });
-    expect(rows).toEqual([
-      {
-        interactionId: 'i1',
-        interactionScope: 'private',
-        participantKey: 'e1+e2',
-        participantIds: '["e1","e2"]',
-        lastMessage: null,
-        lastMessageAt: null,
-        unreadCount: 0,
-        pinned: false,
-        archived: false,
-        replyMode: 'realistic',
-      },
-    ]);
-  });
-
-  it('carries the pre-hydrated chat-list fields through (last message, unread, pin/archive, reply mode)', async () => {
-    const server = createMockManagementServer([
-      {
-        method: 'GET',
-        path: /chat-list/,
-        json: {
-          conversations: [
-            chatListRow({
-              last_message: {
-                id: 'm9',
-                entity_id: 'e1',
-                sender_entity_id: 'e2',
-                interaction_id: 'i1',
-                content: 'see you tonight',
-                message_type: 'text',
-                emotional_state_bits: 0,
-                is_recon_followup: false,
-                is_edited: false,
-                is_pinned: false,
-                is_read: false,
-                created_at: '2026-10-11T10:00:00Z',
-                updated_at: '2026-10-11T10:00:00Z',
-                deleted_at: null,
-              },
-              last_message_at: '2026-10-11T10:00:00Z',
-              unread_count: 3,
-              pinned: true,
-              archived: true,
-              reply_mode: 'instant',
-            }),
-          ],
-          has_more: false,
-          next_offset: null,
-        },
-      },
-    ]);
-    install(server);
-    const [row] = await interactionsRepo.getPhoneConversationsPage('e1', {
-      limit: 20,
-      offset: 0,
-    });
-
-    expect(row.lastMessage?.content).toBe('see you tonight');
-    expect(row.lastMessage?.created_at.toISOString()).toBe('2026-10-11T10:00:00.000Z');
-    expect(row.lastMessageAt).toBe('2026-10-11T10:00:00Z');
-    expect(row.unreadCount).toBe(3);
-    expect(row.pinned).toBe(true);
-    expect(row.archived).toBe(true);
-    expect(row.replyMode).toBe('instant');
-  });
-
   it('derives the sorted pair key for entityHasPhoneInteraction', async () => {
     const server = createMockManagementServer([
       {
@@ -183,6 +107,153 @@ describe('interactions adapter', () => {
   it('write paths throw EngineApiUnsupportedError', async () => {
     await expect(
       interactionsRepo.createInteraction({} as never),
+    ).rejects.toBeInstanceOf(EngineApiUnsupportedError);
+  });
+});
+
+describe('global inbox adapter (task 02-1)', () => {
+  const globalRow = (over: Record<string, unknown> = {}) => ({
+    ...chatListRow(),
+    entity_id: 'e2',
+    last_activity_at: '2026-10-11T10:00:00Z',
+    muted: false,
+    entity_disabled: false,
+    partner_entity_id: 'user',
+    partner_display_name: 'Aria',
+    partner_profile_id: 'p1',
+    ...over,
+  });
+
+  it('maps the global page (companion metadata, archived array, pagination) and sends pov/limit/offset/include_archived', async () => {
+    const server = createMockManagementServer([
+      {
+        method: 'GET',
+        path: '/api/entities/chat-list',
+        json: {
+          conversations: [
+            globalRow({
+              unread_count: 2,
+              pinned: true,
+              last_message: {
+                id: 'm9',
+                entity_id: 'e2',
+                sender_entity_id: 'user',
+                interaction_id: 'i1',
+                content: 'see you tonight',
+                message_type: 'text',
+                emotional_state_bits: 0,
+                is_recon_followup: false,
+                is_edited: false,
+                is_pinned: false,
+                is_read: false,
+                created_at: '2026-10-11T10:00:00Z',
+                updated_at: '2026-10-11T10:00:00Z',
+                deleted_at: null,
+              },
+              last_message_at: '2026-10-11T10:00:00Z',
+            }),
+          ],
+          archived: [globalRow({ participant_key: 'e1+e3', archived: true })],
+          has_more: true,
+          next_offset: 20,
+        },
+      },
+    ]);
+    install(server);
+
+    const page = await interactionsRepo.getGlobalInboxPage('user', {
+      limit: 20,
+      offset: 0,
+      includeArchived: true,
+    });
+
+    const call = server.lastCall('GET', '/api/entities/chat-list')!;
+    expect(call.query).toEqual({
+      pov_entity_id: 'user',
+      limit: '20',
+      offset: '0',
+      include_archived: '1',
+    });
+
+    expect(page.rows).toHaveLength(1);
+    expect(page.rows[0]).toMatchObject({
+      interactionId: 'i1',
+      participantKey: 'e1+e2',
+      interactionScope: 'private',
+      participantIds: '["e1","e2"]',
+      unreadCount: 2,
+      pinned: true,
+      archived: false,
+      replyMode: 'realistic',
+      entityId: 'e2',
+      partnerEntityId: 'user',
+      partnerDisplayName: 'Aria',
+      partnerProfileId: 'p1',
+      muted: false,
+      entityDisabled: false,
+      lastMessageAt: '2026-10-11T10:00:00Z',
+      lastActivityAt: '2026-10-11T10:00:00Z',
+    });
+    expect(page.rows[0].lastMessage?.content).toBe('see you tonight');
+
+    // Archived threads ride in their own array and are always archived:true.
+    expect(page.archived).toHaveLength(1);
+    expect(page.archived[0]).toMatchObject({ participantKey: 'e1+e3', archived: true });
+
+    expect(page.hasMore).toBe(true);
+    expect(page.nextOffset).toBe(20);
+  });
+
+  it('forwards offset for later pages and omits include_archived when not asked', async () => {
+    const server = createMockManagementServer([
+      {
+        method: 'GET',
+        path: '/api/entities/chat-list',
+        respond: req => ({
+          json: {
+            conversations: [globalRow({ participant_key: `e1+${req.query.offset}` })],
+            has_more: false,
+            next_offset: null,
+          },
+        }),
+      },
+    ]);
+    install(server);
+
+    const page = await interactionsRepo.getGlobalInboxPage('user', { limit: 20, offset: 40 });
+
+    const call = server.lastCall('GET', '/api/entities/chat-list')!;
+    expect(call.query).toEqual({ pov_entity_id: 'user', limit: '20', offset: '40' });
+    expect(page.rows[0].participantKey).toBe('e1+40');
+    expect(page.archived).toEqual([]);
+    expect(page.hasMore).toBe(false);
+    expect(page.nextOffset).toBeNull();
+  });
+
+  it('treats a 404 as UNSUPPORTED (an engine without the global route)', async () => {
+    // Only the per-entity route exists → the global call 404s.
+    const server = createMockManagementServer([
+      {
+        method: 'GET',
+        path: /\/api\/entities\/[^/]+\/chat-list$/,
+        json: { conversations: [], has_more: false, next_offset: null },
+      },
+    ]);
+    install(server);
+
+    await expect(
+      interactionsRepo.getGlobalInboxPage('user', { limit: 20, offset: 0 }),
+    ).rejects.toBeInstanceOf(EngineApiUnsupportedError);
+  });
+
+  it('treats an unrecognised 200 shape as UNSUPPORTED (contract mismatch)', async () => {
+    const server = createMockManagementServer([
+      { method: 'GET', path: '/api/entities/chat-list', json: { rows: [] } },
+    ]);
+    install(server);
+
+    await expect(
+      interactionsRepo.getGlobalInboxPage('user', { limit: 20, offset: 0 }),
     ).rejects.toBeInstanceOf(EngineApiUnsupportedError);
   });
 });
@@ -307,7 +378,7 @@ describe('conversation_messages adapter', () => {
     expect(base64).toBe('AQID');
   });
 
-  it('builds unread counts from the chat-list pages', async () => {
+  it('builds unread counts from the global inbox pages', async () => {
     const server = createMockManagementServer([
       {
         method: 'GET',
@@ -1480,6 +1551,60 @@ describe('modules adapter (flat account FK + capability overlay)', () => {
     expect(JSON.parse(configs[0].capability_json)).toEqual({ model: 'gpt-4o', temperature: 0.7 });
   });
 
+  it('projects the engine squashed ElevenLabs read into the app snake_case overlay', async () => {
+    // Real engine composite shape: the inlined provider struct carries its
+    // legacy squashed JSON tags (`voiceid`, `similarityboost`, `apikey`, …).
+    const server = createMockManagementServer([
+      {
+        method: 'GET',
+        path: '/api/module-configs/tts',
+        json: [
+          {
+            id: 't1',
+            name: 'Voice',
+            provider: 'elevenlabs',
+            outputtype: 'mp3',
+            wordstoreplace: '{}',
+            vocalizenonverbal: true,
+            elevenlabs: {
+              id: 'acc-el',
+              apikey: 'el-secret',
+              baseurl: '',
+              voiceid: '21m00Tcm4TlvDq8ikWAM',
+              modelid: 'eleven_multilingual_v2',
+              stability: 0.5,
+              similarityboost: 0.8,
+              style: 0.1,
+              speakerboost: 1,
+              speed: 1.2,
+              output_format: 'mp3_44100_128',
+              seed: 3,
+            },
+            deleted_at: null,
+          },
+        ],
+      },
+    ]);
+    install(server);
+    const configs = await modulesRepo.getAllTTSConfigs();
+    expect(configs[0]).toMatchObject({
+      id: 't1',
+      provider: 'elevenlabs',
+      provider_account_id: 'acc-el',
+      output_type: 'mp3',
+      vocalize_nonverbal: 1,
+    });
+    const overlay = JSON.parse(configs[0].capability_json);
+    expect(overlay).toMatchObject({
+      voice_id: '21m00Tcm4TlvDq8ikWAM',
+      model_id: 'eleven_multilingual_v2',
+      similarity_boost: 0.8,
+      speaker_boost: 1,
+    });
+    expect(overlay).not.toHaveProperty('apikey');
+    expect(overlay).not.toHaveProperty('voiceid');
+  });
+
   it('writes the flat provider_account_id + capability_json body straight from the row', async () => {
     const server = createMockManagementServer([
       {
@@ -1669,10 +1794,84 @@ describe('emoji_actions adapter', () => {
 describe('emotion_state adapter', () => {
   it('returns null when the engine has no live state', async () => {
     const server = createMockManagementServer([
-      { method: 'GET', path: /emotion/, json: { emotion_state: null } },
+      { method: 'GET', path: /emotion/, json: { emotion_state: null, emotion_derived: null } },
     ]);
     install(server);
     await expect(emotionRepo.getEmotionState('e1')).resolves.toBeNull();
+    await expect(emotionRepo.getEmotionSnapshot('e1')).resolves.toEqual({
+      state: null,
+      derived: null,
+    });
+  });
+
+  it('reads the state + derived view in ONE request', async () => {
+    const server = createMockManagementServer([
+      {
+        method: 'GET',
+        path: /emotion/,
+        json: {
+          emotion_state: { entity_id: 'e1', joy_intensity: 9.4, last_update: '2026-11-17T14:32:00Z' },
+          emotion_derived: {
+            dominant_emotion: 'joy',
+            dominant_intensity: 9.4,
+            intensity_label: 'overwhelming',
+            intensity_labels: { joy: 'overwhelming', sadness: 'neutral' },
+            active_dyads: [
+              {
+                keyword: 'affection',
+                type: 'primary',
+                source_emotions: ['joy', 'trust'],
+                source_intensities: [9.4, 6.2],
+                combined_intensity: 15.6,
+                description: 'a warm sense of affection blooms in your heart',
+              },
+            ],
+            top_emotions: [{ emotion: 'joy', intensity: 9.4, label: 'overwhelming' }],
+          },
+        },
+      },
+    ]);
+    install(server);
+    const snapshot = await emotionRepo.getEmotionSnapshot('e1');
+    expect(server.calls).toHaveLength(1);
+    expect(server.calls[0].path).toBe('/api/entities/e1/emotion');
+    expect(snapshot.state?.joy_intensity).toBe(9.4);
+    expect(snapshot.state?.last_update).toBeInstanceOf(Date);
+    expect(snapshot.derived?.dominantEmotion).toBe('joy');
+    expect(snapshot.derived?.intensityLabel).toBe('overwhelming');
+    expect(snapshot.derived?.activeDyads[0].combinedIntensity).toBe(15.6);
+    expect(snapshot.derived?.topEmotions).toHaveLength(1);
+  });
+
+  it('getEmotionState stays a thin vector-only wrapper (one request)', async () => {
+    const server = createMockManagementServer([
+      {
+        method: 'GET',
+        path: /emotion/,
+        json: {
+          emotion_state: { entity_id: 'e1', joy_intensity: 2.5 },
+          emotion_derived: { dominant_emotion: 'joy', dominant_intensity: 2.5 },
+        },
+      },
+    ]);
+    install(server);
+    const state = await emotionRepo.getEmotionState('e1');
+    expect(state?.joy_intensity).toBe(2.5);
+    expect(server.calls).toHaveLength(1);
+  });
+
+  it('degrades derived to null when an older engine omits emotion_derived', async () => {
+    const server = createMockManagementServer([
+      {
+        method: 'GET',
+        path: /emotion/,
+        json: { emotion_state: { entity_id: 'e1', joy_intensity: 1.2 } },
+      },
+    ]);
+    install(server);
+    const snapshot = await emotionRepo.getEmotionSnapshot('e1');
+    expect(snapshot.state?.joy_intensity).toBe(1.2);
+    expect(snapshot.derived).toBeNull();
   });
 });
 
@@ -1729,5 +1928,126 @@ describe('memories adapter', () => {
     install(server);
     const mems = await memoriesRepo.getMemoriesForEntity('e1');
     expect(mems.map(m => m.id)).toEqual(['mem1', 'mem2']);
+  });
+});
+
+describe('ragCollections adapter (tts-voice-ux Phase 6)', () => {
+  const collection = {
+    name: 'lore',
+    documentCount: 2,
+    lastUpdated: '2026-11-16T09:00:00Z',
+    embeddingDim: 1536,
+  };
+  const document = {
+    id: 'doc-1',
+    content: 'The lighthouse keeper watches the harbor.',
+    metadata: { source: 'manual' },
+    archetype: 'character',
+    category: 'bio',
+    name: 'The lighthouse keeper',
+    createdAt: '2026-11-16T09:00:00Z',
+  };
+
+  it('lists collections (empty when the engine sends none)', async () => {
+    const server = createMockManagementServer([
+      { method: 'GET', path: '/api/entities/e1/rag/collections', json: { collections: [collection] } },
+    ]);
+    install(server);
+    const list = await ragRepo.listRagCollections('e1');
+    expect(list.map(c => c.name)).toEqual(['lore']);
+    expect(list[0].documentCount).toBe(2);
+
+    const emptyServer = createMockManagementServer([
+      { method: 'GET', path: '/api/entities/e1/rag/collections', json: {} },
+    ]);
+    install(emptyServer);
+    await expect(ragRepo.listRagCollections('e1')).resolves.toEqual([]);
+  });
+
+  it('reads collection info + stats', async () => {
+    const server = createMockManagementServer([
+      {
+        method: 'GET',
+        path: '/api/entities/e1/rag/collections/lore',
+        json: {
+          info: collection,
+          stats: {
+            name: 'lore',
+            totalDocuments: 2,
+            archetypeBreakdown: { character: 1 },
+            categoryBreakdown: { character: { bio: 1 } },
+            nameBreakdown: {},
+            embeddingDimension: 1536,
+            lastUpdated: '2026-11-16T09:00:00Z',
+          },
+        },
+      },
+    ]);
+    install(server);
+    const { info, stats } = await ragRepo.getRagCollection('e1', 'lore');
+    expect(info?.embeddingDim).toBe(1536);
+    expect(stats?.archetypeBreakdown).toEqual({ character: 1 });
+  });
+
+  it('lists documents, forwarding only non-empty filters', async () => {
+    const server = createMockManagementServer([
+      {
+        method: 'GET',
+        path: '/api/entities/e1/rag/collections/lore/documents',
+        json: { documents: [document], total: 1 },
+      },
+    ]);
+    install(server);
+    const docs = await ragRepo.getRagDocuments('e1', 'lore', {
+      archetype: 'character',
+      category: '',
+    });
+    expect(docs.map(d => d.id)).toEqual(['doc-1']);
+    expect(server.lastCall('GET', /\/rag\/collections\/lore\/documents/)!.query).toEqual({
+      archetype: 'character',
+    });
+  });
+
+  it('reads one document and the grouped view', async () => {
+    const server = createMockManagementServer([
+      {
+        method: 'GET',
+        path: '/api/entities/e1/rag/collections/lore/documents/doc-1',
+        json: { ...document, embedding: [0.1, 0.2] },
+      },
+      {
+        method: 'GET',
+        path: '/api/entities/e1/rag/collections/lore/groups',
+        json: { collectionName: 'lore', groups: {}, totalDocuments: 0, supported: true },
+      },
+    ]);
+    install(server);
+    const detail = await ragRepo.getRagDocument('e1', 'lore', 'doc-1');
+    expect(detail.embedding).toEqual([0.1, 0.2]);
+    const groups = await ragRepo.getRagCollectionGroups('e1', 'lore');
+    expect(groups.collectionName).toBe('lore');
+  });
+
+  it('sends a trimmed test query with a default limit of 5', async () => {
+    const server = createMockManagementServer([
+      {
+        method: 'POST',
+        path: '/api/entities/e1/rag/collections/lore/test-query',
+        json: { query: 'who keeps the lighthouse?', results: [] },
+      },
+    ]);
+    install(server);
+    await ragRepo.testRagQuery('e1', 'lore', '  who keeps the lighthouse?  ');
+    const call = server.lastCall('POST', '/api/entities/e1/rag/collections/lore/test-query')!;
+    expect(call.body).toEqual({ query: 'who keeps the lighthouse?', limit: 5 });
+  });
+
+  it('never sends an empty test query', async () => {
+    const server = createMockManagementServer([]);
+    install(server);
+    await expect(ragRepo.testRagQuery('e1', 'lore', '   ')).rejects.toThrow(
+      'RAG test query must not be empty',
+    );
+    expect(server.calls).toHaveLength(0);
   });
 });
