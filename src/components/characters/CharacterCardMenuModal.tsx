@@ -40,6 +40,11 @@ interface CharacterCardMenuModalProps {
   onAddToCategory: () => void;
   /** Create a persona from this card (identity-fields copy, P1) */
   onCreatePersonaFromCard: () => void;
+  /**
+   * Open the character's avatar appearances + expression editor (avatar 5-2).
+   * Optional so existing callers/tests keep working.
+   */
+  onOpenAppearances?: () => void;
 }
 
 export const CharacterCardMenuModal: React.FC<CharacterCardMenuModalProps> = ({
@@ -50,6 +55,7 @@ export const CharacterCardMenuModal: React.FC<CharacterCardMenuModalProps> = ({
   onDelete,
   onAddToCategory,
   onCreatePersonaFromCard,
+  onOpenAppearances,
 }) => {
   const { theme } = useAppTheme();
   const { bottom: safeBottom } = useSafeAreaInsets();
@@ -174,6 +180,29 @@ export const CharacterCardMenuModal: React.FC<CharacterCardMenuModalProps> = ({
                     {t('persona:createPersonaFromCard')}
                   </ThemedText>
                 </TouchableOpacity>
+
+                {onOpenAppearances && (
+                  <TouchableOpacity
+                    onPress={() => {
+                      hapticLightPress();
+                      onClose();
+                      onOpenAppearances();
+                    }}
+                    activeOpacity={0.7}
+                    style={[
+                      styles.actionRow,
+                      { backgroundColor: theme.colors.background.base + '55', borderColor: theme.colors.border.default + '66' },
+                    ]}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Avatar appearances for ${characterName}`}
+                    testID="character-menu-appearances"
+                  >
+                    <Icon name="hanger" size={20} color={accent} />
+                    <ThemedText size={15} variant="primary" weight="medium" style={styles.actionLabel}>
+                      {t('avatar:bindings.title')}
+                    </ThemedText>
+                  </TouchableOpacity>
+                )}
 
                 <TouchableOpacity
                   onPress={() => {

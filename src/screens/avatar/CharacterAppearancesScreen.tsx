@@ -1,0 +1,1122 @@
+/**
+ * CharacterAppearancesScreen — per-character avatar appearances (avatar
+ * feature 5-2; desktop 4-2 `CharacterAppearancesPanel` parity).
+ *
+ * A binding is a VIEW over the global library: this screen lists only bound
+ * items and "add" opens the filtered library picker (no upload here — upload
+ * lives on the Avatar Library screen). The expression/stance key pickers are fed
+ * by the character's OWN expression set (the authored
+ * `character.expressions` document the Expression Editor saves), and save
+ * validation mirrors the engine's two host-side rules:
+ *
+ *   1. the declared key subset must be a subset of the character's vocabulary;
+ *   2. exactly one binding may be active (the engine deactivates the rest in the
+ *      same transaction; the UI mirrors it optimistically).
+ *
+ * Phone ergonomics: each binding is a card with the thumb, the active state and
+ * a compact action row; the per-binding editor expands inline under its card
+ * (label, visibility, gating text with live lint, key subset chips, one-active
+ * toggle), so the list keeps its position while editing.
+ */
+
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ActivityIndicator,
+  ScrollView,
+  StyleSheet,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import {
+  useFocusEffect,
+  useNavigation,
+  useRoute,
+  type RouteProp,
+} from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import { useTranslation } from 'react-i18next';
+import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { useAppTheme } from '../../contexts/ThemeContext';
+import { useAppAlert } from '../../contexts/AppAlertContext';
+import { useToast } from '../../contexts/AppToastContext';
+import { ScreenHeader } from '../../components/themed/ScreenHeader';
+import { ThemedText } from '../../components/themed/ThemedText';
+import { ThemedButton } from '../../components/themed/ThemedButton';
+import { ThemedCard } from '../../components/themed/ThemedCard';
+import { ThemedEmptyState } from '../../components/themed/ThemedEmptyState';
+import { AvatarThumb } from '../../components/avatar/AvatarThumb';
+import { AvatarChip } from '../../components/avatar/AvatarChip';
+import type { Theme } from '../../theme/types';
+import type { RootStackParamList } from '../../navigation/AppNavigator';
+import {
+  AVATAR_VISIBILITY_CHOICES,
+  appearanceToDraft,
+  createAppearanceDraft,
+  expressionKeyOptions,
+  gatingLintFor,
+  keySubsetLabel,
+  moveAppearance,
+  nextSortOrder,
+  sortAppearances,
+  stanceKeyOptions,
+  validateAppearanceDraft,
+  withSingleActive,
+} from '../../utils/avatarBindingUtils';
+import type {
+  AppearanceDraft,
+  AppearanceIssue,
+} from '../../utils/avatarBindingUtils';
+import {
+  libraryItemPreviewAssetId,
+  provenanceSourceOf,
+} from '../../utils/avatarLibraryUtils';
+import { avatarErrorMessage } from '../../utils/avatarRejectCodes';
+import { safeCreateEditorState } from '../../utils/avatarExpressionUtils';
+import {
+  createAppearance,
+  deleteAppearance,
+  listAppearances,
+  listLibrary,
+  loadExpressionSetSource,
+  updateAppearance,
+} from '../../services/avatar/avatarClient';
+import type {
+  AvatarAppearance,
+  AvatarLibraryItem,
+  AvatarVisibility,
+  ExpressionSetDoc,
+} from '../../services/avatar/avatarClient';
+import { hapticLightPress } from '../../utils/haptics';
+import { createLogger } from '../../utils/logger';
+
+const log = createLogger('[CharacterAppearancesScreen]');
+
+type Nav = NativeStackNavigationProp<
+  RootStackParamList,
+  'CharacterAppearances'
+>;
+type Route = RouteProp<RootStackParamList, 'CharacterAppearances'>;
+
+// ── Key subset picker ─────────────────────────────────────────────────────
+
+interface KeySubsetPickerProps {
+  title: string;
+  hint?: string;
+  allKeys: string[];
+  selected: string[] | null;
+  onChange: (next: string[] | null) => void;
+  emptyText: string;
+  disabled?: boolean;
+  testID?: string;
+}
+
+/**
+ * `null` means "use every key" (the engine's sentinel), an array is the explicit
+ * subset. Turning "every key" off pre-selects every key, so narrowing never
+ * silently drops a key the author did not see.
+ */
+export const KeySubsetPicker: React.FC<KeySubsetPickerProps> = ({
+  title,
+  hint,
+  allKeys,
+  selected,
+  onChange,
+  emptyText,
+  disabled = false,
+  testID,
+}) => {
+  const { t } = useTranslation('avatar');
+  const all = selected === null || selected === undefined;
+  const selectedSet = new Set(Array.isArray(selected) ? selected : []);
+
+  if (allKeys.length === 0) {
+    return (
+      <View style={styles.field} testID={testID}>
+        <ThemedText size={11} variant="muted" weight="medium">
+          {title}
+        </ThemedText>
+        <ThemedText size={10} variant="muted">
+          {emptyText}
+        </ThemedText>
+      </View>
+    );
+  }
+
+  return (
+    <View style={styles.field} testID={testID}>
+      <ThemedText size={11} variant="muted" weight="medium">
+        {title}
+      </ThemedText>
+      <AvatarChip
+        label={t('bindings.keysAll')}
+        selected={all}
+        disabled={disabled}
+        accessibilityRole="checkbox"
+        onPress={() => onChange(all ? allKeys.slice() : null)}
+        testID={testID ? `${testID}-all` : undefined}
+      />
+      {!all ? (
+        <View style={styles.chipRow}>
+          {allKeys.map(key => (
+            <AvatarChip
+              key={key}
+              label={key}
+              selected={selectedSet.has(key)}
+              disabled={disabled}
+              accessibilityRole="checkbox"
+              onPress={() => {
+                const next = new Set(selectedSet);
+                if (next.has(key)) next.delete(key);
+                else next.add(key);
+                onChange(allKeys.filter(candidate => next.has(candidate)));
+              }}
+              testID={testID ? `${testID}-${key}` : undefined}
+            />
+          ))}
+        </View>
+      ) : null}
+      {hint ? (
+        <ThemedText size={10} variant="muted">
+          {hint}
+        </ThemedText>
+      ) : null}
+      <ThemedText size={10} variant="muted">
+        {keySubsetLabel(selected, t)}
+      </ThemedText>
+    </View>
+  );
+};
+
+// ── Binding editor ────────────────────────────────────────────────────────
+
+interface BindingEditorProps {
+  draft: AppearanceDraft;
+  doc: ExpressionSetDoc | null;
+  busy: boolean;
+  extraErrors: AppearanceIssue[];
+  onChange: (patch: Partial<AppearanceDraft>) => void;
+  onSave: () => void;
+  onCancel: () => void;
+}
+
+const BindingEditor: React.FC<BindingEditorProps> = ({
+  draft,
+  doc,
+  busy,
+  extraErrors,
+  onChange,
+  onSave,
+  onCancel,
+}) => {
+  const { t } = useTranslation('avatar');
+  const { theme } = useAppTheme();
+
+  const validation = useMemo(
+    () => validateAppearanceDraft(draft, { doc }),
+    [draft, doc],
+  );
+  const lint = useMemo(
+    () => gatingLintFor(draft.gatingText),
+    [draft.gatingText],
+  );
+
+  const issues = useMemo(() => {
+    const combined = [...validation.errors, ...extraErrors];
+    const seen = new Set<string>();
+    return combined.filter(issue => {
+      const key = `${issue.field ?? ''}:${issue.code}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }, [validation.errors, extraErrors]);
+
+  const expressionKeys = expressionKeyOptions(doc);
+  const stanceKeys = stanceKeyOptions(doc);
+
+  const issueText = (issue: AppearanceIssue): string => {
+    if (issue.code === 'gating_text_too_long') {
+      return t('bindings.gatingTooLong', { message: issue.message });
+    }
+    return t(`bindings.errors.${issue.code}`, {
+      keys: Array.isArray(issue.keys) ? issue.keys.join(', ') : '',
+      defaultValue: issue.message,
+    });
+  };
+
+  return (
+    <View
+      style={[
+        styles.editor,
+        { borderColor: (theme?.colors.border.default ?? '#333333') + '66' },
+      ]}
+      testID="appearance-editor"
+    >
+      <ThemedText size={11} variant="muted" weight="medium">
+        {t('bindings.label')}
+      </ThemedText>
+      <TextInput
+        value={draft.label}
+        onChangeText={label => onChange({ label })}
+        placeholder={t('bindings.labelPlaceholder')}
+        placeholderTextColor={theme?.colors.text.muted}
+        editable={!busy}
+        style={[styles.input, inputStyle(theme)]}
+        testID="appearance-editor-label"
+      />
+
+      <ThemedText size={11} variant="muted" weight="medium">
+        {t('bindings.visibility')}
+      </ThemedText>
+      <View style={styles.chipRow}>
+        <AvatarChip
+          label={t('bindings.visibilityOptions.unset')}
+          selected={draft.visibility === ''}
+          disabled={busy}
+          accessibilityRole="radio"
+          onPress={() => onChange({ visibility: '' })}
+          testID="appearance-visibility-unset"
+        />
+        {AVATAR_VISIBILITY_CHOICES.map(value => (
+          <AvatarChip
+            key={value}
+            label={t(`bindings.visibilityOptions.${value}`)}
+            selected={draft.visibility === value}
+            disabled={busy}
+            accessibilityRole="radio"
+            onPress={() => onChange({ visibility: value })}
+            testID={`appearance-visibility-${value}`}
+          />
+        ))}
+      </View>
+
+      <View style={styles.labelRow}>
+        <ThemedText size={11} variant="muted" weight="medium">
+          {t('bindings.gating')}
+        </ThemedText>
+        <ThemedText size={10} variant="muted">
+          {t('bindings.gatingCount', {
+            used: lint.length,
+            max: lint.maxLength,
+          })}
+        </ThemedText>
+      </View>
+      <TextInput
+        value={draft.gatingText}
+        onChangeText={gatingText => onChange({ gatingText })}
+        multiline
+        numberOfLines={3}
+        editable={!busy}
+        style={[styles.input, styles.textArea, inputStyle(theme)]}
+        testID="appearance-editor-gating"
+      />
+      <ThemedText size={10} variant="muted">
+        {t('bindings.gatingHint')}
+      </ThemedText>
+      {lint.errors.map(issue => (
+        <ThemedText
+          key={issue.code}
+          size={10}
+          style={{ color: theme?.colors.status.error }}
+          testID={`appearance-gating-error-${issue.code}`}
+        >
+          {t('bindings.gatingTooLong', { message: issue.message })}
+        </ThemedText>
+      ))}
+      {lint.warnings.map(issue => (
+        <ThemedText
+          key={issue.code}
+          size={10}
+          style={{ color: theme?.colors.status.warning }}
+          testID={`appearance-gating-warning-${issue.code}`}
+        >
+          {t('bindings.gatingWarning', { message: issue.message })}
+          {issue.match ? ` (${issue.match})` : ''}
+        </ThemedText>
+      ))}
+
+      <KeySubsetPicker
+        title={t('bindings.expressionKeys')}
+        hint={t('bindings.expressionKeysHint')}
+        allKeys={expressionKeys}
+        selected={draft.expressionKeys}
+        onChange={expressionKeysNext =>
+          onChange({ expressionKeys: expressionKeysNext })
+        }
+        emptyText={t('bindings.noVocabulary')}
+        disabled={busy}
+        testID="appearance-expression-keys"
+      />
+
+      {stanceKeys.length > 0 ? (
+        <KeySubsetPicker
+          title={t('bindings.stanceKeys')}
+          allKeys={stanceKeys}
+          selected={draft.stanceKeys}
+          onChange={stanceKeysNext => onChange({ stanceKeys: stanceKeysNext })}
+          emptyText={t('bindings.noVocabulary')}
+          disabled={busy}
+          testID="appearance-stance-keys"
+        />
+      ) : null}
+
+      <AvatarChip
+        label={
+          draft.isActive ? t('bindings.deactivate') : t('bindings.activate')
+        }
+        selected={draft.isActive}
+        disabled={busy}
+        accessibilityRole="checkbox"
+        onPress={() => onChange({ isActive: !draft.isActive })}
+        testID="appearance-editor-active"
+      />
+
+      {issues
+        .filter(issue => issue.code !== 'gating_text_too_long')
+        .map((issue, index) => (
+          <ThemedText
+            key={`${issue.code}-${index}`}
+            size={10}
+            style={{ color: theme?.colors.status.error }}
+            testID={`appearance-error-${issue.code}`}
+          >
+            {issueText(issue)}
+          </ThemedText>
+        ))}
+
+      <View style={styles.editorActions}>
+        <ThemedButton
+          label={t('bindings.cancel')}
+          variant="ghost"
+          onPress={onCancel}
+          disabled={busy}
+          testID="appearance-editor-cancel"
+        />
+        <ThemedButton
+          label={busy ? t('bindings.saving') : t('bindings.save')}
+          onPress={onSave}
+          disabled={busy || !validation.ok}
+          testID="appearance-editor-save"
+        />
+      </View>
+    </View>
+  );
+};
+
+// ── Library picker sheet ──────────────────────────────────────────────────
+
+interface AppearanceLibraryPickerProps {
+  visible: boolean;
+  items: AvatarLibraryItem[];
+  boundItemIds: string[];
+  onSelect: (item: AvatarLibraryItem) => void;
+  onClose: () => void;
+}
+
+/**
+ * Filtered library picker. Already-bound items are disabled (not hidden) so the
+ * list does not jump while the user scans it.
+ */
+export const AppearanceLibraryPicker: React.FC<
+  AppearanceLibraryPickerProps
+> = ({ visible, items, boundItemIds, onSelect, onClose }) => {
+  const { t } = useTranslation('avatar');
+  const { theme } = useAppTheme();
+  const [query, setQuery] = useState('');
+
+  useEffect(() => {
+    if (!visible) setQuery('');
+  }, [visible]);
+
+  const bound = useMemo(() => new Set(boundItemIds), [boundItemIds]);
+  const filtered = useMemo(
+    () =>
+      items.filter(item => {
+        const needle = query.trim().toLowerCase();
+        if (needle === '') return true;
+        return (item.name ?? '').toLowerCase().includes(needle);
+      }),
+    [items, query],
+  );
+
+  if (!visible) return null;
+
+  return (
+    <View style={styles.pickerOverlay} testID="appearance-library-picker">
+      <View
+        style={[
+          styles.pickerPanel,
+          { backgroundColor: theme?.colors.background.surface ?? '#151d30' },
+        ]}
+      >
+        <View style={styles.pickerHead}>
+          <ThemedText size={15} weight="bold">
+            {t('bindings.pickerTitle')}
+          </ThemedText>
+          <TouchableOpacity
+            onPress={onClose}
+            accessibilityRole="button"
+            accessibilityLabel={t('bindings.cancel')}
+            testID="appearance-picker-close"
+          >
+            <Icon name="close" size={18} color={theme?.colors.text.muted} />
+          </TouchableOpacity>
+        </View>
+        <ThemedText size={10} variant="muted">
+          {t('bindings.pickerHint')}
+        </ThemedText>
+        <TextInput
+          value={query}
+          onChangeText={setQuery}
+          placeholder={t('library.search')}
+          placeholderTextColor={theme?.colors.text.muted}
+          style={[styles.input, inputStyle(theme)]}
+          testID="appearance-picker-search"
+        />
+
+        <ScrollView style={styles.pickerList}>
+          {items.length === 0 ? (
+            <ThemedText size={11} variant="muted">
+              {t('bindings.pickerEmpty')}
+            </ThemedText>
+          ) : filtered.length === 0 ? (
+            <ThemedText size={11} variant="muted">
+              {t('bindings.pickerNoMatches')}
+            </ThemedText>
+          ) : (
+            filtered.map(item => {
+              const disabled = bound.has(item.id);
+              return (
+                <TouchableOpacity
+                  key={item.id}
+                  onPress={() => {
+                    if (disabled) return;
+                    hapticLightPress();
+                    onSelect(item);
+                  }}
+                  disabled={disabled}
+                  activeOpacity={0.8}
+                  style={[
+                    styles.pickerRow,
+                    {
+                      borderColor:
+                        (theme?.colors.border.default ?? '#333333') + '55',
+                      opacity: disabled ? 0.45 : 1,
+                    },
+                  ]}
+                  accessibilityRole="button"
+                  accessibilityState={{ disabled }}
+                  testID={`appearance-picker-item-${item.id}`}
+                >
+                  <AvatarThumb
+                    assetId={libraryItemPreviewAssetId(item)}
+                    size={44}
+                    radius={8}
+                  />
+                  <View style={styles.pickerRowText}>
+                    <ThemedText size={12} weight="medium" numberOfLines={1}>
+                      {item.name}
+                    </ThemedText>
+                    <ThemedText size={10} variant="muted">
+                      {t(`library.variant.${item.variant}`, {
+                        defaultValue: item.variant,
+                      })}
+                      {' · '}
+                      {t(`library.source.${provenanceSourceOf(item)}`)}
+                    </ThemedText>
+                  </View>
+                </TouchableOpacity>
+              );
+            })
+          )}
+        </ScrollView>
+      </View>
+    </View>
+  );
+};
+
+// ── Screen ────────────────────────────────────────────────────────────────
+
+export const CharacterAppearancesScreen: React.FC = () => {
+  const { t } = useTranslation('avatar');
+  const { theme } = useAppTheme();
+  const navigation = useNavigation<Nav>();
+  const route = useRoute<Route>();
+  const insets = useSafeAreaInsets();
+  const { showAlert } = useAppAlert();
+  const { showToast } = useToast();
+
+  const { profileId, profileName } = route.params;
+
+  const [appearances, setAppearances] = useState<AvatarAppearance[]>([]);
+  const [items, setItems] = useState<AvatarLibraryItem[]>([]);
+  const [doc, setDoc] = useState<ExpressionSetDoc | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [draft, setDraft] = useState<AppearanceDraft | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [saveErrors, setSaveErrors] = useState<AppearanceIssue[]>([]);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const [loadedAppearances, loadedItems, source] = await Promise.all([
+        listAppearances(profileId),
+        listLibrary(),
+        loadExpressionSetSource(profileId),
+      ]);
+      setAppearances(sortAppearances(loadedAppearances));
+      setItems(loadedItems);
+      const editor = safeCreateEditorState(source.raw);
+      setDoc(editor.ok ? editor.state.doc : null);
+    } catch (err) {
+      log.warn('failed to load appearances:', String(err));
+      setError(avatarErrorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [profileId]);
+
+  // Re-reads on focus so returning from the Expression Editor refreshes the
+  // key vocabulary the subset pickers offer.
+  useFocusEffect(
+    useCallback(() => {
+      void load();
+    }, [load]),
+  );
+
+  useEffect(() => {
+    setDraft(null);
+    setSaveErrors([]);
+  }, [profileId]);
+
+  const itemsById = useMemo(
+    () => new Map(items.map(item => [item.id, item])),
+    [items],
+  );
+
+  const openAdd = () => {
+    setSaveErrors([]);
+    setPickerOpen(true);
+  };
+
+  const handlePick = (item: AvatarLibraryItem) => {
+    const hasActive = appearances.some(appearance => appearance.isActive);
+    setDraft({
+      ...createAppearanceDraft({
+        libraryItemId: item.id,
+        label: item.name,
+        sortOrder: nextSortOrder(appearances),
+        isActive: !hasActive,
+      }),
+      id: null,
+    });
+    setPickerOpen(false);
+  };
+
+  const patchDraft = useCallback((patch: Partial<AppearanceDraft>) => {
+    setDraft(current => (current ? { ...current, ...patch } : current));
+  }, []);
+
+  const handleSave = async () => {
+    if (!draft || busy) return;
+    const result = validateAppearanceDraft(draft, { doc });
+    if (!result.ok) {
+      setSaveErrors(result.errors);
+      return;
+    }
+    setBusy(true);
+    setSaveErrors([]);
+    const payload = {
+      label: draft.label,
+      gatingText: draft.gatingText,
+      visibility: draft.visibility as AvatarVisibility,
+      expressionKeys: draft.expressionKeys,
+      stanceKeys: draft.stanceKeys,
+      isActive: draft.isActive,
+      sortOrder: draft.sortOrder,
+    };
+    try {
+      if (draft.id) {
+        await updateAppearance(profileId, draft.id, payload);
+      } else {
+        await createAppearance(profileId, {
+          libraryItemId: draft.libraryItemId,
+          ...payload,
+        });
+      }
+      showToast(t('bindings.saved'));
+      setDraft(null);
+      await load();
+    } catch (err) {
+      log.warn('failed to save appearance:', String(err));
+      setSaveErrors([
+        {
+          field: 'save',
+          code: 'save_failed',
+          message: avatarErrorMessage(err),
+        },
+      ]);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleActivate = async (
+    appearance: AvatarAppearance,
+    active: boolean,
+  ) => {
+    if (busy) return;
+    setBusy(true);
+    setAppearances(current =>
+      withSingleActive(current, active ? appearance.id : null),
+    );
+    try {
+      await updateAppearance(profileId, appearance.id, { isActive: active });
+      await load();
+    } catch (err) {
+      showToast(
+        t('bindings.activateFailed', { message: avatarErrorMessage(err) }),
+      );
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRemove = (appearance: AvatarAppearance) => {
+    if (busy) return;
+    showAlert(
+      t('bindings.removeTitle'),
+      t('bindings.removeMessage', { label: appearance.label }),
+      [
+        { text: t('bindings.cancel'), style: 'cancel' },
+        {
+          text: t('bindings.remove'),
+          style: 'destructive',
+          onPress: () => {
+            void (async () => {
+              setBusy(true);
+              try {
+                await deleteAppearance(profileId, appearance.id);
+                setDraft(current =>
+                  current?.id === appearance.id ? null : current,
+                );
+                showToast(t('bindings.removed'));
+                await load();
+              } catch (err) {
+                showToast(
+                  t('bindings.removeFailed', {
+                    message: avatarErrorMessage(err),
+                  }),
+                );
+              } finally {
+                setBusy(false);
+              }
+            })();
+          },
+        },
+      ],
+    );
+  };
+
+  const handleMove = async (appearance: AvatarAppearance, delta: -1 | 1) => {
+    if (busy) return;
+    const { ids, changed } = moveAppearance(appearances, appearance.id, delta);
+    if (!changed) return;
+    setBusy(true);
+    const ordered = ids
+      .map(id => appearances.find(entry => entry.id === id))
+      .filter((entry): entry is AvatarAppearance => Boolean(entry))
+      .map((entry, index) => ({ ...entry, sortOrder: index }));
+    setAppearances(ordered);
+    try {
+      await Promise.all(
+        ordered.map(entry =>
+          updateAppearance(profileId, entry.id, { sortOrder: entry.sortOrder }),
+        ),
+      );
+      await load();
+    } catch (err) {
+      showToast(t('bindings.sortFailed', { message: avatarErrorMessage(err) }));
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const accent = theme?.colors.accent.primary ?? '#b84fd0';
+
+  return (
+    <View style={[styles.container, { paddingTop: insets.top }]}>
+      <ScreenHeader
+        title={profileName ?? t('bindings.title')}
+        subtitle={t('bindings.hint')}
+        onBack={() => navigation.goBack()}
+        right={
+          <TouchableOpacity
+            onPress={() =>
+              navigation.navigate('ExpressionEditor', {
+                profileId,
+                profileName,
+              })
+            }
+            accessibilityRole="button"
+            accessibilityLabel={t('expressionEditor.title')}
+            testID="appearances-open-expressions"
+            style={[styles.headerChip, { backgroundColor: accent + '22' }]}
+          >
+            <Icon name="emoticon-outline" size={16} color={accent} />
+            <ThemedText size={11} weight="medium" style={{ color: accent }}>
+              {t('expressionEditor.short')}
+            </ThemedText>
+          </TouchableOpacity>
+        }
+      />
+
+      <ScrollView
+        contentContainerStyle={[
+          styles.content,
+          { paddingBottom: insets.bottom + 32 },
+        ]}
+      >
+        {error ? (
+          <View
+            style={[
+              styles.banner,
+              {
+                borderColor: (theme?.colors.status.error ?? '#ef4444') + '66',
+                backgroundColor:
+                  (theme?.colors.status.error ?? '#ef4444') + '14',
+              },
+            ]}
+            testID="appearances-error"
+          >
+            <ThemedText size={11}>{error}</ThemedText>
+          </View>
+        ) : null}
+
+        <View style={styles.headRow}>
+          <ThemedText size={14} weight="bold">
+            {t('bindings.title')}
+          </ThemedText>
+          <ThemedButton
+            label={t('bindings.add')}
+            icon="plus"
+            onPress={openAdd}
+            disabled={busy}
+            testID="appearances-add"
+          />
+        </View>
+
+        {loading && appearances.length === 0 ? (
+          <ActivityIndicator size="small" color={accent} />
+        ) : null}
+
+        {!loading && appearances.length === 0 && !error ? (
+          <ThemedEmptyState
+            icon="robot-outline"
+            title={t('bindings.empty')}
+            subtitle={t('bindings.pickerHint')}
+            compact
+            action={
+              <ThemedButton
+                label={t('bindings.addFromLibrary')}
+                onPress={openAdd}
+                testID="appearances-empty-add"
+              />
+            }
+            testID="appearances-empty"
+          />
+        ) : null}
+
+        {appearances.map((appearance, index) => {
+          const item = itemsById.get(appearance.libraryItemId) ?? null;
+          const editing = draft?.id === appearance.id;
+          return (
+            <ThemedCard
+              key={appearance.id}
+              elevated={appearance.isActive}
+              accentStripe={appearance.isActive}
+              style={styles.card}
+            >
+              <View
+                style={styles.bindingRow}
+                testID={`appearance-${appearance.id}`}
+              >
+                <AvatarThumb
+                  assetId={libraryItemPreviewAssetId(item)}
+                  size={56}
+                  radius={10}
+                  testID={`appearance-thumb-${appearance.id}`}
+                />
+                <View style={styles.bindingBody}>
+                  <View style={styles.nameRow}>
+                    <ThemedText
+                      size={13}
+                      weight="medium"
+                      numberOfLines={1}
+                      style={styles.bindingName}
+                    >
+                      {appearance.label || t('bindings.labelPlaceholder')}
+                    </ThemedText>
+                    {appearance.isActive ? (
+                      <ThemedText
+                        size={9}
+                        weight="bold"
+                        style={{ color: accent }}
+                        testID={`appearance-active-${appearance.id}`}
+                      >
+                        {t('bindings.active').toUpperCase()}
+                      </ThemedText>
+                    ) : null}
+                  </View>
+                  <ThemedText size={10} variant="muted" numberOfLines={1}>
+                    {item
+                      ? t('bindings.boundTo', { name: item.name })
+                      : t('bindings.missingItem')}
+                  </ThemedText>
+                  <ThemedText size={10} variant="muted" numberOfLines={1}>
+                    {keySubsetLabel(appearance.expressionKeys, t)}
+                  </ThemedText>
+                </View>
+              </View>
+
+              <View style={styles.actionsRow}>
+                <AvatarChip
+                  label={
+                    appearance.isActive
+                      ? t('bindings.deactivate')
+                      : t('bindings.activate')
+                  }
+                  selected={appearance.isActive}
+                  disabled={busy}
+                  onPress={() => {
+                    void handleActivate(appearance, !appearance.isActive);
+                  }}
+                  testID={`appearance-toggle-${appearance.id}`}
+                />
+                <TouchableOpacity
+                  onPress={() => {
+                    void handleMove(appearance, -1);
+                  }}
+                  disabled={busy || index === 0}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('bindings.moveUp')}
+                  testID={`appearance-up-${appearance.id}`}
+                  style={styles.iconButton}
+                >
+                  <Icon
+                    name="chevron-up"
+                    size={18}
+                    color={theme?.colors.text.muted}
+                  />
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => {
+                    void handleMove(appearance, 1);
+                  }}
+                  disabled={busy || index === appearances.length - 1}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('bindings.moveDown')}
+                  testID={`appearance-down-${appearance.id}`}
+                  style={styles.iconButton}
+                >
+                  <Icon
+                    name="chevron-down"
+                    size={18}
+                    color={theme?.colors.text.muted}
+                  />
+                </TouchableOpacity>
+                <AvatarChip
+                  label={editing ? t('bindings.collapse') : t('bindings.edit')}
+                  selected={editing}
+                  disabled={busy}
+                  onPress={() => {
+                    setSaveErrors([]);
+                    setDraft(editing ? null : appearanceToDraft(appearance));
+                  }}
+                  testID={`appearance-edit-${appearance.id}`}
+                />
+                <AvatarChip
+                  label={t('bindings.remove')}
+                  disabled={busy}
+                  onPress={() => handleRemove(appearance)}
+                  testID={`appearance-remove-${appearance.id}`}
+                />
+              </View>
+
+              {editing && draft ? (
+                <BindingEditor
+                  draft={draft}
+                  doc={doc}
+                  busy={busy}
+                  extraErrors={saveErrors}
+                  onChange={patchDraft}
+                  onSave={() => {
+                    void handleSave();
+                  }}
+                  onCancel={() => {
+                    setDraft(null);
+                    setSaveErrors([]);
+                  }}
+                />
+              ) : null}
+            </ThemedCard>
+          );
+        })}
+
+        {draft && draft.id === null ? (
+          <ThemedCard elevated style={styles.card}>
+            <View style={styles.bindingRow}>
+              <AvatarThumb
+                assetId={libraryItemPreviewAssetId(
+                  itemsById.get(draft.libraryItemId) ?? null,
+                )}
+                size={56}
+                radius={10}
+              />
+              <View style={styles.bindingBody}>
+                <ThemedText size={13} weight="medium" numberOfLines={1}>
+                  {draft.label || t('bindings.labelPlaceholder')}
+                </ThemedText>
+                <ThemedText size={10} variant="muted" numberOfLines={1}>
+                  {itemsById.get(draft.libraryItemId)?.name ?? ''}
+                </ThemedText>
+              </View>
+            </View>
+            <BindingEditor
+              draft={draft}
+              doc={doc}
+              busy={busy}
+              extraErrors={saveErrors}
+              onChange={patchDraft}
+              onSave={() => {
+                void handleSave();
+              }}
+              onCancel={() => {
+                setDraft(null);
+                setSaveErrors([]);
+              }}
+            />
+          </ThemedCard>
+        ) : null}
+      </ScrollView>
+
+      <AppearanceLibraryPicker
+        visible={pickerOpen}
+        items={items}
+        boundItemIds={appearances.map(appearance => appearance.libraryItemId)}
+        onSelect={handlePick}
+        onClose={() => setPickerOpen(false)}
+      />
+    </View>
+  );
+};
+
+function inputStyle(theme: Theme | null | undefined) {
+  return {
+    color: theme?.colors.text.primary ?? '#ffffff',
+    borderColor: theme?.colors.border.default ?? '#333333',
+    backgroundColor: theme?.colors.background.surface ?? '#151d30',
+  };
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1 },
+  content: { paddingHorizontal: 14, paddingTop: 8, gap: 10 },
+  headerChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  headRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  card: { padding: 12, gap: 8 },
+  bindingRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  bindingBody: { flex: 1, gap: 2 },
+  nameRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  bindingName: { flex: 1 },
+  actionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  iconButton: { padding: 4 },
+  editor: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingTop: 10,
+    gap: 6,
+  },
+  editorActions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 10,
+    marginTop: 4,
+  },
+  field: { gap: 4 },
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  labelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  input: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    height: 40,
+    fontSize: 13,
+  },
+  textArea: { height: 72, textAlignVertical: 'top', paddingTop: 8 },
+  banner: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 10,
+    padding: 10,
+  },
+  pickerOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    justifyContent: 'flex-end',
+  },
+  pickerPanel: {
+    maxHeight: '75%',
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    padding: 16,
+    gap: 8,
+  },
+  pickerHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  pickerList: { maxHeight: 380 },
+  pickerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  pickerRowText: { flex: 1, gap: 2 },
+});
+
+export default CharacterAppearancesScreen;

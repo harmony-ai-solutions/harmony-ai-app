@@ -19,6 +19,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, Switch, TouchableOpacity, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTranslation } from 'react-i18next';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -30,6 +31,8 @@ import { ThemedText } from '../../components/themed/ThemedText';
 import { ThemedCard } from '../../components/themed/ThemedCard';
 import { SectionHeader } from '../../components/themed/SectionHeader';
 import { ScreenHeader } from '../../components/themed/ScreenHeader';
+import { SettingsLinkRow } from '../../components/settings/SettingsRows';
+import type { RootStackParamList } from '../../navigation/AppNavigator';
 import { avatarStageActions, useAvatarStageStore } from '../../store/avatarStageStore';
 import { appearanceCountOf, resolveEntityStageMode } from '../../store/avatarStageUtils';
 import { getEntityAvatarState } from '../../services/avatar/avatarService';
@@ -55,6 +58,7 @@ const MODE_ICON: Record<StageMode, string> = {
 
 interface CharacterRow {
   entityId: string;
+  profileId: string | null;
   name: string;
   appearanceCount: number;
 }
@@ -62,7 +66,7 @@ interface CharacterRow {
 export const AvatarSettingsScreen: React.FC = () => {
   const { theme } = useAppTheme();
   const { t } = useTranslation('avatar');
-  const navigation = useNavigation();
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const insets = useSafeAreaInsets();
 
   const avatarsOff = useAvatarStageStore(state => state.avatarsOff);
@@ -78,6 +82,7 @@ export const AvatarSettingsScreen: React.FC = () => {
       const aiEntities = entities.filter(entity => entity.entity_type !== 'user');
       const next: CharacterRow[] = aiEntities.map(entity => ({
         entityId: entity.id,
+        profileId: entity.character_profile_id ?? null,
         name: entity.character_profile_name || entity.alias || entity.id,
         appearanceCount: appearanceCountOf(snapshotCache[entity.id]),
       }));
@@ -144,6 +149,18 @@ export const AvatarSettingsScreen: React.FC = () => {
           />
         }
       >
+        {/* ── Avatar library (5-2: the global catalog) ── */}
+        <ThemedCard elevated accentStripe style={styles.libraryCard}>
+          <SettingsLinkRow
+            icon="robot-outline"
+            label={t('library.title')}
+            subtitle={t('library.subtitle')}
+            theme={theme}
+            testID="avatar-settings-open-library"
+            onPress={() => navigation.navigate('AvatarLibrary')}
+          />
+        </ThemedCard>
+
         {/* ── Global opt-out ── */}
         <ThemedCard elevated accentStripe style={styles.card}>
           <View style={styles.row} testID="avatar-settings-avatars-off-row">
@@ -199,6 +216,29 @@ export const AvatarSettingsScreen: React.FC = () => {
                       : t('settings.noAppearances')}
                   </ThemedText>
                 </View>
+                {row.profileId ? (
+                  <TouchableOpacity
+                    onPress={() => {
+                      hapticLightPress();
+                      navigation.navigate('CharacterAppearances', {
+                        profileId: row.profileId as string,
+                        profileName: row.name,
+                      });
+                    }}
+                    style={[
+                      styles.appearancesLink,
+                      { borderColor: accent + '55', backgroundColor: accent + '14' },
+                    ]}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${t('bindings.title')} — ${row.name}`}
+                    testID={`avatar-settings-appearances-${row.entityId}`}
+                  >
+                    <Icon name="hanger" size={14} color={accent} />
+                    <ThemedText size={11} weight="medium" style={{ color: accent }}>
+                      {t('settings.manageAppearances')}
+                    </ThemedText>
+                  </TouchableOpacity>
+                ) : null}
                 <View style={styles.modeRow}>
                   {MODE_ORDER.map(candidate => {
                     const selected = candidate === mode;
@@ -258,6 +298,17 @@ const styles = StyleSheet.create({
   container: { flex: 1 },
   content: { paddingHorizontal: 14, paddingTop: 10, gap: 12 },
   card: { padding: 14 },
+  libraryCard: { padding: 4 },
+  appearancesLink: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
   sectionHeader: { marginBottom: 4 },
   hint: { marginBottom: 10 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12 },

@@ -556,6 +556,19 @@ export const CharactersScreen: React.FC = () => {
   };
 
   /**
+   * "Avatar appearances" (avatar feature 5-2): the per-character binding list
+   * and the tiered expression editor live on their own screens; this closes the
+   * context menu first so back-nav returns to the character list.
+   */
+  const handleOpenAppearances = (profile: CharacterProfile) => {
+    closeMenu();
+    navigation.navigate('CharacterAppearances', {
+      profileId: profile.id,
+      profileName: profile.name,
+    });
+  };
+
+  /**
    * "Create persona from this card" (decision 4/7/12). IMMEDIATE full-copy
    * create: `createUserPersonaFromCard` copies the FULL card (all V3 +
    * Soulbits fields, all images with the primary flag preserved, provenance
@@ -1140,6 +1153,7 @@ export const CharactersScreen: React.FC = () => {
         onDelete={() => menuProfile && handleDeleteProfile(menuProfile)}
         onAddToCategory={() => menuProfile && handleMenuAddToCategory(menuProfile)}
         onCreatePersonaFromCard={() => menuProfile && handleCreatePersonaFromCard(menuProfile)}
+        onOpenAppearances={() => menuProfile && handleOpenAppearances(menuProfile)}
       />
 
       {/* Add-to-category picker (from long-press menu) */}

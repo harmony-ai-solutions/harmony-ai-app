@@ -30,6 +30,9 @@ import { ProvidersScreen } from '../screens/settings/ProvidersScreen';
 import { PersonaListScreen } from '../screens/settings/PersonaListScreen';
 import { VoiceInputScreen } from '../screens/settings/VoiceInputScreen';
 import { AvatarSettingsScreen } from '../screens/settings/AvatarSettingsScreen';
+import { AvatarLibraryScreen } from '../screens/avatar/AvatarLibraryScreen';
+import { CharacterAppearancesScreen } from '../screens/avatar/CharacterAppearancesScreen';
+import { ExpressionEditorScreen } from '../screens/avatar/ExpressionEditorScreen';
 import { DesktopSyncScreen } from '../screens/settings/DesktopSyncScreen';
 import { BackupSettingsScreen } from '../screens/settings/BackupSettingsScreen';
 import { RestoreOnboardingScreen } from '../screens/setup/RestoreOnboardingScreen';
@@ -141,6 +144,16 @@ export type RootStackParamList = {
    *  ModuleConfigEdit detail editor. */
   VoiceInput: undefined;
   AvatarSettings: undefined;
+  /** Avatar library — the GLOBAL avatar catalog (import / detail / delete) 5-2. */
+  AvatarLibrary: undefined;
+  /**
+   * Character appearances — per-character avatar bindings (5-2): the filtered
+   * library picker, the per-binding editor (gating text, key subsets, one-active)
+   * and reorder. Reached from Settings › Avatars and the Characters card menu.
+   */
+  CharacterAppearances: { profileId: string; profileName?: string };
+  /** Tiered expression editor (5-2): Simple + Advanced in-section expander. */
+  ExpressionEditor: { profileId: string; profileName?: string };
   /** Providers — the shared provider-account management surface (6-2). */
   Providers: undefined;
   /** Desktop sync — the changeset-v1 desktop↔phone sync config + status
@@ -265,6 +278,15 @@ export const AppNavigator: React.FC<AppNavigatorProps> = ({
           <Stack.Screen name="PersonaList" component={PersonaListScreen} />
           <Stack.Screen name="VoiceInput" component={VoiceInputScreen} />
           <Stack.Screen name="AvatarSettings" component={AvatarSettingsScreen} />
+          <Stack.Screen name="AvatarLibrary" component={AvatarLibraryScreen} />
+          <Stack.Screen
+            name="CharacterAppearances"
+            component={CharacterAppearancesScreen}
+          />
+          <Stack.Screen
+            name="ExpressionEditor"
+            component={ExpressionEditorScreen}
+          />
           <Stack.Screen name="Providers" component={ProvidersScreen} />
           <Stack.Screen name="DesktopSync" component={DesktopSyncScreen} />
           <Stack.Screen name="BackupSettings" component={BackupSettingsScreen} />
