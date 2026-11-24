@@ -29,6 +29,7 @@ import {
   setNotificationTransport,
   type NotificationTransport,
 } from '../../services/notifications/NotificationSettings';
+import { NotificationSettingsSection } from '../../components/settings/NotificationSettingsSection';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'NotificationSettings'>;
 
@@ -127,6 +128,17 @@ export const NotificationSettingsScreen: React.FC<Props> = ({ navigation }) => {
             </Text>
           </ThemedCard>
         </View>
+
+        {/*
+          Per-type social notification toggles (phase 09.4, D-NTF-11).
+          Mounted in this EXISTING screen rather than a second settings screen:
+          both concerns are "notifications", and two screens would leave the
+          user guessing which one silences the tray. The section carries its own
+          honest hint (display-only, no cross-device sync).
+        */}
+        <ThemedCard elevated accentStripe style={styles.socialCard}>
+          <NotificationSettingsSection />
+        </ThemedCard>
       </ScrollView>
     </ThemedView>
   );
@@ -134,8 +146,9 @@ export const NotificationSettingsScreen: React.FC<Props> = ({ navigation }) => {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  scrollContent: { paddingTop: 16 },
+  scrollContent: { paddingTop: 16, paddingBottom: 32 },
   sectionWrapper: { paddingHorizontal: 16, marginBottom: 16 },
+  socialCard: { marginHorizontal: 16, marginBottom: 16, paddingBottom: 12 },
   sectionDescription: { fontSize: 14, marginBottom: 16, paddingHorizontal: 16 },
   optionContainer: { paddingHorizontal: 16, paddingBottom: 16, gap: 12 },
   optionCard: { borderWidth: 1.5, borderRadius: 12, padding: 14, gap: 6 },

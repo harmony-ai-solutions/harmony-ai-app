@@ -66,10 +66,45 @@ jest.mock('../../components/themed/ScreenHeader', () => {
 
 const mockGetTransport = jest.fn(() => Promise.resolve('auto'));
 const mockSetTransport = jest.fn((_value: string) => Promise.resolve());
-jest.mock('../../services/notifications/NotificationSettings', () => ({
-  getNotificationTransport: () => mockGetTransport(),
-  setNotificationTransport: (value: string) => mockSetTransport(value),
-}));
+// The screen now also hosts the per-type social toggles section (phase 09.4),
+// so the module mock must cover that surface too — a partial mock would make
+// the section render against `undefined` exports.
+// The screen now also hosts the per-type social toggles section (phase 09.4,
+// D-NTF-11), so the module mock must cover that surface. The taxonomy is
+// inlined INSIDE the factory: jest hoists `jest.mock` above the imports, so a
+// factory that read a module-scope const would see it in TDZ.
+jest.mock('../../services/notifications/NotificationSettings', () => {
+  const types = [
+    'welcome',
+    'follow',
+    'profile_like',
+    'image_like',
+    'image_comment',
+    'post_like',
+    'post_comment',
+    'listing_sold',
+    'listing_purchased',
+    'update_available',
+  ];
+  const allEnabled = types.reduce<Record<string, boolean>>((acc, type) => {
+    acc[type] = true;
+    return acc;
+  }, {});
+  return {
+    getNotificationTransport: () => mockGetTransport(),
+    setNotificationTransport: (value: string) => mockSetTransport(value),
+    isNotificationTransport: (v: unknown) =>
+      typeof v === 'string' && ['auto', 'direct', 'cloud', 'off'].includes(v),
+    SOCIAL_NOTIFICATION_TYPES: types,
+    DEFAULT_SOCIAL_NOTIFICATION_TYPES: allEnabled,
+    getSocialNotificationTypes: () => Promise.resolve({ ...allEnabled }),
+    setSocialNotificationTypes: () => Promise.resolve(),
+    setSocialNotificationTypeEnabled: () => Promise.resolve(),
+    isSocialNotificationTypeEnabled: () => Promise.resolve(true),
+    isSocialNotificationType: (v: unknown) =>
+      typeof v === 'string' && types.includes(v),
+  };
+});
 
 import { NotificationSettingsScreen } from '../settings/NotificationSettingsScreen';
 

@@ -1,0 +1,94 @@
+{
+  "title": "Notifications",
+  "someone": "Someone",
+  "empty": "No notifications yet",
+  "emptyHint": "Likes, comments, new followers and marketplace activity will show up here.",
+  "markAllRead": "Mark all as read",
+  "loadMoreFailed": "Couldn't load more notifications.",
+  "loadFailed": "Couldn't load your notifications.",
+  "retry": "Retry",
+  "types": {
+    "welcome": {
+      "title": "Welcome to Soulbits",
+      "body": "Your account is ready. Say hello to your first AI.",
+      "pluralBody": "Your account is ready. Say hello to your first AI."
+    },
+    "follow": {
+      "title": "New follower",
+      "body": "{{actor}} started following you.",
+      "pluralBody": "{{actor}} and {{count}} others started following you."
+    },
+    "profile_like": {
+      "title": "Profile liked",
+      "body": "{{actor}} liked your profile.",
+      "pluralBody": "{{actor}} and {{count}} others liked your profile."
+    },
+    "image_like": {
+      "title": "Image liked",
+      "body": "{{actor}} liked your image.",
+      "pluralBody": "{{actor}} and {{count}} others liked your image."
+    },
+    "image_comment": {
+      "title": "New comment on your image",
+      "body": "{{actor}} commented on your image.",
+      "pluralBody": "{{actor}} and {{count}} others commented on your image."
+    },
+    "post_like": {
+      "title": "Post liked",
+      "body": "{{actor}} liked your post{{target}}.",
+      "pluralBody": "{{actor}} and {{count}} others liked your post{{target}}."
+    },
+    "post_comment": {
+      "title": "New comment on your post",
+      "body": "{{actor}} commented on your post{{target}}.",
+      "pluralBody": "{{actor}} and {{count}} others commented on your post{{target}}."
+    },
+    "listing_sold": {
+      "title": "You made a sale",
+      "body": "{{actor}} bought {{target}}.",
+      "pluralBody": "{{actor}} and {{count}} others bought {{target}}."
+    },
+    "listing_purchased": {
+      "title": "Purchase complete",
+      "body": "You bought {{target}} from {{actor}}.",
+      "pluralBody": "You bought {{target}} from {{actor}}."
+    },
+    "update_available": {
+      "title": "Update available",
+      "body": "{{target}} has a new version available.",
+      "pluralBody": "{{count}} items in your library have new versions available."
+    }
+  },
+  "settings": {
+    "title": "Social notifications",
+    "sectionTitle": "Notify me about",
+    "sectionHint": "These switches control whether a notification appears on your device's lock screen and notification tray. Your in-app feed and the bell badge always stay complete, and your other devices keep their own settings.",
+    "typeNames": {
+      "welcome": "Welcome message",
+      "follow": "New followers",
+      "profile_like": "Profile likes",
+      "image_like": "Image likes",
+      "image_comment": "Image comments",
+      "post_like": "Post likes",
+      "post_comment": "Post comments",
+      "listing_sold": "Sales of your listings",
+      "listing_purchased": "Your purchases",
+      "update_available": "Updates to purchased items"
+    },
+    "typeDescriptions": {
+      "welcome": "A one-time greeting when your account is created.",
+      "follow": "When someone starts following you.",
+      "profile_like": "When someone likes your profile.",
+      "image_like": "When someone likes an image you posted.",
+      "image_comment": "When someone comments on an image you posted.",
+      "post_like": "When someone likes a post you published.",
+      "post_comment": "When someone comments on a post you published.",
+      "listing_sold": "When someone buys a listing you created.",
+      "listing_purchased": "A confirmation when your purchase completes.",
+      "update_available": "When a marketplace item you own receives an update."
+    },
+    "allEnabled": "All types are on.",
+    "someDisabled": "{{count}} type(s) silenced on this device.",
+    "resetToDefaults": "Turn all on"
+  }
+}

@@ -22,3 +22,4 @@ export { default as engineStatus } from './en/engineStatus.json';
 export { default as boot } from './en/boot.json';
 export { default as providers } from './en/providers.json';
 export { default as social } from './en/social.json';
+export { default as notifications } from './en/notifications.json';
