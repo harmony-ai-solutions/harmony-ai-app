@@ -310,7 +310,23 @@ export async function getPosts(opts?: { authorId?: string }): Promise<StubPost[]
   return data.posts.map(toPost);
 }
 
-/** Create a post authored by the signed-in user. THE gated write. */
+/**
+ * Create a post authored by the signed-in user. THE gated write.
+ *
+ * ## Pin-bump reconciliation (09.4-08)
+ *
+ * `imageData` / `imageMimeType` are accepted in this signature and then
+ * DELIBERATELY NOT FORWARDED. The canonical spec's `SocialCreatePostRequest`
+ * says so in as many words — "**NO `imageData` FIELD IN THIS PHASE.** Image
+ * object storage was not in this phase's scope, so nothing ever writes
+ * `posts.image_key`" (pkg/openapi/openapi.yaml, plan 09.3-04). The regenerated
+ * client therefore types the body as `{text}` only, and forwarding the fields
+ * was sending data the server never stored.
+ *
+ * The app-side signature is kept so the compose UI does not need a
+ * simultaneous change; the fields are simply not sent. When image posts return
+ * (post-image phase), this is the one line that changes back.
+ */
 export async function createPost(input: {
   text: string;
   imageData?: string | null;
@@ -318,11 +334,7 @@ export async function createPost(input: {
 }): Promise<StubPost> {
   const client = await buildClient();
   const data = await unwrapSocial(
-    await client.social.createPost({
-      text: input.text,
-      imageData: input.imageData ?? null,
-      imageMimeType: input.imageMimeType ?? null,
-    }),
+    await client.social.createPost({ text: input.text }),
     'failed to publish post',
   );
   log.info(`Created post ${data.id}`);

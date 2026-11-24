@@ -1,18 +1,41 @@
 /**
- * NotificationsScreen — the user's notification feed.
+ * NotificationsScreen — the user's notification feed (cloud-backed, 09.4).
  *
- * Lists notifications from the in-memory NotificationService (who followed the
- * user, liked their AI profile / image / post, or commented on their posts /
- * images). Rows show the actor avatar + name, a type icon, the notification
- * text and a timestamp. Opening the screen marks everything as read.
+ * ## Rows are structured ingredients
+ *
+ * The server sends NO rendered sentence (D-NTF-17). A row carries `type`,
+ * `actorName`, `targetName` and `actorCount`, and this screen composes the
+ * localized string from `notifications.types.<type>` — plural variant when
+ * `actorCount > 1`. That is why one row renders correctly in any language.
+ *
+ * ## Paging
+ *
+ * Keyset, newest-first. `onEndReached` requests the next page with the opaque
+ * `nextCursor` and stops when the server returns `null` (exactly the exhausted
+ * signal — never "a short page").
+ *
+ * ## Behaviour retained from the stub build
+ *
+ * Opening the feed marks everything read (D-NTF-16, badge clears) and
+ * pull-to-refresh still reloads from the top. Both are unchanged user-facing
+ * contracts.
+ *
+ * ## Blocked users
+ *
+ * The SERVER filters blocked actors at read time, for the list and the unread
+ * count through the same filter instance (D-NTF-20). This screen therefore
+ * renders server rows as-is; there is no second client-side filter to disagree
+ * with the badge.
  */
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
   StyleSheet,
   FlatList,
   RefreshControl,
+  ActivityIndicator,
+  TouchableOpacity,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -28,26 +51,35 @@ import { hexToRgba } from '../utils/colorUtils';
 import { formatPostDate } from '../utils/dateFormat';
 import { createLogger } from '../utils/logger';
 import { notificationService } from '../services/social/NotificationService';
-import type { StubNotification, StubNotificationType } from '../services/social/NotificationService';
-import * as SocialService from '../services/social/SocialService';
-import { filterBlockedUserNotifications } from '../utils/blockedContentFilters';
+import type { NotificationRow, NotificationTypeValue } from '../services/social/NotificationService';
 
 const log = createLogger('[NotificationsScreen]');
 
-function typeIcon(type: StubNotificationType): string {
+const NS = 'notifications';
+
+/** Page size requested per fetch. */
+const PAGE_SIZE = 20;
+
+/** Per-type icon (the pre-09.4 `typeIcon` hints, extended for the taxonomy). */
+function typeIcon(type: NotificationTypeValue): string {
   switch (type) {
     case 'follow':
       return 'account-plus-outline';
     case 'profile_like':
-      return 'heart-outline';
     case 'image_like':
-      return 'heart-outline';
-    case 'image_comment':
-      return 'comment-outline';
     case 'post_like':
       return 'heart-outline';
+    case 'image_comment':
     case 'post_comment':
       return 'comment-outline';
+    case 'listing_sold':
+      return 'tag-outline';
+    case 'listing_purchased':
+      return 'cart-outline';
+    case 'update_available':
+      return 'update';
+    case 'welcome':
+      return 'hand-wave-outline';
     default:
       return 'bell-outline';
   }
@@ -56,122 +88,254 @@ function typeIcon(type: StubNotificationType): string {
 export const NotificationsScreen: React.FC = () => {
   const { theme } = useAppTheme();
   const { bottom: safeBottom } = useSafeAreaInsets();
-  const { t } = useTranslation('profile');
+  const { t } = useTranslation(NS);
   const navigation = useNavigation<any>();
 
-  const [items, setItems] = useState<StubNotification[]>([]);
+  const [items, setItems] = useState<NotificationRow[]>([]);
   const [refreshing, setRefreshing] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [initialLoading, setInitialLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
+  /** Opaque cursor for the next page; `null` means the feed is exhausted. */
+  const nextCursorRef = useRef<string | null>(null);
+  /** Guards against concurrent onEndReached firings. */
+  const loadingRef = useRef(false);
+
+  /** Fetch the first page from the top (refresh / mount). */
+  const loadFirstPage = useCallback(async () => {
     try {
-      // Hide notifications whose actor is a blocked cloud user.
-      const blockedIds = await SocialService.getBlockedUserIds();
-      const data = filterBlockedUserNotifications(
-        notificationService.list(),
-        blockedIds,
-      );
-      setItems(data);
+      setError(null);
+      const page = await notificationService.list({ limit: PAGE_SIZE });
+      setItems(page.rows);
+      nextCursorRef.current = page.nextCursor;
     } catch (err) {
       log.error('Failed to load notifications:', err);
+      setError(t('loadFailed'));
+    } finally {
+      setInitialLoading(false);
     }
-  }, []);
+  }, [t]);
 
-  // Load + mark everything read on focus (opening the feed reads it).
+  /** Fetch the next page, appending. No-op once the cursor is null. */
+  const loadMore = useCallback(async () => {
+    const cursor = nextCursorRef.current;
+    if (!cursor || loadingRef.current) return;
+    loadingRef.current = true;
+    setLoadingMore(true);
+    try {
+      const page = await notificationService.list({ limit: PAGE_SIZE, cursor });
+      setItems(prev => [...prev, ...page.rows]);
+      nextCursorRef.current = page.nextCursor;
+    } catch (err) {
+      log.error('Failed to load more notifications:', err);
+      // Keep the cursor so a retry is possible; surface a non-destructive hint.
+      setError(t('loadMoreFailed'));
+    } finally {
+      loadingRef.current = false;
+      setLoadingMore(false);
+    }
+  }, [t]);
+
+  // Load on mount, then mark everything read on open (the badge clears).
   useEffect(() => {
-    load();
-    notificationService.markAllRead();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [load]);
+    void (async () => {
+      await loadFirstPage();
+      void notificationService.refreshUnread();
+      try {
+        await notificationService.markAllRead();
+      } catch (err) {
+        log.warn('markAllRead-on-open failed (non-fatal):', err);
+      }
+    })();
+  }, [loadFirstPage]);
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
-    await load();
+    await loadFirstPage();
+    void notificationService.refreshUnread();
     setRefreshing(false);
-  }, [load]);
+  }, [loadFirstPage]);
 
   if (!theme) return null;
 
   const accent = theme.colors.accent.primary;
 
+  /**
+   * Compose the localized sentence from structured fields.
+   *
+   * `count` is the number of OTHERS (actorCount - 1) so "Ada and 6 others"
+   * reads correctly for actorCount 7. The plural key is chosen on
+   * `actorCount > 1`.
+   */
+  const renderText = (item: NotificationRow): string => {
+    const base = `${NS}.types.${item.type}`;
+    const fields = {
+      actor: item.actorName || t('someone'),
+      target: item.targetName ? ` "${item.targetName}"` : '',
+      count: Math.max(item.actorCount - 1, 0),
+    };
+    if (item.actorCount > 1) {
+      const plural = t(`${base}.pluralBody`, fields);
+      // i18next returns the key itself when a plural variant is missing.
+      if (plural && plural !== `${base}.pluralBody`) return plural;
+    }
+    return t(`${base}.body`, fields);
+  };
+
+  const renderRow = (item: NotificationRow) => {
+    const unread = !item.isRead;
+    return (
+      <TouchableOpacity
+        activeOpacity={0.7}
+        onPress={() => {
+          // Opening a row marks it read; the badge follows.
+          if (!item.isRead) {
+            void notificationService.markRead(item.id).catch(err => {
+              log.warn('markRead failed (non-fatal):', err);
+            });
+            setItems(prev =>
+              prev.map(r => (r.id === item.id ? { ...r, isRead: true } : r)),
+            );
+          }
+        }}
+        style={[
+          styles.row,
+          unread && { backgroundColor: hexToRgba(accent, 0.08) },
+        ]}
+      >
+        <ProfileAvatar
+          name={item.actorName || '?'}
+          uri={null}
+          size={40}
+          showRing={false}
+        />
+        <View style={styles.rowBody}>
+          <View style={styles.rowTextLine}>
+            <Icon
+              name={typeIcon(item.type)}
+              size={14}
+              color={accent}
+              style={styles.rowIcon}
+            />
+            <ThemedText variant="secondary" size={13} style={styles.rowText}>
+              {renderText(item)}
+            </ThemedText>
+          </View>
+          <ThemedText variant="muted" size={11} style={styles.rowTime}>
+            {formatPostDate(item.createdAt)}
+          </ThemedText>
+        </View>
+        {unread && (
+          <View style={[styles.unreadDot, { backgroundColor: accent }]} />
+        )}
+      </TouchableOpacity>
+    );
+  };
+
   return (
     <ThemedView variant="base" style={styles.container}>
-      <ScreenHeader title={t('notificationsTitle')} onBack={() => navigation.goBack()} />
+      <ScreenHeader title={t('title')} onBack={() => navigation.goBack()} />
 
-      <FlatList
-        style={{ flex: 1 }}
-        data={items}
-        keyExtractor={item => item.id}
-        contentContainerStyle={[
-          styles.listContent,
-          { paddingBottom: safeBottom + 24 },
-        ]}
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={onRefresh}
-            colors={[accent]}
-            tintColor={accent}
-            progressBackgroundColor={theme.colors.background.surface}
-          />
-        }
-        ListEmptyComponent={
-          <ThemedEmptyState
-            icon="bell-outline"
-            title={t('notificationsEmpty')}
-            subtitle={t('notificationsEmptyHint')}
-            style={styles.empty}
-          />
-        }
-        renderItem={({ item }) => {
-          const unread = !item.isRead;
-          return (
-            <View
-              style={[
-                styles.row,
-                unread && { backgroundColor: hexToRgba(accent, 0.08) },
-              ]}
-            >
-              <ProfileAvatar
-                name={item.actorDisplayName || '?'}
-                uri={null}
-                size={40}
-                showRing={false}
-              />
-              <View style={styles.rowBody}>
-                <View style={styles.rowTextLine}>
-                  <Icon
-                    name={typeIcon(item.type)}
-                    size={14}
-                    color={accent}
-                    style={styles.rowIcon}
-                  />
-                  <ThemedText variant="secondary" size={13} style={styles.rowText}>
-                    {item.text}
-                  </ThemedText>
-                </View>
-                <ThemedText variant="muted" size={11} style={styles.rowTime}>
-                  {formatPostDate(item.createdAt)}
-                </ThemedText>
+      {initialLoading ? (
+        <View style={styles.center}>
+          <ActivityIndicator color={accent} />
+        </View>
+      ) : (
+        <FlatList
+          style={{ flex: 1 }}
+          data={items}
+          keyExtractor={item => item.id}
+          contentContainerStyle={[
+            styles.listContent,
+            { paddingBottom: safeBottom + 24 },
+          ]}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={onRefresh}
+              colors={[accent]}
+              tintColor={accent}
+              progressBackgroundColor={theme.colors.background.surface}
+            />
+          }
+          onEndReached={() => {
+            void loadMore();
+          }}
+          onEndReachedThreshold={0.4}
+          ListFooterComponent={
+            loadingMore ? (
+              <View style={styles.footer}>
+                <ActivityIndicator color={accent} size="small" />
               </View>
-              {unread && (
-                <View style={[styles.unreadDot, { backgroundColor: accent }]} />
-              )}
-            </View>
-          );
-        }}
-      />
+            ) : error && items.length > 0 ? (
+              <TouchableOpacity
+                onPress={() => {
+                  setError(null);
+                  void loadMore();
+                }}
+                style={styles.footer}
+              >
+                <ThemedText variant="muted" size={12}>
+                  {t('loadMoreFailed')} · {t('retry')}
+                </ThemedText>
+              </TouchableOpacity>
+            ) : null
+          }
+          ListEmptyComponent={
+            error ? (
+              <View style={styles.empty}>
+                <ThemedEmptyState
+                  icon="alert-circle-outline"
+                  title={t('loadFailed')}
+                  subtitle={t('retry')}
+                  style={styles.empty}
+                />
+                <TouchableOpacity
+                  onPress={() => {
+                    setInitialLoading(true);
+                    void loadFirstPage();
+                  }}
+                  style={styles.retryButton}
+                >
+                  <ThemedText size={13} style={{ color: accent }}>
+                    {t('retry')}
+                  </ThemedText>
+                </TouchableOpacity>
+              </View>
+            ) : (
+              <ThemedEmptyState
+                icon="bell-outline"
+                title={t('empty')}
+                subtitle={t('emptyHint')}
+                style={styles.empty}
+              />
+            )
+          }
+          renderItem={({ item }) => renderRow(item)}
+        />
+      )}
     </ThemedView>
   );
 };
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
+  center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   listContent: {
     paddingHorizontal: 16,
     paddingTop: 8,
   },
   empty: {
     paddingVertical: 48,
+  },
+  retryButton: {
+    alignSelf: 'center',
+    paddingVertical: 8,
+  },
+  footer: {
+    paddingVertical: 16,
+    alignItems: 'center',
   },
   row: {
     flexDirection: 'row',

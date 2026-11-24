@@ -1,21 +1,21 @@
 /**
- * NotificationService tests.
+ * NotificationService tests (cloud-backed, phase 09.4).
  *
- * Covers:
- *   - seeded feed (list) + unread count
- *   - markRead / markAllRead reduce unread and emit the 'unread' event
- *   - subscribe returns an unsubscribe that stops delivery (listenerCount)
- *   - registerPushToken is an in-memory no-op that resolves and stores the
- *     token (observable via the test-only getter)
- *   - mutations that don't change the unread count do NOT emit (no spurious
- *     re-renders)
+ * The feed is now server-side, so these tests stub `notificationCloudBackend`
+ * and assert the properties that make the swap SAFE rather than the stub's old
+ * fixture contents:
  *
- * The service is a module-level singleton — `__resetForTests()` runs in
- * beforeEach for order independence. No stub-backend latency (the feed is
- * purely in-memory).
+ *   - the badge API the HeaderNotificationButton consumes is unchanged:
+ *     `subscribe(cb)` + a SYNCHRONOUS `getUnreadCount()`
+ *   - markRead / markAllRead emit only when the count actually changes
+ *   - a failed mutation restores the previous count (the badge never lies
+ *     persistently)
+ *   - `refreshUnread` keeps the cached value when the network fails
+ *   - `setUnreadCountFromPush` is the FCM badge path
+ *   - `registerPushToken` is a resolving deprecated no-op (the sink moved to
+ *     DeviceAuthService)
  */
 
-// Mock the logger so it doesn't emit after tests finish.
 jest.mock('../../../utils/logger', () => ({
   createLogger: () => ({
     warn: jest.fn(),
@@ -25,107 +25,185 @@ jest.mock('../../../utils/logger', () => ({
   }),
 }));
 
+jest.mock('../notificationCloudBackend', () => ({
+  list: jest.fn(),
+  getUnreadCount: jest.fn(),
+  markRead: jest.fn(),
+  markAllRead: jest.fn(),
+}));
+
+import * as backend from '../notificationCloudBackend';
 import { notificationService } from '../NotificationService';
 
+const mockBackend = backend as jest.Mocked<typeof backend>;
+
 beforeEach(() => {
+  jest.clearAllMocks();
   notificationService.__resetForTests();
+  mockBackend.getUnreadCount.mockResolvedValue(0);
+  mockBackend.markRead.mockResolvedValue(undefined);
+  mockBackend.markAllRead.mockResolvedValue(undefined);
+  mockBackend.list.mockResolvedValue({ rows: [], nextCursor: null });
 });
 
-describe('NotificationService — seeded feed', () => {
-  it('list() returns the seeded fixtures (welcome + marketplace/social events)', () => {
-    const items = notificationService.list();
-    expect(items.length).toBeGreaterThanOrEqual(3);
-    const types = items.map(n => n.type);
-    expect(types).toContain('welcome');
-    expect(types).toContain('listing_sold');
-    expect(types).toContain('listing_purchased');
-    expect(types).toContain('follow');
+describe('NotificationService — badge API preserved (NOT-22)', () => {
+  it('getUnreadCount is synchronous and returns the cached count', () => {
+    notificationService.__setUnreadCountForTests(5);
+    // No await, no promise — the badge consumer reads it once on mount.
+    expect(notificationService.getUnreadCount()).toBe(5);
   });
 
-  it('getUnreadCount matches the seeded unread fixtures', () => {
-    expect(notificationService.getUnreadCount()).toBe(3);
-  });
-
-  it('list() returns copies — callers cannot mutate the store', () => {
-    const items = notificationService.list();
-    items[0].isRead = true;
-    expect(notificationService.getUnreadCount()).toBe(3);
-  });
-});
-
-describe('NotificationService — read mutations', () => {
-  it('markRead reduces unread and emits the new count', () => {
+  it('subscribe delivers unread changes and returns a working unsubscribe', () => {
     const cb = jest.fn();
     const unsubscribe = notificationService.subscribe(cb);
 
-    const unreadBefore = notificationService.getUnreadCount();
-    const firstUnread = notificationService.list().find(n => !n.isRead)!;
+    notificationService.setUnreadCountFromPush(3);
+    expect(cb).toHaveBeenLastCalledWith(3);
 
-    notificationService.markRead(firstUnread.id);
-    expect(notificationService.getUnreadCount()).toBe(unreadBefore - 1);
-    expect(cb).toHaveBeenLastCalledWith(unreadBefore - 1);
+    unsubscribe();
+    notificationService.setUnreadCountFromPush(7);
+    expect(cb).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not emit when the count is unchanged', () => {
+    const cb = jest.fn();
+    const unsubscribe = notificationService.subscribe(cb);
+
+    notificationService.setUnreadCountFromPush(4);
+    notificationService.setUnreadCountFromPush(4);
+    expect(cb).toHaveBeenCalledTimes(1);
+
     unsubscribe();
   });
 
-  it('markAllRead zeroes unread, marks every item and emits 0', () => {
+  it('ignores a non-finite or negative push count', () => {
+    notificationService.__setUnreadCountForTests(2);
+    notificationService.setUnreadCountFromPush(-1);
+    notificationService.setUnreadCountFromPush(Number.NaN);
+    expect(notificationService.getUnreadCount()).toBe(2);
+  });
+});
+
+describe('NotificationService — refreshUnread', () => {
+  it('applies the server count and emits', async () => {
+    const cb = jest.fn();
+    const unsubscribe = notificationService.subscribe(cb);
+    mockBackend.getUnreadCount.mockResolvedValue(6);
+
+    await expect(notificationService.refreshUnread()).resolves.toBe(6);
+    expect(notificationService.getUnreadCount()).toBe(6);
+    expect(cb).toHaveBeenLastCalledWith(6);
+    unsubscribe();
+  });
+
+  it('keeps the cached count when the network fails (never flickers to 0)', async () => {
+    notificationService.__setUnreadCountForTests(4);
+    mockBackend.getUnreadCount.mockRejectedValue(new Error('offline'));
+
+    await expect(notificationService.refreshUnread()).resolves.toBe(4);
+    expect(notificationService.getUnreadCount()).toBe(4);
+  });
+});
+
+describe('NotificationService — markRead', () => {
+  it('decrements optimistically, emits, and calls the backend', async () => {
+    notificationService.__setUnreadCountForTests(3);
     const cb = jest.fn();
     const unsubscribe = notificationService.subscribe(cb);
 
-    notificationService.markAllRead();
+    await notificationService.markRead('n1');
+
+    expect(notificationService.getUnreadCount()).toBe(2);
+    expect(cb).toHaveBeenLastCalledWith(2);
+    expect(mockBackend.markRead).toHaveBeenCalledWith('n1');
+    unsubscribe();
+  });
+
+  it('restores the previous count and rethrows when the call fails', async () => {
+    notificationService.__setUnreadCountForTests(3);
+    mockBackend.markRead.mockRejectedValue(new Error('boom'));
+
+    await expect(notificationService.markRead('n1')).rejects.toThrow('boom');
+    expect(notificationService.getUnreadCount()).toBe(3);
+  });
+
+  it('does not go below zero', async () => {
+    notificationService.__setUnreadCountForTests(0);
+    await notificationService.markRead('n1');
     expect(notificationService.getUnreadCount()).toBe(0);
-    expect(notificationService.list().every(n => n.isRead)).toBe(true);
+  });
+});
+
+describe('NotificationService — markAllRead', () => {
+  it('zeroes the badge and calls the read-all endpoint', async () => {
+    notificationService.__setUnreadCountForTests(9);
+    const cb = jest.fn();
+    const unsubscribe = notificationService.subscribe(cb);
+
+    await notificationService.markAllRead();
+
+    expect(notificationService.getUnreadCount()).toBe(0);
     expect(cb).toHaveBeenLastCalledWith(0);
+    expect(mockBackend.markAllRead).toHaveBeenCalledTimes(1);
     unsubscribe();
   });
 
-  it('does not emit when the unread count does not change (no spurious renders)', () => {
+  it('restores the count when the call fails', async () => {
+    notificationService.__setUnreadCountForTests(5);
+    mockBackend.markAllRead.mockRejectedValue(new Error('boom'));
+
+    await expect(notificationService.markAllRead()).rejects.toThrow('boom');
+    expect(notificationService.getUnreadCount()).toBe(5);
+  });
+
+  it('does not emit when there was nothing unread', async () => {
     const cb = jest.fn();
     const unsubscribe = notificationService.subscribe(cb);
 
-    // markRead on an already-read notification: no change, no emit.
-    const readItem = notificationService.list().find(n => n.isRead)!;
-    notificationService.markRead(readItem.id);
-    expect(cb).not.toHaveBeenCalled();
+    await notificationService.markAllRead();
 
-    // markAllRead when everything is already read: no change, no emit.
-    notificationService.markAllRead();
-    cb.mockClear();
-    notificationService.markAllRead();
     expect(cb).not.toHaveBeenCalled();
     unsubscribe();
   });
 });
 
-describe('NotificationService — subscribe', () => {
-  it('subscribe returns an unsubscribe that stops delivery', () => {
-    const cb = jest.fn();
-    const unsubscribe = notificationService.subscribe(cb);
-    expect(notificationService.listenerCount('unread')).toBe(1);
+describe('NotificationService — list', () => {
+  it('delegates to the cloud backend with the requested params', async () => {
+    mockBackend.list.mockResolvedValue({
+      rows: [
+        {
+          id: 'n1',
+          type: 'post_like',
+          actorUserId: 'u1',
+          actorName: 'Ada',
+          targetId: 'p1',
+          targetName: 'My post',
+          actorCount: 7,
+          isRead: false,
+          createdAt: '2026-11-22T21:00:00Z',
+        },
+      ],
+      nextCursor: 'cursor-2',
+    });
 
-    notificationService.markAllRead();
-    expect(cb).toHaveBeenCalled();
+    const page = await notificationService.list({ limit: 20 });
 
-    unsubscribe();
-    expect(notificationService.listenerCount('unread')).toBe(0);
+    expect(mockBackend.list).toHaveBeenCalledWith({ limit: 20 });
+    expect(page.rows).toHaveLength(1);
+    expect(page.rows[0].actorName).toBe('Ada');
+    expect(page.nextCursor).toBe('cursor-2');
+  });
 
-    const callsAfterUnsubscribe = cb.mock.calls.length;
-    notificationService.__resetForTests(); // restores unread fixtures
-    notificationService.markAllRead();
-    expect(cb.mock.calls.length).toBe(callsAfterUnsubscribe);
+  it('surfaces a backend failure instead of returning stale data', async () => {
+    mockBackend.list.mockRejectedValue(new Error('unauthorized'));
+    await expect(notificationService.list()).rejects.toThrow('unauthorized');
   });
 });
 
-describe('NotificationService — registerPushToken (interface-only no-op)', () => {
-  it('resolves, stores the token in memory and leaves the feed untouched', async () => {
+describe('NotificationService — registerPushToken (retired sink)', () => {
+  it('resolves without touching the backend', async () => {
     await expect(notificationService.registerPushToken('fcm-token-123')).resolves.toBeUndefined();
-
-    expect(notificationService.__getRegisteredPushTokensForTests()).toEqual(['fcm-token-123']);
-    expect(notificationService.getUnreadCount()).toBe(3); // feed unaffected
-    expect(notificationService.list().length).toBeGreaterThanOrEqual(3);
-  });
-
-  it('ignores blank tokens', async () => {
-    await notificationService.registerPushToken('   ');
-    expect(notificationService.__getRegisteredPushTokensForTests()).toHaveLength(0);
+    expect(mockBackend.markRead).not.toHaveBeenCalled();
+    expect(mockBackend.markAllRead).not.toHaveBeenCalled();
   });
 });
