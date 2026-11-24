@@ -85,6 +85,13 @@ import {
   composeLocalNotification,
 } from './OutreachNotificationService';
 import type { OutreachNotificationEvent } from './OutreachNotificationService';
+import {
+  handleSocialDataMessage,
+  isSocialPushData,
+  parseSocialPushData,
+  routeForType,
+} from '../push/fcmHandler';
+import type { SocialPushPayload, SocialRoute } from '../push/fcmHandler';
 import DeviceAuthService from '../cloud/DeviceAuthService';
 import notificationService from '../social/NotificationService';
 
@@ -184,8 +191,15 @@ export function loadFirebaseMessagingApi(): FirebaseMessagingApi | null {
 
 // ── Wire parsing ─────────────────────────────────────────────────────────
 
-/** The classification of an incoming FCM payload. */
-export type FirebasePushKind = 'relay' | 'engine' | 'keepalive' | 'unknown';
+/**
+ * The classification of an incoming FCM payload.
+ *
+ * `social` (phase 09.4) is the notifications-lane shape — see
+ * `fcmHandler.ts` and 09.4-NTF-SCHEMAS.md §8. It is checked FIRST because its
+ * discriminator (`type` ∈ the ten-value taxonomy) is unambiguous, while the
+ * outreach shapes key off `kind`/`message_id`.
+ */
+export type FirebasePushKind = 'relay' | 'engine' | 'keepalive' | 'social' | 'unknown';
 
 /** A parsed FCM payload, normalised across the two outreach shapes. */
 export interface ParsedPushMessage {
@@ -206,6 +220,8 @@ export interface ParsedPushMessage {
   body: string | null;
   /** The original message (for seams that need it). */
   raw: RemoteMessageLike;
+  /** The validated social payload when `kind === 'social'` (phase 09.4). */
+  social: SocialPushPayload | null;
 }
 
 function asString(value: unknown): string | null {
@@ -259,7 +275,22 @@ export function parsePushMessage(message: RemoteMessageLike | null | undefined):
     title,
     body,
     raw,
+    social: null as SocialPushPayload | null,
   };
+
+  // Social notifications lane (phase 09.4). Checked FIRST: its discriminator
+  // (`type` member of the ten-value taxonomy) cannot be confused with the
+  // outreach shapes, which key off `kind`/`message_id`.
+  if (isSocialPushData(data)) {
+    const social = parseSocialPushData(data);
+    if (social) {
+      return { kind: 'social', ...base, social };
+    }
+    // A taxonomy `type` with no valid `unread_count` — a malformed social
+    // payload. Ignore it rather than falling through to the outreach parser,
+    // which would misread it as unknown anyway.
+    return { kind: 'unknown', ...base };
+  }
 
   const kind = asString(data.kind);
 
@@ -365,6 +396,14 @@ export interface FirebaseMessagingDeps {
   onBackgroundWake?: (parsed: ParsedPushMessage) => void;
   /** Notification-tap seam (route into the app's existing open behavior). */
   onNotificationOpened?: (parsed: ParsedPushMessage) => void;
+  /**
+   * Social-notification tap seam (phase 09.4): receives the validated payload
+   * and its FIXED per-type route. The navigation layer wires this to the
+   * navigator; the route is never derived from the payload.
+   */
+  onSocialOpened?: (payload: SocialPushPayload, route: SocialRoute) => void;
+  /** Overrides for the social handler's rendering/badge seams (tests). */
+  socialDeps?: Partial<import('../push/fcmHandler').FcmHandlerDeps>;
 }
 
 // ── Service ──────────────────────────────────────────────────────────────
@@ -380,6 +419,8 @@ export class FirebaseMessagingService {
   private onInApp?: (parsed: ParsedPushMessage) => void;
   private onBackgroundWake?: (parsed: ParsedPushMessage) => void;
   private onNotificationOpened?: (parsed: ParsedPushMessage) => void;
+  private onSocialOpened?: (payload: SocialPushPayload, route: SocialRoute) => void;
+  private readonly socialDeps: Partial<import('../push/fcmHandler').FcmHandlerDeps>;
 
   private api: FirebaseMessagingApi | null = null;
   private messaging: unknown = null;
@@ -398,6 +439,8 @@ export class FirebaseMessagingService {
     this.onInApp = deps.onInApp;
     this.onBackgroundWake = deps.onBackgroundWake;
     this.onNotificationOpened = deps.onNotificationOpened;
+    this.onSocialOpened = deps.onSocialOpened;
+    this.socialDeps = deps.socialDeps ?? {};
   }
 
   /** True when Firebase is initialised and this service is live. */
@@ -526,6 +569,18 @@ export class FirebaseMessagingService {
   async handleForeground(message: RemoteMessageLike | null | undefined): Promise<void> {
     try {
       const parsed = parsePushMessage(message);
+
+      // Notifications lane (phase 09.4): data-only social push. FCM already
+      // suppressed the OS banner in the foreground, so the app owns the
+      // surface — but the BADGE still updates from `unreadCount` (D-NTF-06),
+      // and an enabled type also renders a local alert so a foreground arrival
+      // is not silent. `handleSocialDataMessage` owns both, including the
+      // per-type discard.
+      if (parsed.kind === 'social') {
+        await handleSocialDataMessage(message?.data, this.socialDeps);
+        return;
+      }
+
       if (parsed.kind === 'keepalive' || parsed.kind === 'unknown') return;
       if (!parsed.messageId) return;
 
@@ -547,6 +602,15 @@ export class FirebaseMessagingService {
   async handleBackground(message: RemoteMessageLike | null | undefined): Promise<void> {
     try {
       const parsed = parsePushMessage(message);
+
+      // Notifications lane (phase 09.4): data-only, so nothing renders by
+      // itself — `handleSocialDataMessage` does the badge + per-type discard +
+      // local render. It is also what `setBackgroundMessageHandler` ultimately
+      // runs, via the handler installed in `installBackgroundHandler`.
+      if (parsed.kind === 'social') {
+        await handleSocialDataMessage(message?.data, this.socialDeps);
+        return;
+      }
 
       // Silent keepalive/blind-tick: the EXISTING native wake bridge owns
       // routing (wake entry semantics unchanged). Observe only.
@@ -577,6 +641,15 @@ export class FirebaseMessagingService {
   handleOpened(message: RemoteMessageLike | null | undefined): void {
     try {
       const parsed = parsePushMessage(message);
+
+      // Social notification tap: resolve the FIXED per-type route and hand it
+      // to the deep-link seam. The payload never supplies a route or URL
+      // (T-09.4-26) — `routeForType` is a closed map.
+      if (parsed.kind === 'social' && parsed.social) {
+        this.emitSocialOpened(parsed.social);
+        return;
+      }
+
       if (parsed.messageId) {
         // Mark seen so opening a tapped message cannot re-notify it.
         this.dedupe.recordIfNew(parsed.messageId);
@@ -584,6 +657,19 @@ export class FirebaseMessagingService {
       this.emitNotificationOpened(parsed);
     } catch (e) {
       log.warn('handleOpened failed:', e);
+    }
+  }
+
+  /** Subscribe/replace the social-notification tap handler. */
+  setSocialOpenedHandler(handler?: (payload: SocialPushPayload, route: SocialRoute) => void): void {
+    this.onSocialOpened = handler;
+  }
+
+  private emitSocialOpened(payload: SocialPushPayload): void {
+    try {
+      this.onSocialOpened?.(payload, routeForType(payload));
+    } catch (e) {
+      log.warn('social-opened handler threw:', e);
     }
   }
 
