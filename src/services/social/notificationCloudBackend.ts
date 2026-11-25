@@ -97,7 +97,12 @@ function mapRow(item: NotificationItemDTO): CloudNotificationRow {
   return {
     id: item.id,
     type: item.type,
-    actorUserId: item.actorUserId ?? null,
+    // Normalise BOTH absent and empty-string to null (WR-07). The server now
+    // emits an explicit null for system rows, but `?? null` alone does not
+    // catch a legacy/edge `""` - and an empty string is not a usable actor
+    // id, it is the pre-fix shape. Collapsing it here preserves the invariant
+    // the type already promises: actorUserId is either a real id or null.
+    actorUserId: item.actorUserId || null,
     actorName: item.actorName,
     targetId: item.targetId,
     targetName: item.targetName,
