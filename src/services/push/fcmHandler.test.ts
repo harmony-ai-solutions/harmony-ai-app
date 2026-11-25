@@ -113,20 +113,33 @@ describe('parseSocialPushData — payload contract (Test 1)', () => {
     expect(parseSocialPushData(withoutType)).toBeNull();
   });
 
-  it('ignores a message missing unread_count (returns null, no throw)', () => {
+  it('parses a message missing unread_count, with unreadCount null (WR-04)', () => {
+    // D-NTF-11: the badge must never starve the render path. type + target_id
+    // + actor_name + actor_count is fully renderable, so an absent badge value
+    // must NOT discard the notification. null is 'unknown', never 0.
     const { unread_count: _omitted, ...withoutUnread } = dataBag();
     expect(() => parseSocialPushData(withoutUnread)).not.toThrow();
-    expect(parseSocialPushData(withoutUnread)).toBeNull();
+    const parsed = parseSocialPushData(withoutUnread);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.unreadCount).toBeNull();
+    expect(parsed!.type).toBe('post_comment');
+    expect(parsed!.targetId).toBe('post-123');
+    expect(parsed!.actorName).toBe('Ada');
   });
 
   it('ignores an unknown type rather than crashing (forward compatibility)', () => {
     expect(parseSocialPushData(dataBag({ type: 'future_thing' }))).toBeNull();
   });
 
-  it('rejects a non-integer or negative unread_count', () => {
-    expect(parseSocialPushData(dataBag({ unread_count: 'abc' }))).toBeNull();
-    expect(parseSocialPushData(dataBag({ unread_count: '-1' }))).toBeNull();
-    expect(parseSocialPushData(dataBag({ unread_count: '1.5' }))).toBeNull();
+  it('treats an unparseable unread_count as unknown, not fatal (WR-04)', () => {
+    // The message still renders; only the badge is suppressed. A negative or
+    // fractional value is not a usable badge number, so it degrades to null.
+    for (const bad of ['abc', '-1', '1.5']) {
+      const parsed = parseSocialPushData(dataBag({ unread_count: bad }));
+      // A message with a junk badge value must still render.
+      expect(parsed).not.toBeNull();
+      expect(parsed!.unreadCount).toBeNull();
+    }
   });
 
   it('tolerates absent optional fields and defaults actorCount to 1', () => {
@@ -195,10 +208,17 @@ describe('handleSocialDataMessage — discard + badge (Tests 2 and 3)', () => {
     }
   });
 
-  it('ignores a malformed payload entirely (no badge, no render)', async () => {
+  it('renders a payload with no unread_count but leaves the badge untouched (WR-04)', async () => {
+    // The pre-fix behaviour dropped this message entirely, losing a renderable
+    // alert to protect a number. Now the render happens and the badge is NOT
+    // driven to a bogus value (neither 0 nor a stale guess).
     const { deps, posted, badges, unread } = makeDeps();
-    await handleSocialDataMessage({ type: 'post_like' }, deps); // no unread_count
-    expect(posted).toHaveLength(0);
+    await handleSocialDataMessage(
+      { type: 'post_like', target_id: 'post-9', actor_name: 'Ada' },
+      deps,
+    );
+    expect(posted).toHaveLength(1);
+    expect(posted[0].title).toBeTruthy();
     expect(badges).toHaveLength(0);
     expect(unread).toHaveLength(0);
   });
@@ -328,5 +348,42 @@ describe('composeSocialLocalNotification', () => {
     const second = composeSocialLocalNotification(payload);
     expect(first.messageId).toBe(second.messageId);
     expect(first.messageId).toBe('social:post_like:post-9');
+  });
+});
+
+// ── WR-04: an absent badge value must not discard the notification ──
+
+describe('WR-04 — the badge must never starve the render path', () => {
+  it('renders when unread_count is ABSENT and does not touch the badge', async () => {
+    const { deps, posted, badges, unread } = makeDeps();
+    const data = {
+      type: 'post_like',
+      target_id: 'post-9',
+      actor_name: 'Ada',
+      target_name: 'My garden post',
+      actor_count: '7',
+      // unread_count deliberately omitted
+    };
+
+    await handleSocialDataMessage(data, deps);
+
+    expect(posted).toHaveLength(1);
+    expect(badges).toHaveLength(0);
+    expect(unread).toHaveLength(0);
+  });
+
+  it('never sets the badge to 0 for an unknown count', async () => {
+    const { deps, badges, unread } = makeDeps();
+    await handleSocialDataMessage({ type: 'follow', actor_name: 'Bo' }, deps);
+    // 0 would be a fabricated, user-visible lie: 'you have no unread items'.
+    expect(badges).not.toContain(0);
+    expect(unread).not.toContain(0);
+  });
+
+  it('still updates the badge normally when unread_count IS present', async () => {
+    const { deps, badges, unread } = makeDeps();
+    await handleSocialDataMessage(dataBag({ unread_count: '5' }), deps);
+    expect(badges).toEqual([5]);
+    expect(unread).toEqual([5]);
   });
 });

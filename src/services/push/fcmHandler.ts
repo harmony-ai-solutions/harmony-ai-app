@@ -77,8 +77,16 @@ export interface SocialPushPayload {
   targetName: string;
   /** Like-aggregation count; defaults to 1 when absent/unparseable. */
   actorCount: number;
-  /** The badge value carried by the push (D-NTF-06). */
-  unreadCount: number;
+  /**
+   * The badge value carried by the push (D-NTF-06), or `null` when the field
+   * was absent/unparseable (WR-04).
+   *
+   * `null` means "this message carries no trustworthy badge number" — NOT
+   * "the badge is zero". The badge is therefore SKIPPED rather than driven
+   * to a fabricated value, while the render below still happens: an
+   * unrenderable badge must never starve a renderable alert (D-NTF-11).
+   */
+  unreadCount: number | null;
 }
 
 /**
@@ -133,12 +141,21 @@ export function isSocialPushData(data: unknown): boolean {
 /**
  * Validate a raw FCM `data` bag into a {@link SocialPushPayload}, or `null`.
  *
- * Total and never throws. A message missing `type` or `unread_count` is
- * ignored safely (Test 1 of the plan's behaviour matrix) — the badge cannot be
- * driven by a value that is not a number, and an unknown `type` is the
- * forward-compatibility case the taxonomy file calls out: the server may emit
- * a value this client build does not know, and it must be ignored rather than
- * crash.
+ * Total and never throws. Only two things make a message unparseable:
+ *
+ *   - `type` is not a member of the closed taxonomy. That is the
+ *     forward-compatibility case the taxonomy file calls out: the server may
+ *     emit a value this client build does not know, and it must be ignored
+ *     rather than crash.
+ *   - the input is not an object at all.
+ *
+ * `unread_count` is NOT a reason to drop the message (WR-04). A payload with
+ * `type` + `target_id` + `actor_name` + `actor_count` is fully renderable; the
+ * badge is one number we would rather omit than lose the whole alert over. An
+ * absent/unparseable value therefore surfaces as `unreadCount: null` and the
+ * badge path skips it — `null` is "unknown", never "zero", so this can never
+ * drive the badge to a bogus value. This mirrors `actorCount`, which already
+ * defaults rather than dropping the message.
  */
 export function parseSocialPushData(data: unknown): SocialPushPayload | null {
   if (!data || typeof data !== 'object') return null;
@@ -147,8 +164,8 @@ export function parseSocialPushData(data: unknown): SocialPushPayload | null {
   const type = raw.type;
   if (!isSocialNotificationType(type)) return null;
 
+  // null = unknown/untrustworthy. NOT 0, which would be a real badge value.
   const unreadCount = asNonNegativeInt(raw.unread_count);
-  if (unreadCount === null) return null;
 
   const actorCount = asNonNegativeInt(raw.actor_count) ?? 1;
 
@@ -304,15 +321,25 @@ export async function handleSocialDataMessage(
     // (2) Badge first and unconditionally — a silenced type must not freeze
     // the bell. Both surfaces are best-effort: a failure here never blocks the
     // render below.
-    try {
-      await setBadge(payload.unreadCount);
-    } catch (e) {
-      log.warn('OS badge update failed (non-fatal):', e);
-    }
-    try {
-      emitUnread(payload.unreadCount);
-    } catch (e) {
-      log.warn('in-app unread emit failed (non-fatal):', e);
+    // A payload whose unread_count was absent/unparseable has unreadCount
+    // null. In that case the badge is LEFT ALONE rather than set to a
+    // fabricated number: null is "unknown", and driving the bell to 0 would
+    // tell the user they have no unread items when we simply do not know. The
+    // render below still runs (D-NTF-11: the badge must never starve the
+    // render path).
+    if (payload.unreadCount !== null) {
+      try {
+        await setBadge(payload.unreadCount);
+      } catch (e) {
+        log.warn('OS badge update failed (non-fatal):', e);
+      }
+      try {
+        emitUnread(payload.unreadCount);
+      } catch (e) {
+        log.warn('in-app unread emit failed (non-fatal):', e);
+      }
+    } else {
+      log.info('Social push carried no usable unread_count; badge left unchanged, render continues');
     }
 
     // (3) Per-type discard. Deliberately AFTER the badge: v1 settings affect
