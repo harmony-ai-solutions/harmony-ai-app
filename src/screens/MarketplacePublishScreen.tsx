@@ -322,7 +322,11 @@ export const MarketplacePublishScreen: React.FC = () => {
     (async () => {
       try {
         const listing = await getListing(editListingId);
-        setItemType('character');
+        // The KIND decides what this listing is. Only a character card gets the
+        // legacy `character` item type; any other (or an unresolvable) kind must
+        // not be mislabelled as a character in the edit form.
+        setItemType(listing.kind === 'character_card' ? 'character' : null);
+        setStructuredFlow(false);
         setTitle(listing.title);
         setSummary(listing.description);
         setTags(listing.tags.join(', '));
@@ -334,7 +338,9 @@ export const MarketplacePublishScreen: React.FC = () => {
         // rather than dereferencing something that may not be there.
         setPhotoData(listing.snapshot?.image_data ?? listing.previewImageData ?? null);
         setPhotoMime(listing.snapshot?.image_mime ?? listing.previewMimeType ?? null);
-        setListingKind(listing.kind ?? 'character_card');
+        // Absent stays absent — the form then shows no family rather than
+        // claiming the listing is a character card.
+        setListingKind(listing.kind ?? null);
         setVisibility((listing.visibility as VisibilityValue | undefined) ?? 'marketplace');
       } catch {
         // ignore — stays on fresh publish defaults

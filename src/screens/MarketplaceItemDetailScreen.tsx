@@ -240,9 +240,11 @@ export const MarketplaceItemDetailScreen: React.FC = () => {
     );
   }
 
-  const kind = listing.kind ?? 'character_card';
-  const kindIcon = listingKindIcon(kind);
-  const kindLabel = t(listingKindLabelKey(kind));
+  // An unresolvable kind shows NO family at all — icon and label are the
+  // neutral package glyph/empty string, never a guessed "Characters".
+  const kind = listing.kind;
+  const kindIcon = kind ? listingKindIcon(kind) : 'package-variant-closed';
+  const kindLabel = kind ? t(listingKindLabelKey(kind)) : '';
   const priceText = listing.priceCoins > 0 ? formatCoinPrice(listing.priceCoins) : t('priceFree');
   const isFree = listing.priceCoins === 0;
   const imageUri = previewImageSource(listing);
@@ -255,7 +257,7 @@ export const MarketplaceItemDetailScreen: React.FC = () => {
     <ThemedView variant="base" style={styles.container}>
       <ScreenHeader
         title={listing.title}
-        subtitle={kindLabel}
+        subtitle={kindLabel || undefined}
         onBack={() => navigation.goBack()}
       />
 
@@ -277,11 +279,14 @@ export const MarketplaceItemDetailScreen: React.FC = () => {
                 <Icon name={kindIcon} size={40} color={accent} />
               </View>
             )}
-            {/* Kind tag always over the card media */}
-            <View style={[styles.typeTag, { backgroundColor: 'rgba(11,11,16,0.78)' }]}>
-              <Icon name={kindIcon} size={11} color={accent} />
-              <Text style={[styles.typeTagText, { color: accent }]}>{kindLabel}</Text>
-            </View>
+            {/* Kind tag over the card media — omitted entirely when the kind
+                could not be named (an empty pill would read as a bug). */}
+            {kindLabel ? (
+              <View style={[styles.typeTag, { backgroundColor: 'rgba(11,11,16,0.78)' }]}>
+                <Icon name={kindIcon} size={11} color={accent} />
+                <Text style={[styles.typeTagText, { color: accent }]}>{kindLabel}</Text>
+              </View>
+            ) : null}
           </View>
           <Text style={[styles.price, { color: listing.priceCoins > 0 ? accent : '#2ea043' }]}>
             {priceText}

@@ -22,6 +22,7 @@ import { ThemedButton } from '../components/themed/ThemedButton';
 import { LibraryItemRow } from '../components/market/LibraryItemRow';
 import { TAB_BAR_CONTENT_PAD } from '../components/navigation/GlassTabBar';
 import { getLibrary, type OwnedLibraryEntry } from '../services/marketplace/MarketplaceService';
+import type { MarketplaceListingKind } from '../utils/marketTypes';
 
 export const MyLibraryScreen: React.FC = () => {
   const navigation = useNavigation<any>();
@@ -74,7 +75,11 @@ export const MyLibraryScreen: React.FC = () => {
         ListEmptyComponent={
           isLoading ? (
             <View style={styles.centered}>
-              <ActivityIndicator size="large" color={theme.colors.accent.primary} />
+              <ActivityIndicator
+                size="large"
+                color={theme.colors.accent.primary}
+                testID="library-loading"
+              />
             </View>
           ) : loadError ? (
             <ThemedEmptyState
@@ -109,10 +114,18 @@ export const MyLibraryScreen: React.FC = () => {
           // `false`, so the route object for every ordinary entry stays exactly
           // what it was before this phase.
           const removed = item.listingRemoved === true;
+          /**
+           * The delivered kind as the ROUTE understands it. `ContentAsset.kind`
+           * is optional on the seam; it is absent for an entry whose listing
+           * kind could not be resolved. That absence is carried into the route
+           * too, so ContentAssetScreen keeps its honest unknown-kind dead end
+           * instead of receiving a guessed family.
+           */
+          const routeKind = item.asset.kind as MarketplaceListingKind | undefined;
           return (
             <LibraryItemRow
               title={item.title}
-              kind={item.asset.kind}
+              kind={routeKind}
               acquiredKind={item.kind}
               acquiredLabel={new Date(item.acquiredAt).toLocaleDateString()}
               removedFromMarket={removed}
@@ -124,7 +137,7 @@ export const MyLibraryScreen: React.FC = () => {
                 // from its own data path.
                 navigation.navigate('ContentAsset', {
                   entryId: item.asset.id,
-                  kind: item.asset.kind,
+                  kind: routeKind,
                   title: item.title,
                   ...(removed ? { removedFromMarket: true } : {}),
                 })

@@ -191,8 +191,12 @@ export const MyListingsScreen: React.FC = () => {
         renderItem={({ item }) => (
           <ListingManageRow
             title={item.title}
-            itemType={item.kind ? kindToLegacyItemType(item.kind) : 'character'}
+            // `null` for an unresolvable kind → the row shows its neutral
+            // glyph rather than borrowing the character icon.
+            itemType={kindToLegacyItemType(item.kind)}
             priceCoins={item.priceCoins}
+            // Pass the status THROUGH as received. Forcing a fallback here is
+            // what let an absent status render as "Active".
             status={item.status}
             salesCount={item.salesCount}
             removalReason={item.removalReason ?? null}

@@ -45,11 +45,21 @@ type TranslateFn = (key: string, opts?: Record<string, unknown>) => string;
 /** Lines shown before the reason block is clamped. */
 const CLAMPED_LINES = 2;
 
+/**
+ * The statuses the row can be told about. `undefined` is a REAL state: a wire
+ * summary whose `status` is absent does not mean "active". Rendering it as
+ * Active would tell the creator a listing is live when nothing established
+ * that, so it renders the neutral "unknown" line instead.
+ */
+type ManageStatus = 'active' | 'pending' | 'removed';
+
 interface ListingManageRowProps {
   title: string;
-  itemType: MarketplaceItemType;
+  /** `null` when the listing's kind could not be resolved — no family is shown. */
+  itemType: MarketplaceItemType | null;
   priceCoins: number;
-  status: 'active' | 'pending' | 'removed';
+  /** Absent/undefined = the wire carried no status; rendered neutrally. */
+  status?: ManageStatus;
   salesCount?: number;
   /**
    * Why the listing was removed, from `getMyListings` (plan 03 wire).
@@ -82,12 +92,23 @@ export const ListingManageRow: React.FC<ListingManageRowProps> = ({
   if (!theme) return null;
   const accent = theme.colors.accent.primary;
 
+  // A status we were not given is stated as unknown, never as Active. Only an
+  // explicit `active` may claim the listing is live.
   const statusLabel =
     status === 'active'
       ? t('statusActive')
       : status === 'pending'
         ? t('statusPending')
-        : t('statusRemoved');
+        : status === 'removed'
+          ? t('statusRemoved')
+          : t('statusUnknown');
+
+  /**
+   * A9 — whether the delist/relist toggle is meaningful. With no status we do
+   * not know the current state, so we cannot honestly decide the action; the
+   * control is rendered disabled rather than performing a guess.
+   */
+  const toggleDisabled = status === undefined;
 
   /**
    * A9 — MODERATION removal vs a creator's own delist.
@@ -129,7 +150,13 @@ export const ListingManageRow: React.FC<ListingManageRowProps> = ({
     >
       <View style={styles.mainRow}>
         <View style={[styles.iconWrap, { backgroundColor: hexToRgba(accent, 0.14) }]}>
-          <Icon name={itemTypeIcon(itemType)} size={20} color={accent} />
+          {/* An unresolvable kind gets the neutral package glyph, never a
+              family icon we cannot justify (itemTypeIcon's own default). */}
+          <Icon
+            name={itemType ? itemTypeIcon(itemType) : 'package-variant-closed'}
+            size={20}
+            color={accent}
+          />
         </View>
 
         <View style={styles.body}>
@@ -181,22 +208,27 @@ export const ListingManageRow: React.FC<ListingManageRowProps> = ({
             moderation-removed listing cannot be relisted; a self-delist can.
           */}
           <Pressable
-            onPress={isModerationRemoval ? undefined : onToggleStatus}
-            disabled={isModerationRemoval}
+            onPress={isModerationRemoval || toggleDisabled ? undefined : onToggleStatus}
+            disabled={isModerationRemoval || toggleDisabled}
             style={[
               styles.iconBtn,
               {
-                backgroundColor: hexToRgba(theme.colors.text.muted, isModerationRemoval ? 0.05 : 0.1),
-                opacity: isModerationRemoval ? 0.45 : 1,
+                backgroundColor: hexToRgba(
+                  theme.colors.text.muted,
+                  isModerationRemoval || toggleDisabled ? 0.05 : 0.1,
+                ),
+                opacity: isModerationRemoval || toggleDisabled ? 0.45 : 1,
               },
             ]}
-            accessibilityState={{ disabled: isModerationRemoval }}
+            accessibilityState={{ disabled: isModerationRemoval || toggleDisabled }}
             accessibilityLabel={
               isModerationRemoval
                 ? t('relistUnavailableRemoved')
-                : status === 'active' || status === 'pending'
-                  ? t('delist')
-                  : t('relist')
+                : toggleDisabled
+                  ? t('statusUnknown')
+                  : status === 'active' || status === 'pending'
+                    ? t('delist')
+                    : t('relist')
             }
           >
             <Icon

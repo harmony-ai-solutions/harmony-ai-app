@@ -259,9 +259,11 @@ function GenericListingCard({
   if (!theme) return null;
   const isFree = listing.priceCoins === 0;
   const priceText = formatCoinPrice(listing.priceCoins);
-  const kind = listing.kind ?? 'character_card';
-  const typeIcon = listingKindIcon(kind);
-  const typeLabel = t(listingKindLabelKey(kind));
+  // Never guess a family: an unresolvable kind falls back to the neutral
+  // package glyph and an empty label (the tag is then not rendered at all).
+  const kind = listing.kind;
+  const typeIcon = kind ? listingKindIcon(kind) : 'package-variant-closed';
+  const typeLabel = kind ? t(listingKindLabelKey(kind)) : '';
 
   return (
     <Pressable onPress={onPress} style={styles.card}>
@@ -273,11 +275,13 @@ function GenericListingCard({
       >
         {/* Stub listings carry no image payload — icon placeholder only. */}
         <Icon name={typeIcon} size={34} color={accent} />
-        {/* Kind tag always over the card media */}
-        <View style={[styles.cardTag, { backgroundColor: 'rgba(11,11,16,0.78)' }]}>
-          <Icon name={typeIcon} size={10} color={accent} />
-          <Text style={[styles.cardTagText, { color: accent }]}>{typeLabel}</Text>
-        </View>
+        {/* Kind tag over the card media — omitted when the kind is unknown. */}
+        {typeLabel ? (
+          <View style={[styles.cardTag, { backgroundColor: 'rgba(11,11,16,0.78)' }]}>
+            <Icon name={typeIcon} size={10} color={accent} />
+            <Text style={[styles.cardTagText, { color: accent }]}>{typeLabel}</Text>
+          </View>
+        ) : null}
       </View>
       <View style={styles.cardMeta}>
         <View style={styles.cardTitleRow}>
