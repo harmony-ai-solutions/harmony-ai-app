@@ -187,12 +187,23 @@ function toStatus(raw: string | undefined): MarketplaceListingStatus {
 }
 
 /**
- * Normalise the wire kind onto the six-kind union.
+ * Normalise the wire kind onto the six-kind union, or `null` when it cannot be
+ * named.
+ *
  * A pre-09.1 server (or a legacy row) may still say `'text'`, which is
- * superseded by `text_pack`; anything unknown degrades to `character_card`
- * so the detail screen still renders rather than crashing on a switch.
+ * superseded by `text_pack` — that mapping is a REAL wire equivalence and is
+ * kept.
+ *
+ * Everything else that is not one of the six kinds yields `null`. This used to
+ * fall back to `'character_card'`, which is the same trapdoor that made every
+ * library item decode as a card: a guessed family renders the wrong body and,
+ * on apply, creates a junk character profile. The screens already carry honest
+ * unknown-kind states (`ContentAssetScreen` dead-ends; `LibraryItemRow` drops
+ * its label and icon), so returning `null` degrades visibly rather than
+ * silently. The detail/discover screens keep their own explicit fallback for a
+ * `null` — they never receive a fabricated kind from this boundary.
  */
-function toKind(raw: string | undefined): MarketplaceListingKind {
+function toKind(raw: string | undefined): MarketplaceListingKind | null {
   switch (raw) {
     case 'character_card':
     case 'theme':
@@ -204,7 +215,7 @@ function toKind(raw: string | undefined): MarketplaceListingKind {
     case 'text':
       return 'text_pack';
     default:
-      return 'character_card';
+      return null;
   }
 }
 
@@ -233,9 +244,10 @@ function toSummary(wire: WireSummary): MarketplaceListingSummary {
     thumbnailText: wire.previewText,
     status: toStatus(wire.status),
     // The wire summary carries the kind; the feed's filter vocabulary needs it
-    // (plan 09.1-10). An absent kind degrades to `character_card` via toKind,
-    // matching every other kind read on this boundary.
-    kind: toKind(wire.kind),
+    // (plan 09.1-10). An UNRESOLVABLE kind is left absent (`undefined`) rather
+    // than guessed — see toKind. The card then renders its neutral family and
+    // the kind filter simply never matches it.
+    kind: toKind(wire.kind) ?? undefined,
     salesCount: wire.salesCount ?? 0,
     createdAt: wire.createdAt,
     removalReason: toRemovalReason(wire.removalReason),
@@ -273,7 +285,8 @@ function toDetail(wire: WireDetail): MarketplaceListingDetail {
     description: wire.description ?? '',
     tags: Array.isArray(wire.tags) ? [...wire.tags] : [],
     snapshot: toSnapshot(wire.snapshot),
-    kind: toKind(wire.kind),
+    // Absent stays absent — never a guessed `character_card`.
+    kind: toKind(wire.kind) ?? undefined,
     previewText: wire.previewText ?? null,
     // The wire exposes a public `previewImageUrl` (a plain URL composed from the
     // public preview key), NOT base64 — so the URL is surfaced on
@@ -599,7 +612,11 @@ export async function getLibrary(): Promise<OwnedLibraryEntry[]> {
       acquiredAt: string;
     }[];
     return items.map(row => {
-      const kind = toKind(row.listingKind);
+      // A kind we cannot name stays UNDEFINED — the library row then renders
+      // without a family label/icon and ContentAssetScreen dead-ends honestly
+      // instead of decoding the payload as the wrong family (the bug that made
+      // every item a character card).
+      const kind = toKind(row.listingKind) ?? undefined;
       const asset: ContentAsset = {
         // The library and the asset endpoint address the entry by the OWNERSHIP
         // row id, so that id is the asset id the screen passes to getContentAsset.

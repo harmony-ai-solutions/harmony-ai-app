@@ -117,8 +117,15 @@ export function legacyItemTypeToKind(type: MarketplaceItemType): MarketplaceList
  * Wire kind → the legacy item type the existing screens still render it as.
  * Used to keep old surfaces (content-asset bodies, My Listings rows) working
  * without teaching them the six-kind taxonomy in this plan.
+ *
+ * Returns `null` for a kind we cannot name (and for `undefined`). A caller must
+ * then render its neutral "unknown" surface — `itemTypeIcon` already has a
+ * neutral glyph for exactly this. Guessing here would put the wrong family on
+ * screen, which is the trapdoor class this phase litigated.
  */
-export function kindToLegacyItemType(kind: MarketplaceListingKind): MarketplaceItemType {
+export function kindToLegacyItemType(
+  kind: MarketplaceListingKind | undefined | null,
+): MarketplaceItemType | null {
   switch (kind) {
     case 'character_card':
       return 'character';
@@ -128,10 +135,11 @@ export function kindToLegacyItemType(kind: MarketplaceListingKind): MarketplaceI
     case 'image_pack':
     case 'voice_design':
     case 'inference_preset':
-    default:
       // The three new structured kinds have no legacy counterpart; the closest
       // legacy surface is the text/asset body, rendered by plan 09.1-10.
       return 'backstory';
+    default:
+      return null;
   }
 }
 
