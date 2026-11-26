@@ -62,6 +62,8 @@ import { engineApiClient } from '../../services/engine/EngineApiClient';
 import {
   createCharacterImage,
   createCharacterProfile,
+  deleteCharacterImage,
+  deleteCharacterProfile,
   getCharacterProfile,
   getUserCharacterProfiles,
   updateCharacterProfile,
@@ -407,9 +409,16 @@ export const ApplyImportSheet: React.FC<ApplyImportSheetProps> = ({
         } catch (error) {
           // All-or-nothing: delete every image this apply already uploaded so a
           // partial set is never left attached to the character.
+          //
+          // `deleteCharacterImage` is a STATIC import on purpose. It used to be
+          // a dynamic `await import(...)` here, which fails at runtime wherever
+          // the bundler/runtime has no dynamic-import callback (Jest's CJS VM is
+          // one; so is any environment that builds the sheet as CommonJS). The
+          // surrounding `try/catch` then swallowed the TypeError, so the rollback
+          // silently did nothing while the sheet still printed "Nothing was
+          // changed" — the exact half-applied state this block exists to prevent.
           for (const imageId of uploaded) {
             try {
-              const { deleteCharacterImage } = await import('../../database/repositories');
               await deleteCharacterImage(imageId, profile.id);
             } catch {
               // Best-effort rollback; the reported outcome stays honest either
@@ -491,17 +500,31 @@ export const ApplyImportSheet: React.FC<ApplyImportSheetProps> = ({
           lifecycle_config: '{}',
         } as Omit<CharacterProfile, 'created_at' | 'updated_at' | 'deleted_at'>);
         if (snap.image_data && snap.image_mime) {
-          await createCharacterImage({
-            character_profile_id: created.id,
-            image_data: snap.image_data,
-            mime_type: snap.image_mime,
-            description: snap.name,
-            is_primary: true,
-            display_order: 0,
-            vl_model_interpretation: '',
-            vl_model: '',
-            updated_at: new Date(),
-          });
+          try {
+            await createCharacterImage({
+              character_profile_id: created.id,
+              image_data: snap.image_data,
+              mime_type: snap.image_mime,
+              description: snap.name,
+              is_primary: true,
+              display_order: 0,
+              vl_model_interpretation: '',
+              vl_model: '',
+              updated_at: new Date(),
+            });
+          } catch (error) {
+            // All-or-nothing: this import's ONLY product is the profile, and it
+            // was already created. Leaving it behind would be a nameless,
+            // image-less duplicate that the user never asked for while the sheet
+            // reports "Nothing was changed" — so delete it before rethrowing.
+            try {
+              await deleteCharacterProfile(created.id);
+            } catch {
+              // Best-effort rollback; we still throw, so the outcome stays
+              // honest either way.
+            }
+            throw error;
+          }
         }
         return;
       }
