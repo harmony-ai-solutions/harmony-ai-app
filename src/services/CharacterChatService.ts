@@ -10,16 +10,17 @@
  * AIProfileScreen (primary Chat button), DiscoverScreen and MarketScreen so
  * every entry point behaves identically.
  *
- * MARKETPLACE PREVIEW LOCK (user ruling, Wave 1 stub): a character published
- * to the marketplace is VIEWABLE for free, but CHAT is locked until the
- * viewer acquires it. This function is the CENTRAL hard gate:
- * `MarketplaceService.isChatLocked(profileId)` resolves true ⇔ an ACTIVE
- * listing exists published FROM this profile AND the local user is neither
- * the creator nor an owner (library). Characters never published to the
- * marketplace (the user's own library) are NEVER locked; pending/removed
- * listings never lock. When locked, the request is silently ignored (a
- * log.warn) so ChatDetail can never be reached from any entry point — the
- * stub owns ownership state in-memory (no userId parameter needed).
+ * MARKETPLACE PREVIEW LOCK (intent, NOT enforcement): a marketplace character
+ * is meant to be viewable for free with chat locked until acquired — but the
+ * predicate consulted here, `MarketplaceService.isChatLocked(profileId)`,
+ * is currently ALWAYS `false`. The backend seam is creator-scoped and
+ * withholds `sourceProfileId` from non-creators, so it cannot identify a
+ * foreign listing at all. Step 0 below therefore never blocks anything today:
+ * it is a dormant seam awaiting backend support, not a working gate.
+ *
+ * Paid-content enforcement is SERVER-side: owner-only fields are absent from
+ * detail responses, a non-`active` listing is a 404 for non-creators, and
+ * asset presigns are ownership-gated.
  */
 
 import { createLogger } from '../utils/logger';
@@ -106,10 +107,10 @@ function showChatSetupFailureAlert(err: unknown): void {
  * sync a newly-created entity to the engine, and hand the caller the params
  * needed to open ChatDetail.
  *
- * Marketplace preview lock (step 0): when the profile is a marketplace listing
- * the local user has not acquired (and does not own), the call is SILENTLY
- * ignored (log.warn) — a listed character is viewable free but chat is locked
- * until acquired; never-published profiles (own library) are never locked.
+ * Marketplace preview lock (step 0): `isChatLocked` is currently ALWAYS false
+ * (see the file header), so this is a dormant seam rather than a protection.
+ * If it ever resolves true, the call is SILENTLY ignored (log.warn) instead of
+ * navigating. Enforcement today is server-side.
  *
  * Returns null when the flow cannot complete (e.g. the profile has no usable
  * name). Throws on DB/sync errors so the caller can surface its own toast.
@@ -119,10 +120,10 @@ export async function openCharacterChat(
   navigation: CharacterChatNavigation,
   options?: OpenCharacterChatOptions,
 ): Promise<void> {
-  // 0. HARD GATE — marketplace preview lock (viewable free, chat locked until
-  //    acquired; own library never locked). Silently ignore the request so
-  //    ChatDetail can never be reached for a locked AI from ANY entry point.
-  //    The stub owns ownership state in-memory — no userId is passed here.
+  // 0. Marketplace preview-lock seam — `isChatLocked` is ALWAYS `false` today
+  //    (the creator-scoped backend seam cannot see a foreign listing), so this
+  //    does not currently protect anything; enforcement is server-side. If a
+  //    real lock ever lands, the request is silently ignored (log.warn).
   if (await isChatLocked(profile.id)) {
     log.warn(`Chat locked for marketplace profile ${profile.id} — ignored.`);
     return;

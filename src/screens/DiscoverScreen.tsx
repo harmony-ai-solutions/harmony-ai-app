@@ -1,9 +1,11 @@
 /**
  * DiscoverScreen — Explore & search AI characters
  *
- * The character grid is the stub marketplace feed (fixtures visible in all
- * builds — the real community query lands with 20-Backend-Concept); search is
- * local. The Posts tab keeps its local social feed until Phase 3 rewires it.
+ * The character grid is the LIVE marketplace listing feed (the backend
+ * `/v1/marketplace/listings` endpoint, searched/sorted server-side); only the
+ * text filter over the loaded page is local. History: this grid used to be the
+ * stub fixture feed ("created by other users" fixtures) before the backend
+ * landed. The Posts tab reads the live social backend too.
  */
 import React, { useState, useCallback } from 'react';
 import {
@@ -72,11 +74,11 @@ export const DiscoverScreen: React.FC = () => {
   // ── Data loading ─────────────────────────────────────────────────────
   const loadProfiles = useCallback(async () => {
     try {
-      // The community-character backend query (source/visibility tagging
-      // removed with the stub layer) lands with 20-Backend-Concept. Until then
-      // the Discover grid is the stub fixture feed — marketplace listing
-      // details ("created by other users" fixture creators), visible in all
-      // builds (O5).
+      // Live community feed: the grid is the backend marketplace listings,
+      // projected to the card's CharacterProfile shape via
+      // `listingDetailToDiscoverProfile`. History: this used to be the stub
+      // fixture feed ("created by other users" fixture creators) that was
+      // visible in all builds (O5) before the backend query landed.
       const listings = await getListings();
       const details = (
         await Promise.all(
@@ -203,7 +205,7 @@ export const DiscoverScreen: React.FC = () => {
 
   // ── Navigation handlers ───────────────────────────────────────────────
   const handleOpenProfile = (profile: CharacterProfile) => {
-    // Stub feed listings have no local character profile — the honest target
+    // Marketplace listings have no local character profile — the honest target
     // is the listing detail (preview + acquire).
     navigation.navigate('MarketplaceItemDetail', { listingId: profile.id });
   };
@@ -211,9 +213,9 @@ export const DiscoverScreen: React.FC = () => {
   /**
    * Open a chat with the character that uses this profile.
    *
-   * ChatDetail requires an ENTITY linked to a LOCAL character profile. Stub
-   * feed listings have no local profile until acquired, so the chat action
-   * opens the listing detail instead (paywall removed, A2).
+   * ChatDetail requires an ENTITY linked to a LOCAL character profile.
+   * Marketplace listings have no local profile until acquired, so the chat
+   * action opens the listing detail instead (paywall removed, A2).
    */
   const handleChat = async (profile: CharacterProfile) => {
     navigation.navigate('MarketplaceItemDetail', { listingId: profile.id });
@@ -332,8 +334,9 @@ export const DiscoverScreen: React.FC = () => {
           )}
         </ScreenHeader>
 
-        {/* Subtle preview hint — the character feed is stub fixture data while
-            the community backend is in development (A3 consequence). */}
+        {/* Subtle feed hint — rendered copy, not a dev placeholder: the grid
+            shows live community marketplace listings (see the `previewHint`
+            translation key). */}
         {tab === 'characters' && (
           <View style={styles.previewHintWrap}>
             <ThemedText variant="muted" size={11} style={styles.previewHint}>
@@ -470,9 +473,9 @@ export const DiscoverScreen: React.FC = () => {
 };
 
 /**
- * Map a stub marketplace listing detail to the CharacterProfileCard's shape
- * (the card reads id/name/description/creator). No local character exists for
- * fixture listings — this is a preview-feed projection.
+ * Map a marketplace listing detail to the CharacterProfileCard's shape (the
+ * card reads id/name/description/creator). No local character exists for a
+ * listing until it is acquired — this is a read-only feed projection.
  */
 function listingDetailToDiscoverProfile(
   detail: MarketplaceListingDetail,

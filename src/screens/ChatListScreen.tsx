@@ -447,8 +447,10 @@ export const ChatListScreen: React.FC = () => {
    * Build chat-list rows from one page of conversation rows (deduped by
    * participant_key). Applies the blocked-users filter (F5) at the row level:
    * private conversations whose partner is blocked are skipped, and group
-   * conversations containing a blocked participant are skipped. Stub-gap
-   * tolerant — `blockedIds` is usually empty in stub fixtures.
+   * conversations containing a blocked participant are skipped. `blockedIds`
+   * is now server-backed (`SocialService.getBlockedUserIds`), so it can be
+   * non-empty; the filter is defense-in-depth over already server-filtered
+   * rows and tolerates an empty set or a failed fetch.
    */
   const buildListItems = useCallback(
     async (
@@ -992,13 +994,13 @@ export const ChatListScreen: React.FC = () => {
     setRefreshing(false);
   }, [loadChatList]);
 
-  // Marketplace preview lock — viewable free, chat locked until acquired; own
-  // library (never published) is NEVER locked. The picker list is built inside
-  // ChatPartnerPickerModal (this screen does not own the rows), so locked
-  // entries cannot be pre-filtered cheaply here — the CENTRAL hard gate in
-  // openCharacterChat covers them instead: it silently returns (log.warn) and
-  // no chat opens. That matches the old "locked characters simply don't open
-  // a chat" picker UX without per-row async lock checks.
+  // Marketplace preview lock (intent): the picker list is built inside
+  // ChatPartnerPickerModal (this screen does not own the rows), so this screen
+  // does no per-row lock check. The seam in openCharacterChat is NOT a working
+  // gate — `isChatLocked` is ALWAYS `false` today because the creator-scoped
+  // backend seam cannot identify a foreign listing. Paid-content enforcement is
+  // server-side. If a real lock lands, openCharacterChat silently returns
+  // (log.warn) and no chat opens.
   //
   // Picker rows (rulings 1a/1b): a CARD row opens via the existing reuse-or-
   // mint path; an ENTITY row targets THAT exact live entity (ruling 3: even a

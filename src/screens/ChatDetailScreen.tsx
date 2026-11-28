@@ -749,14 +749,12 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
         // 'Chat' placeholder when an alias exists.
         const partnerAlias = entity?.alias ?? null;
         if (entity?.character_profile_id) {
-          // HARD GATE — marketplace preview lock (viewable free, chat locked
-          // until acquired; own library never locked): if the partner is a
-          // marketplace-listed AI the local user has not acquired (and does
-          // not own), this chat must never open — navigate back immediately
-          // and stop the session before any message can be sent or received.
-          // Defense in depth: the central openCharacterChat gate normally
-          // prevents reaching this screen, but direct navigation (chat list,
-          // bubbles, deep links) still hits this path.
+          // Marketplace preview-lock seam — NOT an active gate: isChatLocked is
+          // ALWAYS `false` today (the creator-scoped backend seam cannot
+          // identify a foreign listing), so this check never fires. It is kept
+          // as a dormant seam for direct navigation (chat list, bubbles, deep
+          // links) in case a real lock ever lands. Enforcement is server-side
+          // (owner-only fields absent, non-active 404, ownership-gated presigns).
           try {
             if (await isChatLocked(entity.character_profile_id)) {
               log.warn(

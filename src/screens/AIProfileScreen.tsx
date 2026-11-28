@@ -566,13 +566,14 @@ export const AIProfileScreen: React.FC = () => {
     if (!profile || chatting) return;
     setChatting(true);
     try {
-      // Marketplace preview lock — viewable free, chat locked until acquired;
-      // own library (never published) is NEVER locked. The single isChatLocked
-      // check is enough (creator/owner never lock). Instead of the old silent
-      // ignore (a placeholder because payment didn't exist), route to the
-      // listing detail where the user can acquire the character — the stub
-      // now has a working acquire flow. openCharacterChat keeps the central
-      // hard gate as defense in depth.
+      // Marketplace preview-lock seam — NOT an active gate: isChatLocked is
+      // ALWAYS `false` today because the creator-scoped backend seam cannot
+      // identify a foreign listing (see MarketplaceService). So this branch is
+      // unreachable in practice, and the UI is not "unprotected" — the server
+      // is the enforcement point (owner-only fields absent from detail, a
+      // non-active listing 404s for non-creators, asset presigns are
+      // ownership-gated). The branch is kept so a real lock can route the user
+      // to the listing detail and its acquire flow.
       if (await isChatLocked(profile.id)) {
         const resolvedListing =
           listing ?? (await getListingForProfile(profile.id));

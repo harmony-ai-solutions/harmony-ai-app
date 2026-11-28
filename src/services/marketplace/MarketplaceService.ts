@@ -434,7 +434,9 @@ export async function getListingForProfile(
  */
 export async function isChatLocked(profileId: string): Promise<boolean> {
   const listing = await cloudBackend.getListingForProfile(profileId);
-  // No listing → nothing to lock. A listing we can read is OUR OWN → never locked.
+  // No listing → nothing to lock. A listing we can read is OUR OWN → never
+  // locked. So EVERY path returns `false`: this predicate is inert until the
+  // backend can tell a non-creator "this listing belongs to someone else".
   if (!listing) return false;
   return false;
 }
