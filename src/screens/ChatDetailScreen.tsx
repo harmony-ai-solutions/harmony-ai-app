@@ -190,8 +190,9 @@ export function buildGreetingSwipes(
  * would see an error toast) and must never INIT before the partner's disabled
  * flag has loaded — `disabledLoaded` closes the async `getEntity`-on-mount
  * race (the init effect can run BEFORE the flag loads and otherwise see the
- * stale `isDisabled=false` default). `chatLocked` guards the marketplace
- * preview lock.
+ * stale `isDisabled=false` default). `chatLocked` is the marketplace
+ * preview-lock seam, currently a dormant one: its producer
+ * (`isChatLocked`) always returns `false`, so this input never blocks today.
  */
 export function shouldInitializeEntitySession(params: {
   chatLocked: boolean;
@@ -612,11 +613,12 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
     };
   }, []);
 
-  // HARD GATE — marketplace preview lock (viewable free, chat locked until
-  // acquired; own library never locked): once set, this chat is a locked
-  // marketplace conversation — the session must never start and any open is
-  // reverted. Guards the async race between the header-resolution lock check
-  // and session initialization.
+  // Dormant marketplace preview-lock seam — NOT a working gate. `isChatLocked`
+  // is currently ALWAYS `false` (see MarketplaceService), so this ref can never
+  // become `true` and the guard below can never fire. It is kept because IF a
+  // real lock ever lands, it preserves the mechanism that closes the async race
+  // between header resolution and session init: once set, no session starts and
+  // an open is reverted. Paid-content enforcement today is server-side only.
   const chatLockedRef = useRef(false);
 
   const flatListRef = useRef<FlatList<any>>(null);

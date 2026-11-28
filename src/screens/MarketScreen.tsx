@@ -1,11 +1,11 @@
 /**
- * MarketScreen — SOUL Marketplace catalog (any content type).
+ * MarketScreen — Bits Marketplace catalog (any content type).
  *
- * Browse the stub marketplace feed (MarketplaceService) with category chips +
- * search + free badges. All stub listings are character cards; tapping one
- * opens the item detail with Buy/Get-Free.
+ * Browse the LIVE marketplace feed (MarketplaceService) with category chips +
+ * search + free badges. Every kind renders through one generic card; tapping a
+ * card opens the item detail with Buy/Get-Free.
  *
- * Data flow: MarketplaceService.getListings() (in-memory stub) + the wallet
+ * Data flow: MarketplaceService.getListings() (the cloud backend) + the wallet
  * balance from walletService (EventEmitter status refresh).
  */
 import React, { useState, useCallback, useRef, useEffect } from 'react';
@@ -273,7 +273,8 @@ function GenericListingCard({
           { backgroundColor: hexToRgba(accent, 0.14), borderColor: hexToRgba(accent, 0.25) },
         ]}
       >
-        {/* Stub listings carry no image payload — icon placeholder only. */}
+        {/* The feed card is icon-only: the summary shape carries no thumbnail
+            URL, so this kind glyph is the deliberate placeholder. */}
         <Icon name={typeIcon} size={34} color={accent} />
         {/* Kind tag over the card media — omitted when the kind is unknown. */}
         {typeLabel ? (

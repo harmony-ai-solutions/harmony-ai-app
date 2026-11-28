@@ -1,9 +1,11 @@
 /**
- * marketplaceStubBackend — in-memory marketplace store behind MarketplaceService.
+ * marketplaceStubBackend — in-memory marketplace store, now a TEST FIXTURE ONLY.
  *
- * The stub is the ONLY data source for the marketplace domain (it replaces the
- * doomed SQLite sidecar repos: marketplace cache, ownership cache, content
- * library). Everything lives in module-level Maps/Sets seeded from
+ * It is NOT in the runtime data path: `MarketplaceService` binds to
+ * `marketplaceCloudBackend`, and nothing imports this module outside tests. It
+ * is retained so `__resetForTests()` can seed deterministic records (it
+ * replaces the doomed SQLite sidecar repos: marketplace cache, ownership cache,
+ * content library). Everything lives in module-level Maps/Sets seeded from
  * `src/constants/marketplaceFixtures.ts`; there is NO persistence and NO local
  * character/profile access — publishing is upload-copy (A4 ruling): the store
  * receives a frozen snapshot and the local character card is never touched.
@@ -83,8 +85,8 @@ export interface ListingRecord {
   previewMimeType?: string | null;
   /**
    * Local character profile this listing was published FROM (upload-copy
-   * linkage — powers `getListingForProfile` / `isChatLocked`). Fixture
-   * listings are remote previews and are always null.
+   * linkage — powers `getListingForProfile`, which the dormant chat-lock
+   * predicate reads). Fixture listings are remote previews and are always null.
    */
   sourceProfileId?: string | null;
 }
@@ -431,12 +433,16 @@ export async function getListingForProfileRecord(
 }
 
 /**
- * Chat-lock rule for a listing record: the character is VIEWABLE for free but
- * CHAT is locked (preview context) when the listing is `active`, was
+ * Chat-lock rule for a listing record (DORMANT — test-fixture helper, no
+ * production caller). Under the product intent the character is VIEWABLE for
+ * free but CHAT locked until acquired when the listing is `active`, was
  * published FROM a local profile (`sourceProfileId`), is NOT the local user's
  * own listing, and is NOT owned (in the library). Pending/removed listings
  * never lock. Synchronous pure helper (the store read happens in
  * `getListingForProfileRecord`).
+ *
+ * The runtime store's `isChatLocked` does NOT call this — it always answers
+ * `false`, because a creator-scoped read can never see a foreign listing.
  */
 export function isChatLockedByRecord(record: ListingRecord): boolean {
   return (

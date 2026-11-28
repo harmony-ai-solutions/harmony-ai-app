@@ -701,16 +701,18 @@ export async function getContentAsset(id: string): Promise<ContentAsset> {
   }
 }
 
-// ── Chat lock (creator-side, permanently unlocked for own content) ───────
+// ── Chat lock (DORMANT predicate — own content is permanently unlocked) ──
 
 /**
  * Chat-lock rule, client-side by design (Pitfall 3 — there is no server chat
- * gate and none is called).
+ * gate and none is called). NO caller uses it to gate a chat today: the store
+ * predicate `isChatLocked` ignores it and always answers `false`.
  *
- * True only when the profile's listing is `active`, was published FROM this
- * profile, is NOT the local user's own, and is NOT owned. `getListingForProfile`
- * is creator-scoped server-side, so a non-null result here means the caller IS
- * the creator — which makes the lock permanently false for own listings.
+ * It would be true only when the profile's listing is `active`, was published
+ * FROM this profile, is NOT the local user's own, and is NOT owned.
+ * `getListingForProfile` is creator-scoped server-side, so a non-null result
+ * here means the caller IS the creator — which makes the lock permanently
+ * false for own listings, i.e. for every listing this predicate can be given.
  *
  * Kept as a pure predicate over an already-resolved listing so the caller
  * decides when to spend the round trip.

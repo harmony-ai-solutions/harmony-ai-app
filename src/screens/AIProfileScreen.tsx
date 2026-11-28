@@ -236,13 +236,13 @@ export const AIProfileScreen: React.FC = () => {
   // Follow state for the character's creator
   const [followingCreator, setFollowingCreator] = useState(false);
 
-  // ── Marketplace state (stub listing → price pill + chat lock) ──────────
-  // Wave 1 stub links a local profile → ACTIVE listing via `sourceProfileId`
-  // (getListingForProfile), so this resolves during profile load. The chat
-  // button shows the SOUL price pill + lock icon while a live listing is set,
-  // and handleChat routes locked profiles to the listing detail to acquire.
-  // Marketplace preview lock — viewable free, chat locked until acquired; own
-  // library (never published) is never locked.
+  // ── Marketplace state (own listing → price pill) ───────────────────────
+  // `getListingForProfile` maps a local profile → its live listing via
+  // `sourceProfileId`, so this resolves during profile load. The chat button
+  // then labels itself with the Bits price and a lock icon so the paid state is
+  // visible before the tap — this is an AFFORDANCE, not a gate. handleChat still
+  // calls the `isChatLocked` seam, which is currently always `false`, so it just
+  // opens the chat; the route-to-acquire branch is dormant (see handleChat).
   const [listing, setListing] = useState<MarketplaceListingDetail | null>(null);
 
   // ── Comment modal state ────────────────────────────────────────────────
@@ -425,12 +425,12 @@ export const AIProfileScreen: React.FC = () => {
         log.warn('Failed to load image post state:', err);
       }
 
-      // ── Marketplace listing (drives the price pill + chat lock) ──────
-      // Wave 1 stub resolves an ACTIVE listing published from this profile
-      // (sourceProfileId linkage). When set, the chat button shows the SOUL
-      // price + lock icon and handleChat routes locked profiles to the
-      // listing detail to acquire (marketplace preview lock — viewable free,
-      // chat locked until acquired; own library never locked).
+      // ── Marketplace listing (drives the price pill's lock affordance) ──
+      // Resolves the live listing published from this profile (sourceProfileId
+      // linkage). When set, the chat button shows the Bits price + lock icon.
+      // The icon signals the paid state; it does NOT mean the tap is blocked
+      // today (handleChat's lock branch is dormant, `isChatLocked` is always
+      // false). See handleChat for the seam.
       try {
         const listing = await getListingForProfile(profileId);
         setListing(listing);
@@ -986,12 +986,13 @@ export const AIProfileScreen: React.FC = () => {
 
             {/* ── Action row: primary Chat + Like / Save ── */}
             <View style={styles.actionsRow}>
-              {/* Primary Chat button — full-width, purple gradient. When an ACTIVE
-                  listing resolves for this profile (Wave 1 stub linkage), the
-                  label shows the SOUL price pill + lock icon and the tap routes
-                  to the listing detail to acquire (marketplace preview lock —
-                  viewable free, chat locked until acquired; own library never
-                  locked). Otherwise it is a normal Chat button. */}
+              {/* Primary Chat button — full-width, purple gradient. When a live
+                  listing resolves for this profile, the label shows the Bits
+                  price + a lock icon so the paid state is legible. That icon is
+                  an AFFORDANCE, not a gate: the tap still reaches handleChat,
+                  whose lock branch is dormant today (`isChatLocked` is always
+                  false), so the chat opens. Otherwise it is a normal Chat
+                  button. */}
               <TouchableOpacity
                 onPress={() => {
                   hapticLightPress();

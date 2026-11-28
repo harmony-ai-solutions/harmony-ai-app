@@ -149,13 +149,11 @@ export const MarketplacePublishScreen: React.FC = () => {
   const [scratchText, setScratchText] = useState('');
   const [publishing, setPublishing] = useState(false);
 
-  // Availability intent for the future backend's visibility contract
-  // (20-Backend-Concept). Publishing from this screen ALWAYS creates
-  // marketplace content, so the control initializes to 'marketplace' — the
-  // private/public options represent the listing's availability intent and
-  // are persisted here in the draft state. The stub backend currently
-  // ignores them beyond the marketplace classification (it only understands
-  // marketplace semantics), but the UI contract stays ready for the backend.
+  // Availability classification (D-MKT-09). Publishing from this screen ALWAYS
+  // creates marketplace content, so the control initializes to 'marketplace'.
+  // The value is sent on the wire and is ENFORCED server-side: `private`
+  // listings are excluded from the public feed and cannot be acquired
+  // (`ListingAcquirable` requires a non-private visibility).
   const [visibility, setVisibility] = useState<VisibilityValue>('marketplace');
 
   // ── Photo (listing thumbnail) ─────────────────────────────────────────
@@ -379,9 +377,9 @@ export const MarketplacePublishScreen: React.FC = () => {
     setPublishing(true);
     try {
       // ── EDIT MODE ─────────────────────────────────────────────────────
-      // Owner-only update via the stub (keeps status; never fake success).
-      // The listing's kind is NOT editable through this form — updateListing
-      // only touches title/description/price/tags/previewText.
+      // Owner-only server update (keeps status; never fake success). The
+      // listing's kind is NOT editable through this form — updateListing only
+      // touches title/description/price/tags/previewText.
       if (isEdit && editListingId) {
         await updateListing(editListingId, {
           title: title.trim(),
@@ -403,7 +401,9 @@ export const MarketplacePublishScreen: React.FC = () => {
       if (itemType === 'character') {
         // Upload-copy (A4): freeze the local profile's card + primary image
         // into the draft; the local character is NEVER touched. sourceProfileId
-        // links the listing back to the profile (chat-lock linkage).
+        // links the listing back to the profile so `getListingForProfile` can
+        // resolve it (this is the linkage the dormant chat-lock seam would use;
+        // it does not enable a chat lock today).
         const snapshot = await buildSnapshot(sourceProfileId!, photoData, photoMime);
         result = await publishListing({
           title: title.trim() || snapshot.name,

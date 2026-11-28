@@ -11,7 +11,7 @@
  * (module-level mock registry + full-screen render quirks), with two changes:
  * ScreenHeader renders its `title` (the assertion surface for headerName) and
  * MarketplaceService is mocked (the profile-bearing tests cross the chat-lock
- * hard gate).
+ * seam; stubbed to its real, currently-always-false answer).
  */
 import React from 'react';
 import { act, cleanup, render } from '@testing-library/react-native';
@@ -166,7 +166,8 @@ jest.mock('../../services/ChatPreferencesService', () => ({
   },
 }));
 
-// The profile-bearing tests cross the marketplace hard gate — mock it open.
+// The profile-bearing tests cross the marketplace lock seam — stub its real,
+// currently-always-false answer (there is no active gate to mock "open").
 jest.mock('../../services/marketplace/MarketplaceService', () => ({
   __esModule: true,
   isChatLocked: jest.fn().mockResolvedValue(false),

@@ -68,8 +68,8 @@ export const PostCard: React.FC<PostCardProps> = ({
   if (!theme) return null;
 
   const accent = theme.colors.accent.primary;
-  // The stub post carries raw image bytes + mime — derive the data URL for the
-  // <Image> (the future backend returns a ready-to-render URL).
+  // The wire post carries raw image bytes + mime (not a URL) — derive the data
+  // URL for the <Image>. An absent image stays null; never fabricate one.
   const imageDataUrl =
     post.imageData && post.imageMimeType
       ? createDataURL(post.imageData, post.imageMimeType)

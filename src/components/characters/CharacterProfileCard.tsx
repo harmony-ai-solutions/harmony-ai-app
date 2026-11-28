@@ -35,8 +35,9 @@ interface CharacterProfileCardProps {
   onFavoriteToggle?: () => void;
   /**
    * When set (> 0), this character is listed on the Marketplace with this
-   * SOUL price — renders a price pill over the portrait so Discover shows
-   * the paid state (chat requires a purchase).
+   * price — renders a price pill over the portrait so Discover shows the paid
+   * state. It is an AFFORDANCE, not a gate: acquiring is what gives the user a
+   * local copy, but no marketplace chat lock is enforced today.
    */
   priceCoins?: number;
 }
@@ -175,8 +176,9 @@ export const CharacterProfileCard: React.FC<CharacterProfileCardProps> = ({
               )}
 
               {/* Marketplace price pill — shown when the character is listed
-                  for sale. The chat button on this card (and the AI profile)
-                  runs the purchase gate. */}
+                  for sale. The chat button on this card opens the listing
+                  detail, where the purchase happens; it is not a chat gate
+                  (no marketplace chat lock is enforced today). */}
               {priceCoins != null && priceCoins > 0 && (
                 <View style={styles.priceBadge}>
                   <CoinIcon size={12} />

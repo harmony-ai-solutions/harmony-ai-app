@@ -418,19 +418,22 @@ export async function getListingForProfile(
 }
 
 /**
- * Chat-lock rule: a character published to the marketplace is VIEWABLE for free
- * but CHAT is locked until acquired.
+ * Chat-lock rule (DORMANT — this predicate cannot currently return `true`):
+ * the product intent is that a character published to the marketplace is
+ * VIEWABLE for free but CHAT is locked until acquired. That intent is NOT
+ * enforced by this function today.
  *
  * Creator bypass is absolute: `getListingForProfile` is creator-scoped, so a
  * resolved listing always belongs to the caller — and a creator is never locked
  * out of their own content. The wire also WITHHOLDS `sourceProfileId` from
  * non-creators, so a foreign profile's listing cannot be attributed to a profile
- * on this device at all. The honest result is therefore `false`; the paid-content
- * gate for a non-creator lives in the detail response itself (owner-only fields
- * absent + non-`active` 404), not in this predicate.
+ * on this device at all. The honest result is therefore always `false`. The
+ * paid-content gate for a non-creator lives in the detail response itself
+ * (owner-only fields absent + non-`active` 404), not in this predicate.
  *
  * There is no server chat gate and none is called (Pitfall 3) — this stays a
- * client-side predicate by design.
+ * client-side predicate by design. It is retained as the seam a real lock would
+ * plug into; it must never be described as an active gate.
  */
 export async function isChatLocked(profileId: string): Promise<boolean> {
   const listing = await cloudBackend.getListingForProfile(profileId);

@@ -28,14 +28,13 @@
  * failed-status wallet errors carrying their HTTP status — the honest error
  * row renders from that, it is never swallowed into a fake zero balance.
  *
- * ── DEBIT (interim bridge — see SUMMARY deviation DEV-09-12-01) ───────────
- * The coin ledger is server-authoritative: there is no client debit endpoint,
- * and this plan does not move `MarketplaceService.acquire` onto the server
- * (that is a later marketplace plan). `debit` therefore delegates to the
- * in-memory stub ledger so the still-stubbed marketplace acquire flow keeps
- * working, and is documented as a LOCAL PREVIEW ledger with no monetary value.
- * Reads (`getBalance`) stay cloud-sourced. When acquire moves server-side this
- * function is deleted rather than reimplemented.
+ * ── DEBIT (unused legacy bridge — see SUMMARY deviation DEV-09-12-01) ─────
+ * The coin ledger is server-authoritative: there is no client debit endpoint.
+ * `MarketplaceService.acquire` is now fully server-side (the server debits the
+ * ledger and grants ownership in one transaction), so it does NOT call this.
+ * The delegation to the in-memory stub ledger is therefore dead weight kept for
+ * the seam shape only; nothing in the app debits through it. Reads
+ * (`getBalance`) stay cloud-sourced.
  */
 
 import { createLogger } from '../../utils/logger';

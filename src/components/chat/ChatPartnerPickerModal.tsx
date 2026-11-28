@@ -18,8 +18,9 @@
  * Labels resolve through the shared `resolveChatPickerRowLabel` helper
  * (card → nickname||name, entity → alias||nickname||name) so the sort, the
  * search filter and the render never drift apart. Marketplace-locked entries
- * are NOT filtered here — the central hard gate in openCharacterChat covers
- * them (it silently ignores the request).
+ * are NOT filtered here — openCharacterChat holds the single (currently
+ * dormant) marketplace preview-lock seam, and it silently ignores the request
+ * if that predicate ever returns `true`. There is no active lock today.
  *
  * Full-screen (not a bottom sheet) so the keyboard never hides the search bar
  * or the results — the whole screen is the picker and results scroll freely.

@@ -1,7 +1,9 @@
 /**
- * socialStubBackend — in-memory social store behind SocialService.
+ * socialStubBackend — in-memory social store, retained as a test fixture only.
  *
- * Replaces the doomed SQLite sidecar repos (`characterSocial.ts`,
+ * It is NOT in the runtime data path: `SocialService` binds to
+ * `socialCloudBackend`, and nothing imports this module outside tests. It
+ * replaced the doomed SQLite sidecar repos (`characterSocial.ts`,
  * `userSocial.ts`, `blocked_users` table) with module-level in-memory state
  * seeded from `src/constants/socialFixtures.ts`: profiles, posts, follows,
  * character likes/saves, image likes/comments, the block list (starts empty)
@@ -9,7 +11,7 @@
  *
  * Design decisions:
  *   - The local user's identity is a stub constant (`CURRENT_USER_ID` /
- *     `CURRENT_USER_DISPLAY_NAME`) — the future backend derives it from auth.
+ *     `CURRENT_USER_DISPLAY_NAME`); the live backend derives it from auth.
  *   - Like counts are a seeded community baseline + the local user's like
  *     (toggle flips ±1), so counts stay realistic.
  *   - `blockUser` also drops any follow (you can't follow someone you've

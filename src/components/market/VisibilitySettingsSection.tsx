@@ -14,11 +14,10 @@
  * i18n: reuses the legacy `createAI` visibility keys (visibilityLabel,
  * visibilityPrivate/Public/Marketplace + their hints) plus `market`'s
  * priceLabel / priceHint. Keys are NOT moved or deleted — CreateAIScreen no
- * longer renders this section; this component is the UI surface for the
- * future backend's visibility contract (see 20-Backend-Concept). The stub
- * backend currently only understands marketplace semantics: the private/
- * public intent is persisted by the caller in its draft state and ignored by
- * the stub beyond the marketplace classification.
+ * longer renders this section. The selected value is sent on the wire and is
+ * ENFORCED server-side (D-MKT-09): `private` listings stay out of the public
+ * feed and cannot be acquired. NOTE: this component currently has no production
+ * call site — the publish flow wires its own visibility state.
  */
 
 import React from 'react';

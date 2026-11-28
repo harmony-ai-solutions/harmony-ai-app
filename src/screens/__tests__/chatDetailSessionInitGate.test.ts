@@ -32,7 +32,7 @@ describe('shouldInitializeEntitySession (session INIT gate, Q8)', () => {
     expect(shouldInitializeEntitySession({ ...base, participantKey: null })).toBe(false);
   });
 
-  it('false when the marketplace conversation is locked', () => {
+  it('false when the (currently dormant) marketplace lock flag is set', () => {
     expect(shouldInitializeEntitySession({ ...base, chatLocked: true })).toBe(false);
   });
 

@@ -10,13 +10,14 @@
  * AIProfileScreen (primary Chat button), DiscoverScreen and MarketScreen so
  * every entry point behaves identically.
  *
- * MARKETPLACE PREVIEW LOCK (intent, NOT enforcement): a marketplace character
- * is meant to be viewable for free with chat locked until acquired — but the
- * predicate consulted here, `MarketplaceService.isChatLocked(profileId)`,
- * is currently ALWAYS `false`. The backend seam is creator-scoped and
- * withholds `sourceProfileId` from non-creators, so it cannot identify a
- * foreign listing at all. Step 0 below therefore never blocks anything today:
- * it is a dormant seam awaiting backend support, not a working gate.
+ * MARKETPLACE PREVIEW LOCK (intent, NOT enforcement): the product intent is
+ * for a marketplace character to be viewable for free with chat locked until
+ * acquired — but the predicate consulted here,
+ * `MarketplaceService.isChatLocked(profileId)`, is currently ALWAYS `false`.
+ * The backend seam is creator-scoped and withholds `sourceProfileId` from
+ * non-creators, so it cannot identify a foreign listing at all. Step 0 below
+ * therefore never blocks anything today: it is a dormant seam awaiting backend
+ * support, and there is NO working chat lock anywhere in the app.
  *
  * Paid-content enforcement is SERVER-side: owner-only fields are absent from
  * detail responses, a non-`active` listing is a 404 for non-creators, and
@@ -108,9 +109,10 @@ function showChatSetupFailureAlert(err: unknown): void {
  * needed to open ChatDetail.
  *
  * Marketplace preview lock (step 0): `isChatLocked` is currently ALWAYS false
- * (see the file header), so this is a dormant seam rather than a protection.
- * If it ever resolves true, the call is SILENTLY ignored (log.warn) instead of
- * navigating. Enforcement today is server-side.
+ * (see the file header), so this is a dormant seam rather than a protection —
+ * no marketplace chat is locked today. If it ever resolves true, the call is
+ * SILENTLY ignored (log.warn) instead of navigating. Paid-content enforcement
+ * today is server-side.
  *
  * Returns null when the flow cannot complete (e.g. the profile has no usable
  * name). Throws on DB/sync errors so the caller can surface its own toast.

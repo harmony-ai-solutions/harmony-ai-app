@@ -294,9 +294,10 @@ export const CharactersScreen: React.FC = () => {
         }),
       ]);
 
-      // Hide AI characters created by blocked users app-wide. The stub block
-      // list is user-id-based; the pure filter drops profiles whose id is in
-      // the blocked set (the future backend resolves creator→profile ids).
+      // Hide AI characters created by blocked users app-wide. The block list is
+      // CLOUD-sourced and user-id-based; this pure filter is defense-in-depth
+      // over data the server already filters (it drops profiles whose id is in
+      // the blocked set, so it only catches rows the wire still returned).
       const data = filterBlockedCharacterProfiles(allProfiles, blockedIds);
       setProfiles(data);
 

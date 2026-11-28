@@ -36,7 +36,7 @@
   "_removed_sellBits": "REMOVED (09.2-09): the wallet dropdown no longer offers a Sell action. Bits are non-transferable in-app credit (D-ECO-01) — there is no conversion-to-money surface and no copy may imply one is coming.",
 
   "buyTitle": "Purchase {{name}}",
-  "buyMessage": "Chatting with {{name}} costs {{price}} Bits. Buy it once and chat forever.",
+  "buyMessage": "Get {{name}} for {{price}} Bits. Your own copy is saved to My Library forever.",
   "buyConfirm": "Pay {{price}} Bits",
   "buyCancel": "Cancel",
   "buySuccess": "You bought {{name}} — enjoy chatting!",
@@ -59,10 +59,10 @@
   "acquireFailed": "Couldn't get this item. Please try again.",
   "unlockHint": "Buy it once, keep it forever.",
 
-  "publishTypePreviewOnly": "In this preview, only AI character listings can be published. Backstories, prompts and themes are coming soon.",
-  "editUnavailablePreview": "Editing listings isn't available in this preview yet.",
-  "relistUnavailablePreview": "Re-listing isn't available in this preview yet.",
-  "removeUnavailablePreview": "Removing from the library isn't available in this preview yet.",
+  "publishTypePreviewOnly": "UNUSED — every marketplace kind is publishable now; no screen renders this copy.",
+  "editUnavailablePreview": "UNUSED — listing editing is implemented; no screen renders this copy.",
+  "relistUnavailablePreview": "UNUSED — relisting is implemented; no screen renders this copy.",
+  "removeUnavailablePreview": "UNUSED — library removal is implemented; no screen renders this copy.",
 
   "sellTitle": "Publish on the Market",
   "sellSubtitle": "Sell anything — or share it for free.",

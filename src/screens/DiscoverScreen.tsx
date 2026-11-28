@@ -3,9 +3,10 @@
  *
  * The character grid is the LIVE marketplace listing feed (the backend
  * `/v1/marketplace/listings` endpoint, searched/sorted server-side); only the
- * text filter over the loaded page is local. History: this grid used to be the
- * stub fixture feed ("created by other users" fixtures) before the backend
- * landed. The Posts tab reads the live social backend too.
+ * text filter over the loaded page is local. (History only: the grid was a stub
+ * fixture feed while the backend was being built — that fixture feed has since
+ * been deleted from the app, so there is nothing left to fall back to.) The
+ * Posts tab reads the live social backend too.
  */
 import React, { useState, useCallback } from 'react';
 import {
@@ -76,9 +77,9 @@ export const DiscoverScreen: React.FC = () => {
     try {
       // Live community feed: the grid is the backend marketplace listings,
       // projected to the card's CharacterProfile shape via
-      // `listingDetailToDiscoverProfile`. History: this used to be the stub
-      // fixture feed ("created by other users" fixture creators) that was
-      // visible in all builds (O5) before the backend query landed.
+      // `listingDetailToDiscoverProfile`. (History: a stub fixture feed stood
+      // in here while the backend was being built (O5); it has been deleted,
+      // so this read has a single, networked source.)
       const listings = await getListings();
       const details = (
         await Promise.all(
@@ -215,7 +216,9 @@ export const DiscoverScreen: React.FC = () => {
    *
    * ChatDetail requires an ENTITY linked to a LOCAL character profile.
    * Marketplace listings have no local profile until acquired, so the chat
-   * action opens the listing detail instead (paywall removed, A2).
+   * action opens the listing detail instead (the direct paywall was removed,
+   * A2). This is a routing consequence, NOT a chat lock: no marketplace chat
+   * lock is enforced anywhere today.
    */
   const handleChat = async (profile: CharacterProfile) => {
     navigation.navigate('MarketplaceItemDetail', { listingId: profile.id });
@@ -476,6 +479,9 @@ export const DiscoverScreen: React.FC = () => {
  * Map a marketplace listing detail to the CharacterProfileCard's shape (the
  * card reads id/name/description/creator). No local character exists for a
  * listing until it is acquired — this is a read-only feed projection.
+ *
+ * It carries no lock signal on purpose: the marketplace chat lock is not
+ * enforced today, so a card cannot (and must not) imply the chat is gated.
  */
 function listingDetailToDiscoverProfile(
   detail: MarketplaceListingDetail,
