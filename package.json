@@ -27,7 +27,7 @@
   },
   "dependencies": {
     "@emoji-mart/data": "^1.2.1",
-    "@harmony-ai-solutions/soulbits-api-client": "file:../Downloads/soulbits-api-client-js",
+    "@harmony-ai-solutions/soulbits-api-client": "git+https://github.com/harmony-ai-solutions/soulbits-api-client-js.git#b8527830866a36d63fba7ff1f52897883c5605b9",
     "@invertase/react-native-apple-authentication": "^2.5.1",
     "@notifee/react-native": "9.1.8",
     "@react-native-async-storage/async-storage": "^2.2.0",
