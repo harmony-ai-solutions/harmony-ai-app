@@ -291,6 +291,36 @@ describe('cloud backend — honest failure (no stub fallback)', () => {
 
     await expect(MarketplaceService.isChatLocked('profile-y')).resolves.toBe(false);
   });
+
+  /**
+   * ARCHITECTURAL PROOF — a foreign listing is unrepresentable at this boundary.
+   *
+   * `getListingForProfile` hits a server query scoped to the caller
+   * (`WHERE creator_user_id = ? AND source_profile_id = ?`), so asking about a
+   * profile owned by another creator is a 404, which the seam maps to `null`.
+   * A foreign listing therefore never becomes a non-null value on this side of
+   * the wire, which is exactly why `isChatLocked` cannot answer `true`: the only
+   * listings it can observe are the caller's own.
+   */
+  it('maps a FOREIGN profile to null, so no foreign listing can ever reach isChatLocked', async () => {
+    const foreignLookup = jest.fn(async () => {
+      // The server's creator-scoped miss — not a 403 (which would confirm the
+      // listing exists under someone else's account).
+      throw Object.assign(new Error('listing not found'), {
+        name: 'APIError',
+        status: 404,
+        code: 'not_found',
+      });
+    });
+    installClient({ getListingForProfileOrThrow: foreignLookup });
+
+    await expect(MarketplaceService.getListingForProfile('someone-elses-profile')).resolves.toBeNull();
+
+    // `isChatLocked` re-reads through the same scoped lookup; the foreign id is
+    // a 404 again → null → false. There is no path that yields `true` here.
+    await expect(MarketplaceService.isChatLocked('someone-elses-profile')).resolves.toBe(false);
+    expect(foreignLookup).toHaveBeenCalledTimes(2);
+  });
 });
 
 // ── Publish ──────────────────────────────────────────────────────────────

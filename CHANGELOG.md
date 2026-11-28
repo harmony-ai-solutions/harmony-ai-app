@@ -145,6 +145,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Marketplace, Wallet, Social & Notifications
 #### Added
 - **Community preview data**: the Market, Soul wallet, social feeds and notifications now show **preview content** while the community backend is in development. The Market lists sample characters, the wallet starts with a preview balance, and social/notification feeds display seeded sample content — everything is clearly marked as preview.
+#### Fixed
+- **Opening your own published character no longer shows a padlock and a price on the Chat button.** A character you had published to the Market displayed its Chat button as if it were locked behind a purchase, with a Bits price — on content you created. Your own character now always shows the normal Chat button. Nothing was ever actually blocked, and nothing changes for anyone else's content: the app can only ever look up *your* listings for *your* own characters, and paid content has always been gated by the server, not by this button.
 #### Changed
 - **The chat paywall is gone** — every AI character can be chatted with freely from any entry point. No more purchase gates or silent ignores.
 - The **Soul wallet** shows a preview balance, and **buying Souls is coming soon** — attempting an acquire with insufficient balance now explains this honestly instead of failing silently.

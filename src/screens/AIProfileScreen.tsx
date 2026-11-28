@@ -236,13 +236,13 @@ export const AIProfileScreen: React.FC = () => {
   // Follow state for the character's creator
   const [followingCreator, setFollowingCreator] = useState(false);
 
-  // ── Marketplace state (own listing → price pill) ───────────────────────
+  // ── Marketplace state (ownership proof, NOT a lock) ────────────────────
   // `getListingForProfile` maps a local profile → its live listing via
-  // `sourceProfileId`, so this resolves during profile load. The chat button
-  // then labels itself with the Bits price and a lock icon so the paid state is
-  // visible before the tap — this is an AFFORDANCE, not a gate. handleChat still
-  // calls the `isChatLocked` seam, which is currently always `false`, so it just
-  // opens the chat; the route-to-acquire branch is dormant (see handleChat).
+  // `sourceProfileId`. Because that endpoint is creator-scoped, a non-null value
+  // here means the viewer is the creator of this character — it is the ownership
+  // signal, not a paid-content signal, and the chat button renders no lock/price
+  // from it. Kept for handleChat's dormant acquire seam and for the listing-keyed
+  // social state above.
   const [listing, setListing] = useState<MarketplaceListingDetail | null>(null);
 
   // ── Comment modal state ────────────────────────────────────────────────
@@ -425,12 +425,12 @@ export const AIProfileScreen: React.FC = () => {
         log.warn('Failed to load image post state:', err);
       }
 
-      // ── Marketplace listing (drives the price pill's lock affordance) ──
-      // Resolves the live listing published from this profile (sourceProfileId
-      // linkage). When set, the chat button shows the Bits price + lock icon.
-      // The icon signals the paid state; it does NOT mean the tap is blocked
-      // today (handleChat's lock branch is dormant, `isChatLocked` is always
-      // false). See handleChat for the seam.
+      // ── Marketplace listing (ownership proof, NOT a lock) ──
+      // Resolves the listing published FROM this profile (sourceProfileId
+      // linkage). Non-null ⇒ this user is the creator (the endpoint is
+      // creator-scoped), so nothing about it may be shown as a paywall: the
+      // chat button stays the normal Chat button. Kept for handleChat's dormant
+      // acquire seam.
       try {
         const listing = await getListingForProfile(profileId);
         setListing(listing);
@@ -986,13 +986,17 @@ export const AIProfileScreen: React.FC = () => {
 
             {/* ── Action row: primary Chat + Like / Save ── */}
             <View style={styles.actionsRow}>
-              {/* Primary Chat button — full-width, purple gradient. When a live
-                  listing resolves for this profile, the label shows the Bits
-                  price + a lock icon so the paid state is legible. That icon is
-                  an AFFORDANCE, not a gate: the tap still reaches handleChat,
-                  whose lock branch is dormant today (`isChatLocked` is always
-                  false), so the chat opens. Otherwise it is a normal Chat
-                  button. */}
+              {/* Primary Chat button — full-width, purple gradient, ONE state.
+                  This screen can only ever be opened for a character profile on
+                  THIS device (the engine profile list, a saved local profile, or
+                  an existing chat's partner), and a resolved `listing` is
+                  creator-scoped by the server (`WHERE creator_user_id = ? AND
+                  source_profile_id = ?`), so a non-null `listing` PROVES the
+                  viewer is the creator. A creator is never locked out of — and
+                  never charged for — their own character, so there is no
+                  lock/price state to render. The padlock + Bits price variant
+                  that used to live here had no reachable non-creator case and is
+                  removed rather than left as a branch that can never be true. */}
               <TouchableOpacity
                 onPress={() => {
                   hapticLightPress();
@@ -1011,23 +1015,13 @@ export const AIProfileScreen: React.FC = () => {
                   end={{ x: 1, y: 1 }}
                   style={styles.chatButtonGradient}
                 >
-                  <Icon
-                    name={listing ? 'lock-clock' : 'chat-processing'}
-                    size={18}
-                    color="#fff"
-                  />
+                  <Icon name="chat-processing" size={18} color="#fff" />
                   <ThemedText
                     size={15}
                     weight="bold"
                     style={{ color: '#fff', letterSpacing: 0.3 }}
                   >
-                    {listing
-                      ? `${t('market:chatPriceLabel', {
-                          price: Number.isInteger(listing.priceCoins)
-                            ? String(listing.priceCoins)
-                            : listing.priceCoins.toFixed(2),
-                        })}`
-                      : t('aiChatButton')}
+                    {t('aiChatButton')}
                   </ThemedText>
                 </LinearGradient>
               </TouchableOpacity>

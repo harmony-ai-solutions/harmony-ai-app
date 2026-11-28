@@ -418,28 +418,35 @@ export async function getListingForProfile(
 }
 
 /**
- * Chat-lock rule (DORMANT — this predicate cannot currently return `true`):
- * the product intent is that a character published to the marketplace is
- * VIEWABLE for free but CHAT is locked until acquired. That intent is NOT
- * enforced by this function today.
+ * Chat-lock rule — architecturally `false`, not "not yet wired".
  *
- * Creator bypass is absolute: `getListingForProfile` is creator-scoped, so a
- * resolved listing always belongs to the caller — and a creator is never locked
- * out of their own content. The wire also WITHHOLDS `sourceProfileId` from
- * non-creators, so a foreign profile's listing cannot be attributed to a profile
- * on this device at all. The honest result is therefore always `false`. The
- * paid-content gate for a non-creator lives in the detail response itself
- * (owner-only fields absent + non-`active` 404), not in this predicate.
+ * The product intent (viewable free, chat locked until acquired) is not
+ * expressible from this side of the API:
  *
- * There is no server chat gate and none is called (Pitfall 3) — this stays a
- * client-side predicate by design. It is retained as the seam a real lock would
- * plug into; it must never be described as an active gate.
+ *   • `getListingForProfile` is CREATOR-SCOPED server-side
+ *     (`WHERE creator_user_id = ? AND source_profile_id = ?`), so a resolved
+ *     listing ALWAYS belongs to the caller. A foreign profile id is a 404.
+ *   • The wire WITHHOLDS `sourceProfileId` from non-creators (it is one of the
+ *     owner-only fields omitted from the detail response), so a foreign
+ *     listing cannot even be attributed to a profile on this device.
+ *
+ * A creator is never locked out of, or charged for, their own content, so for
+ * every listing this predicate can observe the only correct answer is `false`.
+ * That is a property of the contract, not a TODO, a bug, or a missing branch.
+ * It becomes answerable only if the API exposes a non-creator-visible ownership
+ * signal — a separate product/backend decision, deliberately not invented here.
+ *
+ * The real paid-content gate for a non-creator lives in the server response
+ * itself (owner-only fields absent + non-`active` 404 + ownership-gated asset
+ * presigns). There is no server chat gate and none is called (Pitfall 3), so
+ * this stays a client-side predicate — retained as the seam a future lock would
+ * plug into, and it must never be described as an active gate.
  */
 export async function isChatLocked(profileId: string): Promise<boolean> {
   const listing = await cloudBackend.getListingForProfile(profileId);
-  // No listing → nothing to lock. A listing we can read is OUR OWN → never
-  // locked. So EVERY path returns `false`: this predicate is inert until the
-  // backend can tell a non-creator "this listing belongs to someone else".
+  // No listing → nothing to lock. A listing we can read is OUR OWN → the
+  // creator is never locked out. Both branches are deliberate; reaching here
+  // with a foreign listing is impossible by construction, not by luck.
   if (!listing) return false;
   return false;
 }
