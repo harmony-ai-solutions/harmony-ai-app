@@ -120,6 +120,8 @@ function entry(kind: MarketplaceListingKind, title: string): OwnedLibraryEntry {
     title,
     kind: 'purchase',
     acquiredAt: '2026-11-02T09:00:00Z',
+    listingStatus: 'active',
+    listingRemoved: false,
     asset: {
       id: `entry-${kind}`,
       title,
@@ -253,5 +255,53 @@ describe('MyLibraryScreen — one row per kind, each with its own label', () => 
       // leaked label behind the trailing date.
       expect(view.queryByText(new RegExp(listingKindLabelKey(kind)))).toBeNull();
     }
+  });
+});
+
+// ── Buyer-side removal label (ECO-17 money policy) ────────────────────────
+
+describe('MyLibraryScreen — "Removed from Market" label', () => {
+  // The screen renders `t('removedFromMarket')`, and this suite's `t` returns
+  // the raw key, so the label's presence is exactly `getByText('removedFromMarket')`.
+  const LABEL = 'removedFromMarket';
+
+  it('renders the label when listingRemoved is true (moderation takedown)', async () => {
+    const takedown = { ...entry('theme', 'Taken down'), listingRemoved: true };
+    mockedGetLibrary.mockResolvedValue([takedown]);
+
+    const view = await render(<MyLibraryScreen />);
+
+    await waitFor(() => expect(view.getByText('Taken down')).toBeTruthy());
+    expect(view.getByText(LABEL)).toBeTruthy();
+  });
+
+  it('does NOT render the label for a creator self-delist (status removed, listingRemoved false)', async () => {
+    // This is the case a naive `listingStatus === 'removed'` implementation gets
+    // wrong: the listing IS status 'removed', but the buyer keeps their copy and
+    // must not see the punitive label (D-ECO-10 / D-MKT-04).
+    const selfDelist = {
+      ...entry('theme', 'Self delisted'),
+      listingStatus: 'removed' as const,
+      listingRemoved: false,
+    };
+    mockedGetLibrary.mockResolvedValue([selfDelist]);
+
+    const view = await render(<MyLibraryScreen />);
+
+    await waitFor(() => expect(view.getByText('Self delisted')).toBeTruthy());
+    expect(view.queryByText(LABEL)).toBeNull();
+  });
+
+  it('does NOT render the label for an ordinary active or pending entry', async () => {
+    mockedGetLibrary.mockResolvedValue([
+      { ...entry('theme', 'Active one'), listingStatus: 'active' as const },
+      { ...entry('text_pack', 'Pending one'), listingStatus: 'pending' as const },
+    ]);
+
+    const view = await render(<MyLibraryScreen />);
+
+    await waitFor(() => expect(view.getByText('Active one')).toBeTruthy());
+    expect(view.getByText('Pending one')).toBeTruthy();
+    expect(view.queryByText(LABEL)).toBeNull();
   });
 });

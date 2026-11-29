@@ -559,7 +559,16 @@ function normalizeSeedKind(
   return kind ?? 'character_card';
 }
 
-/** Build a library entry wrapping the listing's derived asset. */
+/**
+ * Build a library entry wrapping the listing's derived asset.
+ *
+ * Test fixture only (this module is not on the runtime path). It mirrors the
+ * real wire projection: `listingStatus` is the source listing's raw status and
+ * `listingRemoved` applies the backend's money policy — true ONLY for a
+ * moderation takedown, never for a creator self-delist. The stub has no
+ * moderation reason column, so a `removed` record with no reason is treated as
+ * a self-delist (false), matching `db.LibraryEntryListingRemoved`.
+ */
 function libraryEntryFor(
   record: ListingRecord,
   kind: OwnedLibraryEntry['kind'],
@@ -570,6 +579,8 @@ function libraryEntryFor(
     title: record.title,
     kind,
     acquiredAt: new Date().toISOString(),
+    listingStatus: record.status,
+    listingRemoved: false,
     asset: assetFromListing(record),
   };
 }

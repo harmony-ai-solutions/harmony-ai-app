@@ -242,29 +242,43 @@ export interface ContentAsset {
   createdAt: string;
 }
 
+/**
+ * The raw status of the SOURCE listing a library entry came from. This is the
+ * migration 000047 vocabulary — never `hidden` (hiding is local state on the
+ * ownership row, and a hidden entry never reaches this response at all).
+ */
+export type OwnedLibraryEntryListingStatus = 'active' | 'pending' | 'removed';
+
 /** One entry in the user's library (how the asset was obtained + the asset). */
 export interface OwnedLibraryEntry {
   /** Library entry (ownership row) id. */
   id: string;
   /**
-   * True when the SOURCE listing has been removed from the Market
-   * (phase 09.2, A8 buyer side).
+   * The source listing's current status (phase 09.2, ECO-17). REQUIRED on the
+   * wire: `GET /v1/marketplace/library` always projects it.
    *
-   * Additive and optional, and currently always absent/false in practice: the
-   * `GET /v1/marketplace/library` projection (09.2-06 regenerated client) does
-   * NOT carry the listing's status — it carries only the ownership row plus
-   * denormalised display fields. Rather than infer removal from a 404 on the
-   * public listing read (which would be a second network call per row and would
-   * also fire for a listing the buyer simply cannot see), the flag stays unset
-   * and the UI renders the row with no removal label.
-   *
-   * That is the UI-SPEC A8 error-row behaviour: when the removal status cannot
-   * be resolved, the row renders normally rather than showing a fabricated or
-   * alarming state. Wiring this properly requires the backend to project the
-   * listing status onto the library row — recorded as a follow-up in
-   * 09.2-09-SUMMARY.md, not guessed at here.
+   * This is the RAW status and is deliberately NOT what drives the punitive
+   * "Removed from Market" label — a creator self-delist also yields
+   * `'removed'`. Use {@link listingRemoved} for the label; use this only when
+   * the UI genuinely needs the raw vocabulary (e.g. distinguishing `pending`
+   * from `active`).
    */
-  listingRemoved?: boolean;
+  listingStatus: OwnedLibraryEntryListingStatus;
+  /**
+   * True ONLY when the source listing was removed by MODERATION — the money
+   * policy from the backend (`db.LibraryEntryListingRemoved`), and the sole
+   * signal the buyer-side "Removed from Market" label may key off.
+   *
+   * REQUIRED on the wire and never omitted, so `=== true` is a sound test.
+   * FALSE for a creator self-delist (status `removed`, no moderation reason),
+   * FALSE for an ordinary active/pending listing, and FALSE for a hidden
+   * library entry (which never reaches this response anyway).
+   *
+   * This is the value that must reach `LibraryItemRow.removedFromMarket`; do
+   * NOT derive the label from `listingStatus === 'removed'`, which would
+   * wrongly punish buyers of a creator-delisted listing (D-ECO-10).
+   */
+  listingRemoved: boolean;
   /** The marketplace listing this entry came from. */
   listingId: string;
   title: string;

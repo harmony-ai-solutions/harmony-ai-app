@@ -51,6 +51,7 @@ import type {
   MarketplaceListingStatus,
   MarketplaceListingSummary,
   OwnedLibraryEntry,
+  OwnedLibraryEntryListingStatus,
   PublishListingDraft,
 } from './MarketplaceService';
 
@@ -599,6 +600,12 @@ export async function getLibrary(): Promise<OwnedLibraryEntry[]> {
   try {
     const client = await buildClient();
     const rows = await client.marketplace.getLibraryOrThrow();
+    // `listingStatus` and `listingRemoved` are REQUIRED on the regenerated
+    // wire (ECO-17). They are projected here rather than re-derived so the
+    // money policy stays single-sourced on the backend: `listingRemoved` is
+    // true ONLY for a moderation takedown, so a creator self-delist
+    // (`listingStatus: 'removed'`, `listingRemoved: false`) must NOT trip the
+    // buyer's punitive label.
     const items = (rows ?? []) as unknown as {
       entryId: string;
       listingId: string;
@@ -610,6 +617,8 @@ export async function getLibrary(): Promise<OwnedLibraryEntry[]> {
       pricePaid: number;
       payloadVersion: number;
       acquiredAt: string;
+      listingStatus: OwnedLibraryEntryListingStatus;
+      listingRemoved: boolean;
     }[];
     return items.map(row => {
       // A kind we cannot name stays UNDEFINED — the library row then renders
@@ -636,6 +645,9 @@ export async function getLibrary(): Promise<OwnedLibraryEntry[]> {
         title: row.title,
         kind: row.kind as OwnedLibraryEntry['kind'],
         acquiredAt: row.acquiredAt,
+        listingStatus: row.listingStatus,
+        // Passed through verbatim — never derived from `listingStatus`.
+        listingRemoved: row.listingRemoved === true,
         asset,
       };
     });

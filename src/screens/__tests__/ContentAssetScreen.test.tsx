@@ -297,6 +297,8 @@ function libraryEntry(
     title,
     kind: 'purchase',
     acquiredAt: '2026-11-02T09:00:00Z',
+    listingStatus: 'active',
+    listingRemoved: false,
     asset: {
       id: ENTRY_ID,
       title,

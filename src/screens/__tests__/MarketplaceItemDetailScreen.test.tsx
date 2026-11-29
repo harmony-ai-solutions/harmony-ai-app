@@ -157,6 +157,8 @@ const ownedEntry: OwnedLibraryEntry = {
   title: 'Luna',
   kind: 'purchase',
   acquiredAt: '2026-08-10T00:00:00.000Z',
+  listingStatus: 'active',
+  listingRemoved: false,
   asset: {
     id: 'asset-1',
     title: 'Luna',

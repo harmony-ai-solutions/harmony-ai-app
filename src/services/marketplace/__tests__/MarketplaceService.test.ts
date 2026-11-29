@@ -517,6 +517,8 @@ describe('library', () => {
           pricePaid: 12,
           payloadVersion: 2,
           acquiredAt: '2026-11-02T09:00:00Z',
+          listingStatus: 'active',
+          listingRemoved: false,
         },
       ]),
     });
@@ -531,6 +533,61 @@ describe('library', () => {
     expect(library[0].asset.kind).toBe('image_pack');
     // The presigned asset lookup addresses the OWNERSHIP row id.
     expect(library[0].asset.id).toBe('entry-1');
+  });
+
+  it('projects listingStatus verbatim and keeps listingRemoved independent of it', async () => {
+    // The money policy: a creator self-delist is status 'removed' but MUST NOT
+    // set the punitive label. A moderation takedown is the only true case.
+    installClient({
+      getLibraryOrThrow: jest.fn(async () => [
+        {
+          entryId: 'self-delist',
+          listingId: 'listing-a',
+          kind: 'purchase',
+          listingKind: 'image_pack',
+          title: 'Self delisted',
+          pricePaid: 5,
+          payloadVersion: 1,
+          acquiredAt: '2026-11-02T09:00:00Z',
+          listingStatus: 'removed',
+          listingRemoved: false,
+        },
+        {
+          entryId: 'takedown',
+          listingId: 'listing-b',
+          kind: 'purchase',
+          listingKind: 'image_pack',
+          title: 'Moderated',
+          pricePaid: 5,
+          payloadVersion: 1,
+          acquiredAt: '2026-11-02T09:00:00Z',
+          listingStatus: 'removed',
+          listingRemoved: true,
+        },
+        {
+          entryId: 'pending',
+          listingId: 'listing-c',
+          kind: 'purchase',
+          listingKind: 'image_pack',
+          title: 'Pending',
+          pricePaid: 5,
+          payloadVersion: 1,
+          acquiredAt: '2026-11-02T09:00:00Z',
+          listingStatus: 'pending',
+          listingRemoved: false,
+        },
+      ]),
+    });
+
+    const [selfDelist, takedown, pending] = await MarketplaceService.getLibrary();
+    // Raw status flows through unchanged on all three.
+    expect(selfDelist.listingStatus).toBe('removed');
+    expect(takedown.listingStatus).toBe('removed');
+    expect(pending.listingStatus).toBe('pending');
+    // Only the moderation takedown trips the label.
+    expect(selfDelist.listingRemoved).toBe(false);
+    expect(takedown.listingRemoved).toBe(true);
+    expect(pending.listingRemoved).toBe(false);
   });
 
   it('removeLibraryEntry is a soft hide, not a revocation', async () => {

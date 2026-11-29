@@ -104,15 +104,14 @@ export const MyLibraryScreen: React.FC = () => {
           )
         }
         renderItem={({ item }) => {
-          // Additive-optional on the seam: the library wire does not (as of
-          // 09.2-06) carry the source listing's removal status, so this is
-          // `false` today and the row renders normally with NO label — which
-          // is the documented honest behaviour (A8 error row), not a silent
-          // failure.
+          // `listingRemoved` is the backend's money policy (ECO-17): true ONLY
+          // for a moderation takedown. It is REQUIRED on the wire now, so this
+          // reads a real value rather than an absent optional.
           //
-          // The route param is SPREAD IN ONLY WHEN TRUE rather than passed as
-          // `false`, so the route object for every ordinary entry stays exactly
-          // what it was before this phase.
+          // Deliberately NOT `item.listingStatus === 'removed'`: a creator
+          // self-delist also yields status `'removed'` but must show no label.
+          // Deriving from the raw status would wrongly punish buyers who still
+          // legitimately own the content (D-ECO-10 / D-MKT-04 grandfathering).
           const removed = item.listingRemoved === true;
           /**
            * The delivered kind as the ROUTE understands it. `ContentAsset.kind`
