@@ -581,6 +581,11 @@ function libraryEntryFor(
     acquiredAt: new Date().toISOString(),
     listingStatus: record.status,
     listingRemoved: false,
+    // Option D: the stub has no moderator-approved version to differ from, so an
+    // entry is always current — no update is ever offered. That is the honest
+    // fixture answer, not a hardcoded `false` standing in for a real policy.
+    latestAvailableVersion: 1,
+    updateAvailable: false,
     asset: assetFromListing(record),
   };
 }

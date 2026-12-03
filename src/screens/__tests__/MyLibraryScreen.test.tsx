@@ -109,9 +109,14 @@ jest.mock('../../services/marketplace/MarketplaceService', () => ({
   getLibrary: jest.fn(),
   removeLibraryEntry: jest.fn(),
   getContentAsset: jest.fn(),
+  updateLibraryEntry: jest.fn(),
 }));
-import { getLibrary } from '../../services/marketplace/MarketplaceService';
+import {
+  getLibrary,
+  updateLibraryEntry,
+} from '../../services/marketplace/MarketplaceService';
 const mockedGetLibrary = getLibrary as unknown as jest.Mock;
+const mockedUpdateLibraryEntry = updateLibraryEntry as unknown as jest.Mock;
 
 function entry(kind: MarketplaceListingKind, title: string): OwnedLibraryEntry {
   return {
@@ -122,6 +127,8 @@ function entry(kind: MarketplaceListingKind, title: string): OwnedLibraryEntry {
     acquiredAt: '2026-11-02T09:00:00Z',
     listingStatus: 'active',
     listingRemoved: false,
+    latestAvailableVersion: 1,
+    updateAvailable: false,
     asset: {
       id: `entry-${kind}`,
       title,
@@ -303,5 +310,41 @@ describe('MyLibraryScreen — "Removed from Market" label', () => {
     await waitFor(() => expect(view.getByText('Active one')).toBeTruthy());
     expect(view.getByText('Pending one')).toBeTruthy();
     expect(view.queryByText(LABEL)).toBeNull();
+  });
+});
+
+// ── Update available (Option D) ───────────────────────────────────────────
+
+describe('MyLibraryScreen — update available (Option D)', () => {
+  it('renders a quiet "Update available" affordance when updateAvailable is true', async () => {
+    mockedGetLibrary.mockResolvedValue([
+      { ...entry('theme', 'Has update'), updateAvailable: true, latestAvailableVersion: 4 },
+    ]);
+
+    const view = await render(<MyLibraryScreen />);
+
+    await waitFor(() => expect(view.getByText('Has update')).toBeTruthy());
+    expect(view.getByTestId('library-update-available')).toBeTruthy();
+  });
+
+  it('renders NO affordance for a current entry (updateAvailable false)', async () => {
+    mockedGetLibrary.mockResolvedValue([entry('theme', 'Current')]);
+
+    const view = await render(<MyLibraryScreen />);
+
+    await waitFor(() => expect(view.getByText('Current')).toBeTruthy());
+    expect(view.queryByTestId('library-update-available')).toBeNull();
+  });
+
+  it('does NOT call the update endpoint until the user confirms', async () => {
+    mockedGetLibrary.mockResolvedValue([
+      { ...entry('theme', 'Has update'), updateAvailable: true, latestAvailableVersion: 4 },
+    ]);
+
+    const view = await render(<MyLibraryScreen />);
+    await waitFor(() => expect(view.getByTestId('library-update-available')).toBeTruthy());
+
+    // Nothing has fired just by rendering the offer.
+    expect(mockedUpdateLibraryEntry).not.toHaveBeenCalled();
   });
 });

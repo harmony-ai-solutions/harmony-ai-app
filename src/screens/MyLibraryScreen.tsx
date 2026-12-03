@@ -10,7 +10,7 @@
  *   populated→ virtualized FlatList of LibraryItemRow across ALL SIX KINDS
  */
 import React, { useCallback, useState } from 'react';
-import { FlatList, View, StyleSheet, ActivityIndicator } from 'react-native';
+import { Alert, FlatList, View, StyleSheet, ActivityIndicator } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -21,7 +21,11 @@ import { ThemedEmptyState } from '../components/themed/ThemedEmptyState';
 import { ThemedButton } from '../components/themed/ThemedButton';
 import { LibraryItemRow } from '../components/market/LibraryItemRow';
 import { TAB_BAR_CONTENT_PAD } from '../components/navigation/GlassTabBar';
-import { getLibrary, type OwnedLibraryEntry } from '../services/marketplace/MarketplaceService';
+import {
+  getLibrary,
+  updateLibraryEntry,
+  type OwnedLibraryEntry,
+} from '../services/marketplace/MarketplaceService';
 import type { MarketplaceListingKind } from '../utils/marketTypes';
 
 export const MyLibraryScreen: React.FC = () => {
@@ -33,6 +37,12 @@ export const MyLibraryScreen: React.FC = () => {
   const [assets, setAssets] = useState<OwnedLibraryEntry[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
+  /**
+   * Ids with an opt-in in flight. A per-row flag rather than one global boolean:
+   * two entries can legitimately be updating, and a global flag would freeze
+   * every other row's affordance while one request runs.
+   */
+  const [updatingIds, setUpdatingIds] = useState<Record<string, boolean>>({});
 
   const load = useCallback(async () => {
     setLoadError(false);
@@ -58,6 +68,53 @@ export const MyLibraryScreen: React.FC = () => {
     setIsLoading(true);
     void load();
   }, [load]);
+
+  /**
+   * The EXPLICIT opt-in (Option D). Fetch the newest approved version of an item
+   * the user already owns.
+   *
+   * The confirm step is not ceremony — the whole design is "nothing changes
+   * silently", so the user must see, in plain words, that this is free and that
+   * they keep access. Only after they accept does the request go out, and the
+   * library is re-read afterwards so the row reflects the new version.
+   */
+  const requestUpdate = useCallback(
+    (entry: OwnedLibraryEntry) => {
+      Alert.alert(
+        t('updateAvailableConfirmTitle'),
+        t('updateAvailableConfirmBody'),
+        [
+          { text: t('updateAvailableCancel'), style: 'cancel' },
+          {
+            text: t('updateAvailableConfirmAction'),
+            onPress: () => {
+              setUpdatingIds(prev => ({ ...prev, [entry.id]: true }));
+              void (async () => {
+                try {
+                  await updateLibraryEntry(entry.id);
+                  // Re-read: the new version lives on the server's receipt, and
+                  // re-reading is what makes the row show it (and drop the
+                  // affordance).
+                  await load();
+                } catch {
+                  Alert.alert(t('updateAvailableFailed'), undefined, [
+                    { text: t('retryAction') },
+                  ]);
+                } finally {
+                  setUpdatingIds(prev => {
+                    const next = { ...prev };
+                    delete next[entry.id];
+                    return next;
+                  });
+                }
+              })();
+            },
+          },
+        ],
+      );
+    },
+    [t, load],
+  );
 
   if (!theme) return null;
 
@@ -128,6 +185,11 @@ export const MyLibraryScreen: React.FC = () => {
               acquiredKind={item.kind}
               acquiredLabel={new Date(item.acquiredAt).toLocaleDateString()}
               removedFromMarket={removed}
+              // Option D: the offer comes from the backend policy, never from a
+              // client-side version comparison.
+              updateAvailable={item.updateAvailable === true}
+              updating={updatingIds[item.id] === true}
+              onUpdate={() => requestUpdate(item)}
               t={t}
               onPress={() =>
                 // Carry the delivered kind AND the listing title into the

@@ -279,6 +279,25 @@ export interface OwnedLibraryEntry {
    * wrongly punish buyers of a creator-delisted listing (D-ECO-10).
    */
   listingRemoved: boolean;
+  /**
+   * The newest MODERATOR-APPROVED version this entry could move to (Option D).
+   * `max(servedVersion, payloadVersion)` as computed by the backend, so it is
+   * NEVER lower than the version the buyer currently holds.
+   *
+   * REQUIRED on the wire and projected by the mapper. If you add a field to
+   * `OwnedLibraryEntry` on the backend and forget it here, the client silently
+   * drops it — that is exactly how `listingRemoved` went missing once already.
+   */
+  latestAvailableVersion: number;
+  /**
+   * True ONLY when a newer approved version exists. It is an OFFER, not an
+   * action: the buyer keeps `payloadVersion` until they explicitly opt in by
+   * calling {@link updateLibraryEntry}.
+   *
+   * Do NOT derive this from `listingStatus` or from a version arithmetic done
+   * client-side; the backend owns the rule (it knows about `served_version`).
+   */
+  updateAvailable: boolean;
   /** The marketplace listing this entry came from. */
   listingId: string;
   title: string;
@@ -417,6 +436,24 @@ export async function relistListing(id: string): Promise<MarketplaceListingDetai
 export async function removeLibraryEntry(entryId: string): Promise<void> {
   await cloudBackend.removeLibraryEntry(entryId);
   log.info(`Removed library entry ${entryId} (entitlement retained)`);
+}
+
+/**
+ * Opt in to the newest MODERATOR-APPROVED version of content the caller already
+ * owns (Option D).
+ *
+ * NOT a purchase: nothing is charged, no ledger row is written, and the receipt
+ * keeps its original price and date. The buyer's version is frozen at purchase
+ * by default; this is the ONLY path that advances it, and only forward.
+ *
+ * Idempotent — calling it when already current succeeds and changes nothing.
+ *
+ * @throws {MarketplaceError} 404 `not_found` | 403 `forbidden`.
+ */
+export async function updateLibraryEntry(
+  entryId: string,
+): Promise<cloudBackend.LibraryUpdateResult> {
+  return cloudBackend.updateLibraryEntry(entryId);
 }
 
 /**

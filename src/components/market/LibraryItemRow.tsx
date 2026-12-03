@@ -56,6 +56,20 @@ interface LibraryItemRowProps {
   acquiredKind?: LibraryAcquisitionKind;
   /** Secondary line under the title (usually the acquisition date). */
   acquiredLabel?: string;
+  /**
+   * True when a newer MODERATOR-APPROVED version of this owned content exists
+   * (Option D). Renders a quiet, neutral "Update available" affordance.
+   *
+   * IT IS AN OFFER, NEVER AN ACTION. Nothing moves until the user taps it and
+   * confirms; the row never updates itself. Optional/defaulting to false so a
+   * caller that cannot resolve the flag renders the row normally rather than
+   * fabricating an offer.
+   */
+  updateAvailable?: boolean;
+  /** True while the opt-in request is in flight (shows a spinner, blocks re-tap). */
+  updating?: boolean;
+  /** Invoked when the user asks to fetch the newest approved version. */
+  onUpdate?: () => void;
   onPress?: () => void;
   t?: (key: string) => string;
 }
@@ -73,6 +87,9 @@ export const LibraryItemRow: React.FC<LibraryItemRowProps> = ({
   acquiredKind,
   acquiredLabel,
   removedFromMarket = false,
+  updateAvailable = false,
+  updating = false,
+  onUpdate,
   onPress,
   t,
 }) => {
@@ -138,6 +155,39 @@ export const LibraryItemRow: React.FC<LibraryItemRowProps> = ({
                 </Text>
               </View>
             ) : null}
+
+            {/*
+              Option D — a quiet, neutral "Update available" affordance.
+
+              Deliberately INFO-colored, never accent/error: this is a free
+              convenience for content the buyer already owns, not a warning and
+              not an upsell. The copy ("newest approved version", "free",
+              "you keep access") is what stops it reading as a re-purchase.
+
+              It is a SIBLING of the row's Pressable handler (the outer Pressable
+              opens the asset; this inner Pressable opts in), so tapping "Update"
+              never also opens the item.
+            */}
+            {updateAvailable && t ? (
+              <Pressable
+                onPress={updating ? undefined : onUpdate}
+                disabled={updating}
+                testID="library-update-available"
+                accessibilityRole="button"
+                accessibilityLabel={t('updateAvailableLabel')}
+              >
+                <View style={styles.updateRow}>
+                  <Icon
+                    name={updating ? 'progress-clock' : 'tray-arrow-down'}
+                    size={12}
+                    color={infoColor}
+                  />
+                  <Text style={[styles.updateLabel, { color: infoColor }]} numberOfLines={1}>
+                    {updating ? t('updateAvailableUpdating') : t('updateAvailableLabel')}
+                  </Text>
+                </View>
+              </Pressable>
+            ) : null}
           </View>
 
           {acquiredKind === 'free' ? (
@@ -194,6 +244,17 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 4,
     marginTop: 3,
+  },
+  updateRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginTop: 3,
+  },
+  updateLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    textDecorationLine: 'underline',
   },
   removedLabel: {
     fontSize: 11,

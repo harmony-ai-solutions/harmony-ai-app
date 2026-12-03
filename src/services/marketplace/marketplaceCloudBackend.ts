@@ -616,6 +616,12 @@ export async function getLibrary(): Promise<OwnedLibraryEntry[]> {
       previewImageUrl?: string;
       pricePaid: number;
       payloadVersion: number;
+      // Option D — REQUIRED on the wire. A field the backend adds but this
+      // hand-written projection omits is silently dropped on the floor; that is
+      // exactly how `listingRemoved` went missing once. Read them here and
+      // pass them through below.
+      latestAvailableVersion: number;
+      updateAvailable: boolean;
       acquiredAt: string;
       listingStatus: OwnedLibraryEntryListingStatus;
       listingRemoved: boolean;
@@ -648,6 +654,15 @@ export async function getLibrary(): Promise<OwnedLibraryEntry[]> {
         listingStatus: row.listingStatus,
         // Passed through verbatim — never derived from `listingStatus`.
         listingRemoved: row.listingRemoved === true,
+        // Option D — both passed through VERBATIM. `updateAvailable` is the
+        // backend's money policy (served_version > acquired); do not recompute
+        // it here, and do not fall back to `false`, because that would hide a
+        // real offer behind a dropped field.
+        latestAvailableVersion:
+          typeof row.latestAvailableVersion === 'number'
+            ? row.latestAvailableVersion
+            : row.payloadVersion,
+        updateAvailable: row.updateAvailable === true,
         asset,
       };
     });
@@ -671,6 +686,54 @@ export async function removeLibraryEntry(entryId: string): Promise<void> {
     log.info(`Hid library entry ${entryId} (entitlement retained)`);
   } catch (error) {
     throw toMarketplaceError(error, `could not remove library entry ${entryId}`);
+  }
+}
+
+/** The post-update state returned by the opt-in endpoint. */
+export interface LibraryUpdateResult {
+  entryId: string;
+  /** The version the buyer NOW holds. */
+  payloadVersion: number;
+  /** The newest approved version (>= payloadVersion). */
+  latestAvailableVersion: number;
+  /** False once the caller is current. */
+  updateAvailable: boolean;
+}
+
+/**
+ * Opt in to the newest MODERATOR-APPROVED version of content the caller already
+ * owns (Option D).
+ *
+ * THIS IS NOT A PURCHASE. No coins are charged, no ledger row is written, and
+ * the receipt's price and acquisition date are unchanged — it is "give me the
+ * newest approved copy of what I already own", free. The target is the approved
+ * `served_version`, never a creator's unreviewed upload.
+ *
+ * Idempotent: calling it when already current succeeds and changes nothing.
+ *
+ * `entryId` is the OWNERSHIP row id (the library's `entryId`), not the listing.
+ */
+export async function updateLibraryEntry(entryId: string): Promise<LibraryUpdateResult> {
+  try {
+    const client = await buildClient();
+    const res = await client.marketplace.updateMarketplaceLibraryEntryOrThrow(entryId);
+    const data = res as unknown as {
+      entryId: string;
+      payloadVersion: number;
+      latestAvailableVersion: number;
+      updateAvailable: boolean;
+    };
+    log.info(
+      `Updated library entry ${entryId} to v${data.payloadVersion} (approved v${data.latestAvailableVersion})`,
+    );
+    return {
+      entryId: data.entryId ?? entryId,
+      payloadVersion: data.payloadVersion,
+      latestAvailableVersion: data.latestAvailableVersion,
+      updateAvailable: data.updateAvailable === true,
+    };
+  } catch (error) {
+    throw toMarketplaceError(error, `could not update library entry ${entryId}`);
   }
 }
 

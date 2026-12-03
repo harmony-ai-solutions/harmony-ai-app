@@ -254,6 +254,15 @@
 
   "removedFromMarket": "Removed from Market",
   "removedFromMarketNote": "This listing was removed from the Market. Your copy is yours to keep.",
+
+  "updateAvailableLabel": "Update available",
+  "updateAvailableConfirmTitle": "Get the newest version?",
+  "updateAvailableConfirmBody": "This gives you the newest approved version of something you already own. It is free — you will not be charged again, and you keep access either way.",
+  "updateAvailableConfirmAction": "Get it",
+  "updateAvailableCancel": "Not now",
+  "updateAvailableUpdating": "Updating…",
+  "updateAvailableFailed": "Couldn't update this item. Please try again.",
+  "updateAvailableDone": "You're on the newest version.",
   "earningsReversedLabel": "Earnings reversed",
   "earningsReversedNoteManage": "Earnings from this listing were reversed.",
   "relistUnavailableRemoved": "This listing can't be relisted — it was removed for a policy reason.",
