@@ -248,14 +248,25 @@ const transparentNavTheme = {
 
 interface AppNavigatorProps {
   navigationRef?: React.RefObject<NavigationContainerRef<RootStackParamList> | null>;
+  /**
+   * Fires once the container's initial state is loaded (09.4 / defect D6).
+   * `App.tsx` uses it to flush a social-tap route that arrived during cold
+   * start, before the navigator was ready.
+   */
+  onReady?: () => void;
 }
 
 export const AppNavigator: React.FC<AppNavigatorProps> = ({
   navigationRef,
+  onReady,
 }) => {
   return (
     <AuthGate>
-      <NavigationContainer ref={navigationRef} theme={transparentNavTheme}>
+      <NavigationContainer
+        ref={navigationRef}
+        onReady={onReady}
+        theme={transparentNavTheme}
+      >
         <Stack.Navigator
           initialRouteName="MainTabs"
           screenOptions={{

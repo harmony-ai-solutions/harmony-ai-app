@@ -52,6 +52,8 @@ import { formatPostDate } from '../utils/dateFormat';
 import { createLogger } from '../utils/logger';
 import { notificationService } from '../services/social/NotificationService';
 import type { NotificationRow, NotificationTypeValue } from '../services/social/NotificationService';
+import { routeForType } from '../services/push/fcmHandler';
+import type { SocialPushPayload } from '../services/push/fcmHandler';
 
 const log = createLogger('[NotificationsScreen]');
 
@@ -183,22 +185,48 @@ export const NotificationsScreen: React.FC = () => {
     return t(`${base}.body`, fields);
   };
 
+  /**
+   * Row tap → mark read, then deep-link for the types that have a real
+   * destination (09.4 / defect D6). The mapping is SINGLE-SOURCED through
+   * `routeForType` — the same closed per-type map the push tap uses — so the
+   * two legs can never disagree. `{name:'Notifications'}` means "the feed",
+   * and a row press already IS the feed, so navigating there would be a
+   * pointless self-push; we do nothing for those types.
+   */
+  const onRowPress = (item: NotificationRow) => {
+    if (!item.isRead) {
+      void notificationService.markRead(item.id).catch(err => {
+        log.warn('markRead failed (non-fatal):', err);
+      });
+      setItems(prev =>
+        prev.map(r => (r.id === item.id ? { ...r, isRead: true } : r)),
+      );
+    }
+
+    // Adapt the row to the push-payload shape using ONLY its real fields — no
+    // fabricated values. `null` fields are the payload's own "absent" markers.
+    const payload: SocialPushPayload = {
+      type: item.type,
+      targetId: item.targetId,
+      actorName: item.actorName,
+      targetName: item.targetName,
+      actorCount: item.actorCount,
+      unreadCount: null,
+    };
+    const route = routeForType(payload);
+    if (route.name === 'MarketplaceItemDetail') {
+      navigation.navigate('MarketplaceItemDetail', {
+        listingId: route.params.listingId,
+      });
+    }
+  };
+
   const renderRow = (item: NotificationRow) => {
     const unread = !item.isRead;
     return (
       <TouchableOpacity
         activeOpacity={0.7}
-        onPress={() => {
-          // Opening a row marks it read; the badge follows.
-          if (!item.isRead) {
-            void notificationService.markRead(item.id).catch(err => {
-              log.warn('markRead failed (non-fatal):', err);
-            });
-            setItems(prev =>
-              prev.map(r => (r.id === item.id ? { ...r, isRead: true } : r)),
-            );
-          }
-        }}
+        onPress={() => onRowPress(item)}
         style={[
           styles.row,
           unread && { backgroundColor: hexToRgba(accent, 0.08) },

@@ -42,6 +42,13 @@ import type {
 } from '../FirebaseMessaging';
 import DeviceAuthService from '../../cloud/DeviceAuthService';
 import notificationService from '../../social/NotificationService';
+import {
+  navigateToSocialRoute,
+  setNavigationRef,
+  __resetNavigationRefForTests,
+} from '../../../navigation/navigationRef';
+import type { NavigationContainerRef } from '@react-navigation/native';
+import type { RootStackParamList } from '../../../navigation/AppNavigator';
 
 type Listener = (m: any) => void;
 
@@ -424,5 +431,107 @@ describe('registerFcmTokenWithCloud', () => {
     registerDevice.mockClear();
     await registerFcmTokenWithCloud('');
     expect(registerDevice).not.toHaveBeenCalled();
+  });
+});
+
+// ── Social tap → navigation (phase 09.4, defect D6) ──────────────────────
+//
+// This is the regression that let D6 ship: `routeForType` was unit-tested in
+// isolation but the handler was never registered, so the resolved route went
+// nowhere. These exercise the REAL handler registration path the boot code uses
+// (`index.js` → `setSocialOpenedHandler(… navigateToSocialRoute(route))`) and
+// assert a navigate() actually lands on the navigator.
+
+describe('FirebaseMessagingService — social tap wired to navigation', () => {
+  type NavRef = NavigationContainerRef<RootStackParamList>;
+
+  function makeReadyNav() {
+    const navigate = jest.fn();
+    const isReady = jest.fn(() => true);
+    setNavigationRef({ current: { navigate, isReady } as unknown as NavRef });
+    return { navigate, isReady };
+  }
+
+  afterEach(() => {
+    __resetNavigationRefForTests();
+  });
+
+  const listingTap = {
+    data: {
+      type: 'listing_sold',
+      target_id: 'listing-77',
+      actor_name: 'Ada',
+      target_name: 'Vintage Lamp',
+      actor_count: '1',
+      unread_count: '3',
+    },
+  };
+
+  it('handleOpened() calls the registered helper with the resolved route', () => {
+    const harness = makeApi();
+    const { service } = makeService(harness);
+    const handler = jest.fn();
+    service.setSocialOpenedHandler(handler);
+
+    service.handleOpened(listingTap);
+
+    expect(handler).toHaveBeenCalledTimes(1);
+    const [, route] = handler.mock.calls[0];
+    expect(route).toEqual({
+      name: 'MarketplaceItemDetail',
+      params: { listingId: 'listing-77' },
+    });
+  });
+
+  it('navigates to MarketplaceItemDetail with the listingId (boot wiring)', () => {
+    const { navigate } = makeReadyNav();
+    const harness = makeApi();
+    const { service } = makeService(harness);
+    // EXACTLY what index.js installs.
+    service.setSocialOpenedHandler((_payload, route) => {
+      navigateToSocialRoute(route);
+    });
+
+    service.handleOpened(listingTap);
+
+    expect(navigate).toHaveBeenCalledTimes(1);
+    expect(navigate).toHaveBeenCalledWith('MarketplaceItemDetail', {
+      listingId: 'listing-77',
+    });
+  });
+
+  it('a post_comment tap resolves to the Notifications root-stack screen', () => {
+    const { navigate } = makeReadyNav();
+    const harness = makeApi();
+    const { service } = makeService(harness);
+    service.setSocialOpenedHandler((_payload, route) => {
+      navigateToSocialRoute(route);
+    });
+
+    service.handleOpened({
+      data: {
+        type: 'post_comment',
+        target_id: 'post-9',
+        actor_name: 'Bea',
+        actor_count: '1',
+        unread_count: '1',
+      },
+    });
+
+    expect(navigate).toHaveBeenCalledWith('Notifications');
+  });
+
+  it('does NOT invoke the social seam for a non-social tap', () => {
+    const harness = makeApi();
+    const { service } = makeService(harness);
+    const handler = jest.fn();
+    service.setSocialOpenedHandler(handler);
+
+    service.handleOpened({
+      data: { kind: 'relay', payload: JSON.stringify({ entityId: 'e', messageId: 'm' }) },
+      notification: { title: 'Aria', body: 'hi' },
+    });
+
+    expect(handler).not.toHaveBeenCalled();
   });
 });

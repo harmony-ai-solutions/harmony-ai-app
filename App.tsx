@@ -11,6 +11,10 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { PaperProvider } from 'react-native-paper';
 import { NavigationContainerRef } from '@react-navigation/native';
 import { AppNavigator, RootStackParamList } from './src/navigation/AppNavigator';
+import {
+  setNavigationRef,
+  flushPendingNavigation,
+} from './src/navigation/navigationRef';
 import { ThemeProvider, usePaperTheme, useAppTheme } from './src/contexts/ThemeContext';
 import { DatabaseProvider, useDatabase } from './src/contexts/DatabaseContext';
 import { AuthProvider, useAuth } from './src/contexts/AuthContext';
@@ -49,6 +53,11 @@ function AppShell() {
   const { signInVersion } = useAuth();
 
   const navigationRef = useRef<NavigationContainerRef<RootStackParamList> | null>(null);
+  // Publish the ONE container ref to the social-tap bridge (09.4 / defect D6):
+  // `FirebaseMessaging`'s tap handler navigates through it. Idempotent and
+  // synchronous-on-render so the ref is visible before the container mounts
+  // (a cold-start tap that arrives first is queued, then flushed on ready).
+  setNavigationRef(navigationRef);
   // Skip the first render (signInVersion starts at 0) — only react to a real
   // explicit sign-in. Returns early so the app-start bootstrap (persisted
   // token) never triggers a redirect to the profile.
@@ -164,7 +173,10 @@ function AppShell() {
             first thing visible; providers above (DatabaseContext engine
             lifecycle, update check, backup headless task) are unaffected. */}
         <EngineBootGate>
-          <AppNavigator navigationRef={navigationRef} />
+          <AppNavigator
+            navigationRef={navigationRef}
+            onReady={flushPendingNavigation}
+          />
         </EngineBootGate>
         {/* Headless app-update dialog driver (plan 7-10 §4; engine ships with the app). */}
         <UpdatePrompt />
