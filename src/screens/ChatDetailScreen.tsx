@@ -3003,8 +3003,6 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
         if (index === NO_OPENING_INDEX) {
           setHasFirstMes(false);
           setMessages(prev => prev.filter(m => m.message_type !== 'greeting'));
-        } else {
-          setHasFirstMes(true);
         }
 
         if (participantKey) {
@@ -3019,6 +3017,19 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
               : updatedMessages;
           setMessages(reconciled);
           loadedMessagesRef.current = reconciled;
+
+          // Claim "an opening is live" only when the reload actually shows the
+          // greeting row. A conversation read can legitimately return zero rows
+          // for a greeting (it is written on the PARTNER's POV); claiming
+          // `hasFirstMes = true` then suppresses the empty-chat hint and leaves
+          // a silent blank screen. Keep the truthful hint instead.
+          if (index !== NO_OPENING_INDEX) {
+            setHasFirstMes(
+              reconciled.some(m => m.message_type === 'greeting'),
+            );
+          }
+        } else if (index !== NO_OPENING_INDEX) {
+          setHasFirstMes(true);
         }
 
         setOpeningPickerMode(null);
