@@ -1131,8 +1131,7 @@ var RiveAdapter = class {
     }
     const kind = this.inputKind(input);
     if (kind === "trigger") {
-      safe(() => input.fire());
-      this.triggerFires += 1;
+      if (fireTriggerInput(input)) this.triggerFires += 1;
       return;
     }
     if (kind === "bool") {
@@ -1152,8 +1151,7 @@ var RiveAdapter = class {
     }
     const kind = this.inputKind(input);
     if (kind === "trigger") {
-      if (changedViseme) {
-        safe(() => input.fire());
+      if (changedViseme && fireTriggerInput(input)) {
         this.triggerFires += 1;
       }
       return;
@@ -1215,8 +1213,7 @@ var RiveAdapter = class {
     }
     const kind = this.inputKind(input);
     if (kind === "trigger") {
-      if (active) {
-        safe(() => input.fire());
+      if (active && fireTriggerInput(input)) {
         this.triggerFires += 1;
       }
       return;
@@ -1322,6 +1319,15 @@ function safeCall(action, fallback) {
   } catch {
     return fallback;
   }
+}
+function fireTriggerInput(input) {
+  const pointer = typeof input.asTrigger === "function" ? safeCall(() => input.asTrigger(), null) : null;
+  const target = pointer && typeof pointer.fire === "function" ? pointer : input;
+  if (typeof target.fire !== "function") return false;
+  return safeCall(() => {
+    target.fire();
+    return true;
+  }, false);
 }
 function defaultBytesFetch() {
   const fetchFn = globalThis.fetch;
