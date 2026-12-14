@@ -261,6 +261,29 @@ export interface ScenarioGenerationResult {
 }
 
 /**
+ * Success result of a `SELECT_GREETING` dispatch (contract 1.15.0 — authored
+ * opening selection). Mirrors the engine's response payload (pilot record 2-2b
+ * §2):
+ *
+ *  - `replacedInPlace: true`  → Behaviour A: the engine replaced the greeting
+ *    row INSIDE the current interaction (`greetingIndex` echoes the request;
+ *    `greeting === ''` for `-1`, "no opening").
+ *  - `replacedInPlace: false` → Behaviour B: the engine forced a NEW
+ *    interaction and seeded it; the caller must swap to `interactionId` (the
+ *    service already re-keys the session) and blocking-sync.
+ */
+export interface SelectGreetingResult {
+  /** Macro-resolved text the engine seeded (`''` for `-1`). */
+  greeting: string;
+  /** The interaction that now holds the opening. */
+  interactionId: string;
+  /** Echo of the requested index (`-1` none · `0` first_mes · `n` alternate[n-1]). */
+  greetingIndex: number;
+  /** `true` = same interaction · `false` = restart (new interaction). */
+  replacedInPlace: boolean;
+}
+
+/**
  * Individual entity session (tracked per-connection)
  * Used for low-level connection state during initialization
  */
@@ -358,6 +381,16 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
    */
   private pendingGenerations: Map<string, {
     resolve: (result: ScenarioGenerationResult) => void;
+    reject: (error: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+  }> = new Map();
+  /**
+   * Pending `SELECT_GREETING` dispatches (contract 1.15.0) awaiting their engine
+   * response, keyed by event_id. Kept separate from `pendingGenerations` because
+   * the result shape differs (index echo + replace-vs-restart flag).
+   */
+  private pendingGreetingSelections: Map<string, {
+    resolve: (result: SelectGreetingResult) => void;
     reject: (error: Error) => void;
     timer: ReturnType<typeof setTimeout>;
   }> = new Map();
@@ -1328,6 +1361,71 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
     return waiter;
   }
 
+  /**
+   * Dispatch `SELECT_GREETING` (contract 1.15.0) — seed an AUTHORED opening of
+   * the character card (`first_mes`, `alternate_greetings[n-1]`, or none) with
+   * no model call.
+   *
+   * Unlike `generateGreeting` the payload carries **no interaction_id**: the
+   * engine inspects the session's current interaction and decides replace-vs-
+   * restart itself (pilot record 2-2b §3):
+   *  - fresh interaction → the greeting row is replaced IN PLACE;
+   *  - started conversation → a new interaction is forced and seeded.
+   * The SUCCESS payload's `replaced_in_place` tells the caller which happened;
+   * on a restart this handler re-keys the session to the returned interaction
+   * (the screen then swaps its ref + blocking-syncs, mirroring
+   * `startNewScenario`).
+   */
+  async selectGreeting(payload: {
+    entityId: string;
+    targetEntityId: string;
+    /** `-1` = no opening · `0` = first_mes · `n ≥ 1` = alternate[n-1]. */
+    greetingIndex: number;
+  }): Promise<SelectGreetingResult> {
+    // Resolve the session through the entity connection (the caller may hold a
+    // stale interaction id after a restart, exactly like startNewScenario).
+    let session: InteractionSession | null = null;
+    for (const [, s] of this.sessions.entries()) {
+      if (s.connections.has(payload.entityId)) {
+        session = s;
+        break;
+      }
+    }
+    if (!session) {
+      throw new Error(`No active session for entity ${payload.entityId}`);
+    }
+    const connection = this.getGenerationConnection(session, payload.entityId);
+    if (!connection) {
+      throw new Error('No active connection to select an opening on');
+    }
+
+    const eventId = this.generateEventId();
+    const waiter = new Promise<SelectGreetingResult>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingGreetingSelections.delete(eventId);
+        reject(new Error('Opening selection timed out'));
+      }, 30_000);
+      this.pendingGreetingSelections.set(eventId, { resolve, reject, timer });
+    });
+
+    const event: any = {
+      event_id: eventId,
+      event_type: 'SELECT_GREETING',
+      status: 'NEW',
+      payload: {
+        entity_id: payload.entityId,
+        target_entity_id: payload.targetEntityId,
+        greeting_index: payload.greetingIndex,
+      },
+    };
+
+    log.info(
+      `Sending SELECT_GREETING index ${payload.greetingIndex} on interaction ${session.interactionId}`,
+    );
+    await this.connectionManager.sendEvent(connection.connectionId, event);
+    return waiter;
+  }
+
   private handleGenerationResponse(
     entityId: string,
     event: any,
@@ -1372,6 +1470,78 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
     }
 
     waiter.resolve({ greeting, interactionId: resultInteractionId });
+  }
+
+  /**
+   * Resolve/reject a pending `SELECT_GREETING` waiter (contract 1.15.0).
+   *
+   * On a restart (`replaced_in_place: false`) the engine created a brand-new
+   * interaction, so the session is re-keyed here exactly as
+   * `START_NEW_SCENARIO` does — otherwise the next `message:received` /
+   * `sendTextMessage` would keep using the closed interaction.
+   */
+  private handleSelectGreetingResponse(
+    entityId: string,
+    event: any,
+    interactionSession: InteractionSession | null,
+    interactionId: string,
+  ): void {
+    const waiter = this.pendingGreetingSelections.get(event.event_id);
+    if (!waiter) {
+      log.warn(
+        `SELECT_GREETING response for unknown event_id ${event.event_id} (status ${event.status})`,
+      );
+      return;
+    }
+    clearTimeout(waiter.timer);
+    this.pendingGreetingSelections.delete(event.event_id);
+
+    if (event.status !== 'SUCCESS') {
+      const error =
+        event.payload?.error || `SELECT_GREETING failed (${event.status || 'unknown'})`;
+      waiter.reject(new Error(error));
+      return;
+    }
+
+    const greeting: string =
+      typeof event.payload?.greeting === 'string' ? event.payload.greeting : '';
+    const greetingIndex: number =
+      typeof event.payload?.greeting_index === 'number' ? event.payload.greeting_index : -1;
+    const replacedInPlace: boolean = event.payload?.replaced_in_place === true;
+    let resultInteractionId: string =
+      event.payload?.interaction_id ?? interactionSession?.interactionId ?? interactionId ?? '';
+
+    if (
+      !replacedInPlace &&
+      interactionSession &&
+      resultInteractionId &&
+      resultInteractionId !== interactionSession.interactionId
+    ) {
+      const oldId = interactionSession.interactionId;
+      log.info(`SELECT_GREETING: re-keying session ${oldId} → ${resultInteractionId}`);
+      interactionSession.interactionId = resultInteractionId;
+      this.sessions.delete(oldId);
+      this.sessions.set(resultInteractionId, interactionSession);
+    } else if (!resultInteractionId) {
+      // Defensive: keep the current id rather than dropping it to ''.
+      resultInteractionId = interactionSession?.interactionId ?? '';
+      log.warn(
+        `SELECT_GREETING SUCCESS without interaction_id — keeping ${resultInteractionId}`,
+      );
+    }
+
+    log.info(
+      `SELECT_GREETING applied index ${greetingIndex} ` +
+        `(${replacedInPlace ? 'replaced in place' : 'new interaction'}) ` +
+        `on ${resultInteractionId}`,
+    );
+
+    waiter.resolve({
+      greeting,
+      interactionId: resultInteractionId,
+      greetingIndex,
+      replacedInPlace,
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -2119,6 +2289,13 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
     // START_NEW_SCENARIO resolve their waiter (the screen awaits the dispatch).
     if (event.event_type === 'GENERATE_GREETING' || event.event_type === 'START_NEW_SCENARIO') {
       this.handleGenerationResponse(entityId, event, interactionSession, interactionId ?? '');
+      return;
+    }
+
+    // Authored-opening selection (contract 1.15.0) — resolves its own waiter and
+    // re-keys the session when the engine forced a new interaction.
+    if (event.event_type === 'SELECT_GREETING') {
+      this.handleSelectGreetingResponse(entityId, event, interactionSession, interactionId ?? '');
       return;
     }
 
