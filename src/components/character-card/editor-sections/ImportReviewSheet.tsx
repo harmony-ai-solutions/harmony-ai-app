@@ -34,9 +34,24 @@ export interface ImportDetectionSummary {
   hasGreeting: boolean;
   alternateGreetingsCount: number;
   lorebookEntryCount: number;
+  /** Entries flagged `constant` (always injected when enabled). */
   constantEntryCount: number;
+  /**
+   * The subset of `constantEntryCount` whose `enabled` flag is not `false`.
+   * The engine's lore ingest injects only the ENABLED constant entries, so the
+   * review sheet must not describe all `constant` entries as "always-on"
+   * (O-4: the draconia card marks 8 entries constant, 1 enabled — a per-year
+   * state selector, not 8 simultaneous injections). `enabled` absent is
+   * treated as enabled (the card-spec default).
+   */
+  enabledConstantEntryCount: number;
   tags: string[];
   provenance: ImportProvenanceSummary | null;
+}
+
+/** Is a lorebook entry `enabled`? Absent means enabled (card-spec default). */
+function isEntryEnabled(entry: { enabled?: boolean }): boolean {
+  return entry.enabled !== false;
 }
 
 /** Build the post-parse detection summary from a parsed card. */
@@ -55,6 +70,8 @@ export function buildImportDetectionSummary(
       : 0,
     lorebookEntryCount: entries.length,
     constantEntryCount: entries.filter(e => e.constant).length,
+    enabledConstantEntryCount: entries.filter(e => e.constant && isEntryEnabled(e))
+      .length,
     tags: Array.isArray(data.tags) ? data.tags : [],
     provenance:
       card.spec || card.spec_version || (rawSource != null && rawSource.length > 0)
@@ -181,7 +198,10 @@ export const ImportReviewSheet: React.FC<ImportReviewSheetProps> = ({
           summary.lorebookEntryCount > 0,
           t('importLorebookEntries', { count: summary.lorebookEntryCount }),
           summary.constantEntryCount > 0
-            ? t('importLorebookConstantDetail', { count: summary.constantEntryCount })
+            ? t('importLorebookConstantDetail', {
+                count: summary.constantEntryCount,
+                enabled: summary.enabledConstantEntryCount,
+              })
             : undefined,
         )}
 

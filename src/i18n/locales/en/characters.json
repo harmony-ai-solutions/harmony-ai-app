@@ -172,7 +172,7 @@
   "importAltGreetingsDetectedDetail": "Openings the user can swipe through.",
   "importLorebookEntries": "{{count}} lorebook entry",
   "importLorebookEntries_plural": "{{count}} lorebook entries",
-  "importLorebookConstantDetail": "{{count}} always-on (constant)",
+  "importLorebookConstantDetail": "{{count}} constant · {{enabled}} enabled",
   "importTagsDetected": "{{count}} tag",
   "importTagsDetected_plural": "{{count}} tags",
   "importProvenanceDetected": "Provenance metadata detected",
