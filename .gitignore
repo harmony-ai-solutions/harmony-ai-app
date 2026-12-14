@@ -105,6 +105,11 @@ client_secret_*.json
 /secrets/
 android/gradle-secrets.*.properties
 
+# E2E build/run outputs (e2e/README.md: the APK is built locally and the JUnit
+# report is generated per run — neither is tracked). The local files are kept.
+/e2e/app-debug.apk
+/e2e/reports/
+
 # Engine sidecar binaries (vendored by the :app:vendorEngineSidecar gradle task; never committed)
 /android/app/src/main/jniLibs/**/libengine.so
 
