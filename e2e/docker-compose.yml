@@ -185,9 +185,19 @@ services:
       - ./reports:/app/reports           # JUnit XML + screenshots (maestro-tests-N/)
     # --output must be a FILE path (e.g. junit-report.xml), NOT a directory.
     # Maestro's saveReport() opens a FileOutputStream on it; passing a
-    # directory throws FileNotFoundException. The parent dir (/app/reports,
-    # mounted to ./reports) still receives the maestro-tests-N/ screenshot
-    # subdirectories automatically.
+    # directory throws FileNotFoundException.
+    #
+    # --debug-output + --flatten-debug-output keep the per-command artifacts
+    # (takeScreenshot output, view-hierarchy dumps, maestro.log) under the
+    # mounted ./reports volume instead of the container's ~/.maestro/tests/<ts>/
+    # — without them they are written inside the container and discarded when
+    # it is removed, so a failing flow leaves nothing to look at. (Harness fix,
+    # draconia-pilot 1-1.)
+    #
+    # An HTML report is a separate invocation, because --format takes a single
+    # value:
+    #   docker compose run --rm --no-deps maestro-runner \
+    #     sh -c "maestro test /app/.maestro --format html --output /app/reports/report.html"
     command: >
       sh -c "
         ADB_TARGET=\"$${ADB_TARGET:-android-emulator:5555}\" &&
@@ -197,7 +207,7 @@ services:
         echo 'Installing APK...' &&
         adb install -r /app/app.apk &&
         echo 'Running Maestro flows...' &&
-        maestro test /app/.maestro --format junit --output /app/reports/junit-report.xml
+        maestro test /app/.maestro --format junit --output /app/reports/junit-report.xml --debug-output /app/reports/debug --flatten-debug-output
       "
     networks:
       - soulbits-e2e

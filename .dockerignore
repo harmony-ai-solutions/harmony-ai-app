@@ -1,0 +1,59 @@
+# .dockerignore — keeps Docker build contexts small.
+#
+# WHY: e2e/docker-compose.yml builds the maestro-runner image with
+# `context: ..` (the repo root, see e2e/Dockerfile.maestro). Without this file
+# the whole working tree — node_modules (~1 GB), Gradle output, the built APK,
+# CocoaPods, and .git — is sent to the daemon as build context on every build.
+# That is a multi-GB upload per run on Windows/macOS (measured: 12.9 GB), and
+# nothing in Dockerfile.maestro COPYs any of it (the APK and the Maestro flows
+# are volume mounts at runtime, not build inputs).
+#
+# Keep this list to paths that are genuinely never build inputs for a
+# Dockerfile in this repo. If a future Dockerfile needs one of them, add a
+# negation (`!path`) below it.
+
+# Dependencies
+node_modules
+**/node_modules
+
+# Build output
+android/build
+android/app/build
+android/.gradle
+android/.kotlin
+android/app/.cxx
+ios/build
+ios/Pods
+ios/DerivedData
+**/build/
+coverage
+
+# Test/runtime artifacts (mounted as volumes instead)
+e2e/reports
+e2e/app-debug.apk
+e2e/certs
+
+# VCS + editor + plan scratch
+.git
+.gitmodules
+.github
+.claude
+.roo
+.planning
+.current_work
+memory-bank
+
+# Local env/secrets are never build inputs (and must never be uploaded)
+.env
+.env.*
+!e2e/.env.e2e
+!e2e/.env.e2e.ios
+gradle-secrets.*.properties
+android/gradle-secrets.*.properties
+*.keystore
+*.jks
+
+# Misc
+*.log
+.DS_Store
+Thumbs.db
