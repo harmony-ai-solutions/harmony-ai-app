@@ -323,5 +323,23 @@
     "alpha": "A-Z",
     "newest": "Newest",
     "oldest": "Oldest"
-  }
+  },
+
+  "readMore": "Read more",
+  "showLess": "Show less",
+  "readMoreAbout": "Read more about {{name}}",
+  "showLessAbout": "Show less about {{name}}",
+  "aboutTitle": "About",
+  "bioTitle": "Bio",
+  "tagsTitle": "Tags",
+  "galleryTitle": "Gallery",
+  "detailsTitle": "Details",
+  "forksTitle": "Forks",
+  "paragraphsMeta_one": "{{count}} paragraph · {{minutes}} min read",
+  "paragraphsMeta_other": "{{count}} paragraphs · {{minutes}} min read",
+  "paragraphCount_one": "{{count}} paragraph",
+  "paragraphCount_other": "{{count}} paragraphs",
+  "noDescriptionOwner": "Add a description",
+  "portraitPlaceholderA11y": "Portrait placeholder for {{name}}",
+  "cardTaglineA11y": "{{name}} tagline"
 }
