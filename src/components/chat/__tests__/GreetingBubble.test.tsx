@@ -117,4 +117,32 @@ describe('GreetingBubble', () => {
     );
     expect(queryByTestId('greeting-bubble-text')).toBeNull();
   });
+
+  it('renders the LIVE opening label and body in the normal message foreground', async () => {
+    const { getByTestId } = await render(
+      <GreetingBubble
+        text="Hello there"
+        charName="Aria"
+        userName="Alex"
+        theme={theme}
+        label="Default opening · First Year"
+      />,
+    );
+    // primary = text.primary at full opacity (same foreground as normal chat).
+    expect(getByTestId('greeting-bubble-text').props.variant).toBe('primary');
+    expect(getByTestId('greeting-bubble-label').props.variant).toBe('primary');
+  });
+
+  it('keeps the muted style only for non-live carousel preview pages', async () => {
+    const { getByTestId } = await render(
+      <GreetingBubble
+        text="Alternate preview"
+        charName="Aria"
+        userName="Alex"
+        theme={theme}
+        live={false}
+      />,
+    );
+    expect(getByTestId('greeting-bubble-text').props.variant).toBe('secondary');
+  });
 });

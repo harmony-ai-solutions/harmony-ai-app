@@ -191,6 +191,7 @@ export const AlternateGreetingSwiper: React.FC<AlternateGreetingSwiperProps> = (
             userName={userName}
             theme={theme}
             label={activeLabel}
+            live
           />
         </View>
       </View>
@@ -199,59 +200,10 @@ export const AlternateGreetingSwiper: React.FC<AlternateGreetingSwiperProps> = (
 
   return (
     <View style={styles.container}>
-      {reduceMotion ? (
-        // Chevrons only — single static page, no swipe pager.
-        <View testID="greeting-swiper-page" style={styles.page}>
-          {isRegeneratePage ? (
-            renderRegenerateSlot()
-          ) : (
-            <GreetingBubble
-              text={current}
-              charName={charName}
-              userName={userName}
-              theme={theme}
-              label={clampedIndex === 0 ? activeLabel : null}
-            />
-          )}
-        </View>
-      ) : (
-        <ScrollView
-          ref={scrollRef}
-          horizontal
-          pagingEnabled
-          showsHorizontalScrollIndicator={false}
-          onLayout={handlePagerLayout}
-          onMomentumScrollEnd={onMomentumScrollEnd}
-          testID="greeting-swiper-pager"
-        >
-          {greetings.map((greeting, i) => (
-            <View
-              key={i}
-              testID={`greeting-swiper-page-${i}`}
-              style={[styles.page, { width: pageWidth }]}
-            >
-              <GreetingBubble
-                text={greeting}
-                charName={charName}
-                userName={userName}
-                theme={theme}
-                label={i === 0 ? activeLabel : null}
-              />
-            </View>
-          ))}
-          {hasRegenerateSlot && (
-            <View
-              key="regenerate"
-              testID={`greeting-swiper-page-${total}`}
-              style={[styles.page, { width: pageWidth }]}
-            >
-              {renderRegenerateSlot()}
-            </View>
-          )}
-        </ScrollView>
-      )}
-
-      <View style={styles.controls}>
+      {/* D24: the prev/next chevrons + `n/total` indicator live in a FIXED
+          header row at the TOP of the greeting panel. Below the bubble they
+          jumped up/down whenever a greeting of a different length was shown. */}
+      <View style={styles.controls} testID="greeting-swiper-header">
         <ThemedButton
           label=""
           icon="chevron-left"
@@ -282,6 +234,60 @@ export const AlternateGreetingSwiper: React.FC<AlternateGreetingSwiperProps> = (
           style={styles.chevron}
         />
       </View>
+
+      {reduceMotion ? (
+        // Chevrons only — single static page, no swipe pager.
+        <View testID="greeting-swiper-page" style={styles.page}>
+          {isRegeneratePage ? (
+            renderRegenerateSlot()
+          ) : (
+            <GreetingBubble
+              text={current}
+              charName={charName}
+              userName={userName}
+              theme={theme}
+              label={clampedIndex === 0 ? activeLabel : null}
+              live={clampedIndex === 0}
+            />
+          )}
+        </View>
+      ) : (
+        <ScrollView
+          ref={scrollRef}
+          horizontal
+          pagingEnabled
+          showsHorizontalScrollIndicator={false}
+          onLayout={handlePagerLayout}
+          onMomentumScrollEnd={onMomentumScrollEnd}
+          testID="greeting-swiper-pager"
+        >
+          {greetings.map((greeting, i) => (
+            <View
+              key={i}
+              testID={`greeting-swiper-page-${i}`}
+              style={[styles.page, { width: pageWidth }]}
+            >
+              <GreetingBubble
+                text={greeting}
+                charName={charName}
+                userName={userName}
+                theme={theme}
+                label={i === 0 ? activeLabel : null}
+                live={i === 0}
+              />
+            </View>
+          ))}
+          {hasRegenerateSlot && (
+            <View
+              key="regenerate"
+              testID={`greeting-swiper-page-${total}`}
+              style={[styles.page, { width: pageWidth }]}
+            >
+              {renderRegenerateSlot()}
+            </View>
+          )}
+        </ScrollView>
+      )}
     </View>
   );
 };
@@ -297,7 +303,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    marginTop: 4,
+    // Fixed-height header row at the top of the greeting panel (D24).
+    minHeight: 48,
   },
   chevron: {
     // ≥48 dp touch target (Android accessibility minimum). The icon stays 18 px

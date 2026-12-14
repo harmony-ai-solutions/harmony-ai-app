@@ -9,7 +9,7 @@
  */
 
 import React from 'react';
-import { act, fireEvent, render } from '@testing-library/react-native';
+import { act, fireEvent, render, within } from '@testing-library/react-native';
 import {
   AlternateGreetingSwiper,
   pageIndexFromOffset,
@@ -246,6 +246,43 @@ describe('chevron accessibility (icon-only controls)', () => {
       expect(merged.height).toBeGreaterThanOrEqual(48);
       expect(merged.width).toBeGreaterThanOrEqual(48);
     }
+  });
+});
+
+describe('D24 — fixed chevron header above the greeting bubble', () => {
+  it('renders the chevrons + indicator in a header row BEFORE the pager', async () => {
+    const { getByTestId, getAllByTestId } = await render(
+      <AlternateGreetingSwiper
+        greetings={GREETINGS}
+        charName="Aria"
+        userName="Alex"
+        theme={theme}
+      />,
+    );
+
+    const order = getAllByTestId(/^greeting-swiper-(header|pager)$/).map(
+      node => node.props.testID,
+    );
+    expect(order).toEqual(['greeting-swiper-header', 'greeting-swiper-pager']);
+
+    const header = getByTestId('greeting-swiper-header');
+    expect(within(header).getByTestId('greeting-swiper-prev')).toBeTruthy();
+    expect(within(header).getByTestId('greeting-swiper-indicator')).toBeTruthy();
+    expect(within(header).getByTestId('greeting-swiper-next')).toBeTruthy();
+  });
+
+  it('lights the live opening (page 0) and keeps preview pages muted', async () => {
+    const { getAllByTestId } = await render(
+      <AlternateGreetingSwiper
+        greetings={GREETINGS}
+        charName="Aria"
+        userName="Alex"
+        theme={theme}
+      />,
+    );
+    expect(
+      getAllByTestId('greeting-bubble-text').map(node => node.props.variant),
+    ).toEqual(['primary', 'secondary', 'secondary']);
   });
 });
 

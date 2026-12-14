@@ -27,6 +27,12 @@ export interface GreetingBubbleProps {
    * greeting matches no authored opening).
    */
   label?: string | null;
+  /**
+   * `true` (default) = the delivered/live opening: render the label and body
+   * in the normal message foreground (primary, full opacity). `false` = a
+   * non-live carousel preview page: keep the muted look.
+   */
+  live?: boolean;
 }
 
 /**
@@ -42,6 +48,7 @@ export const GreetingBubble: React.FC<GreetingBubbleProps> = ({
   theme,
   state = 'arrived',
   label,
+  live = true,
 }) => {
   const resolved = useMemo(
     () => resolveMacros(text, charName, userName),
@@ -65,7 +72,7 @@ export const GreetingBubble: React.FC<GreetingBubbleProps> = ({
     <ThemedCard elevated accentTint style={styles.card}>
       {label ? (
         <ThemedText
-          variant="muted"
+          variant={live ? 'primary' : 'muted'}
           size={11}
           weight="medium"
           style={styles.label}
@@ -75,7 +82,7 @@ export const GreetingBubble: React.FC<GreetingBubbleProps> = ({
         </ThemedText>
       ) : null}
       <ThemedText
-        variant="secondary"
+        variant={live ? 'primary' : 'secondary'}
         style={styles.text}
         testID="greeting-bubble-text"
       >
