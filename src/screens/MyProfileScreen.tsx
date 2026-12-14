@@ -53,6 +53,7 @@ import { HeaderNotificationButton } from '../components/navigation/HeaderNotific
 import { TAB_BAR_CONTENT_PAD } from '../components/navigation/GlassTabBar';
 import { hapticLightPress } from '../utils/haptics';
 import { ProfileAvatar } from '../components/profile/ProfileAvatar';
+import { CharacterDescription } from '../components/character-card/CharacterDescription';
 import { PersonaRow } from '../components/profile/PersonaRow';
 import { ProfileTabs, ProfileTabKey, ProfileTabDef } from '../components/profile/ProfileTabs';
 import { getUserCharacterProfiles } from '../database/repositories';
@@ -448,14 +449,14 @@ export const MyProfileScreen: React.FC = () => {
             {/* Bio — clean left-aligned floating text, directly under the
                 edit button. Rendered only when the user has written one. */}
             {bioText ? (
-              <ThemedText
-                variant="secondary"
-                size={14}
-                hierarchy="subtext"
+              <CharacterDescription
+                text={bioText}
+                variant="plain"
+                collapsedLines={6}
+                name={resolvedDisplayName}
+                testIDPrefix="my-profile-bio"
                 style={styles.bioText}
-              >
-                {bioText}
-              </ThemedText>
+              />
             ) : null}
           </View>
 

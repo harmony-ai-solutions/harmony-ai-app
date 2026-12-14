@@ -43,6 +43,7 @@ import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useAppTheme } from '../../contexts/ThemeContext';
 import { ThemedText } from '../themed/ThemedText';
 import { hexToRgba, clamp } from '../../utils/colorUtils';
+import { deriveTagline } from '../../utils/descriptionFormat';
 import { hapticLightPress } from '../../utils/haptics';
 import type { CharacterProfile } from '../../database/models';
 
@@ -303,8 +304,8 @@ const DeckCard = React.memo(function DeckCardImpl({
               numberOfLines={2}
               style={styles.personaTag}
             >
-              {profile.personality ||
-                profile.description ||
+              {deriveTagline(profile.description, profile.name) ||
+                profile.personality ||
                 '…'}
             </ThemedText>
           </View>

@@ -169,6 +169,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useBiometricLock } from '../contexts/BiometricLockContext';
 import { ThemedView } from '../components/themed/ThemedView';
 import { ThemedText } from '../components/themed/ThemedText';
+import { CharacterDescription } from '../components/character-card/CharacterDescription';
 import { ThemedButton } from '../components/themed/ThemedButton';
 import { ThemedGradient } from '../components/themed/ThemedGradient';
 import { EntityModuleSelectorWithActions } from '../components/entities/EntityModuleSelectorWithActions';
@@ -282,6 +283,8 @@ export const CreateAIScreen: React.FC<Props> = ({ route, navigation }) => {
   // ── Core fields ──────────────────────────────────────────────────────────────
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
+  // Read-only Dossier preview toggle for the Description field (editor keeps TextInput).
+  const [descriptionPreview, setDescriptionPreview] = useState(false);
   const [personality, setPersonality] = useState('');
   const [voiceCharacteristics, setVoiceCharacteristics] = useState('');
   const [typingSpeedWpm, setTypingSpeedWpm] = useState('60');
@@ -1883,15 +1886,80 @@ export const CreateAIScreen: React.FC<Props> = ({ route, navigation }) => {
                 </ThemedText>
               ) : null}
 
-              {/* Description */}
-              {renderField(
-                'descriptionLabel',
-                'descriptionPlaceholder',
-                description,
-                setDescription,
-                'description',
-                true,
-                'text-box-outline',
+              {/* Description — TextInput editor, or read-only Dossier preview */}
+              <View style={styles.descriptionHeadRow}>
+                <ThemedText size={12} variant="secondary" style={styles.fieldLabel}>
+                  {t('descriptionLabel')}
+                </ThemedText>
+                <TouchableOpacity
+                  onPress={() => {
+                    hapticLightPress();
+                    setDescriptionPreview(v => !v);
+                  }}
+                  activeOpacity={0.75}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  style={[
+                    styles.descriptionPreviewToggle,
+                    { borderColor: accent + '66', backgroundColor: accent + '1A' },
+                  ]}
+                  testID="create-ai-description-preview-toggle"
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: descriptionPreview }}
+                  accessibilityLabel={
+                    descriptionPreview ? t('descriptionEdit') : t('descriptionPreview')
+                  }
+                >
+                  <Icon
+                    name={descriptionPreview ? 'pencil-outline' : 'eye-outline'}
+                    size={13}
+                    color={accent}
+                  />
+                  <ThemedText size={12} weight="bold" style={{ color: accent }}>
+                    {descriptionPreview
+                      ? t('descriptionEdit')
+                      : t('descriptionPreview')}
+                  </ThemedText>
+                </TouchableOpacity>
+              </View>
+              {descriptionPreview ? (
+                <View
+                  style={[
+                    styles.inputShell,
+                    styles.multilineShell,
+                    styles.descriptionPreviewBox,
+                    {
+                      backgroundColor: 'rgba(15, 23, 42, 0.9)',
+                      borderColor: theme.colors.border.default,
+                    },
+                  ]}
+                  testID="create-ai-description-preview"
+                >
+                  {description.trim() ? (
+                    <CharacterDescription
+                      text={description}
+                      variant="plain"
+                      collapsedLines={6}
+                      name={name.trim() || undefined}
+                      testIDPrefix="create-ai-description"
+                    />
+                  ) : (
+                    <ThemedText size={13} variant="muted">
+                      {t('descriptionPlaceholder')}
+                    </ThemedText>
+                  )}
+                </View>
+              ) : (
+                renderField(
+                  'descriptionLabel',
+                  'descriptionPlaceholder',
+                  description,
+                  setDescription,
+                  'description',
+                  true,
+                  'text-box-outline',
+                  undefined,
+                  true,
+                )
               )}
 
             </View>
@@ -2501,6 +2569,28 @@ const styles = StyleSheet.create({
     alignItems: 'stretch',
     paddingVertical: 10,
     paddingHorizontal: 12,
+  },
+  descriptionHeadRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 8,
+  },
+  descriptionPreviewToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    minHeight: 32,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  descriptionPreviewBox: {
+    flexDirection: 'column',
+    alignItems: 'stretch',
+    minHeight: 54,
   },
   input: {
     flex: 1,

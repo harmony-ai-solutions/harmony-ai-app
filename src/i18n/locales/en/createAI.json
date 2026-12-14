@@ -44,6 +44,8 @@
   "namePlaceholder": "e.g. Aria, Max, Luna...",
   "descriptionLabel": "Description",
   "descriptionPlaceholder": "Brief description of this character",
+  "descriptionPreview": "Preview",
+  "descriptionEdit": "Edit",
   "avatarLabel": "Avatar",
   "addPhotoHint": "Tap to add a photo",
   "changePhoto": "Change photo",

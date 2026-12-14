@@ -24,6 +24,7 @@ import { ThemedView } from '../components/themed/ThemedView';
 import { ScreenHeader } from '../components/themed/ScreenHeader';
 import { ThemedButton } from '../components/themed/ThemedButton';
 import { FreeBadge } from '../components/market/FreeBadge';
+import { CharacterDescription } from '../components/character-card/CharacterDescription';
 import { hexToRgba } from '../utils/colorUtils';
 import { createDataURL } from '../database/base64';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -218,11 +219,16 @@ export const MarketplaceItemDetailScreen: React.FC = () => {
           {isFree ? <FreeBadge label={t('listFree')} /> : null}
         </View>
 
-        {/* Description (the stub detail's full text) */}
+        {/* Description — shared reading renderer (clamped + Read more) */}
         {listing.description ? (
-          <Text style={[styles.summary, { color: theme.colors.text.primary }]}>
-            {listing.description}
-          </Text>
+          <CharacterDescription
+            text={listing.description}
+            variant="plain"
+            collapsedLines={6}
+            name={listing.title}
+            testIDPrefix="marketplace-description"
+            style={styles.summary}
+          />
         ) : null}
 
         {/* Tags */}
@@ -361,8 +367,6 @@ const styles = StyleSheet.create({
     marginBottom: 6,
   },
   summary: {
-    fontSize: 15,
-    lineHeight: 22,
     marginBottom: 12,
   },
   tags: {

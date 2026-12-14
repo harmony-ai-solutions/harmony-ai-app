@@ -43,6 +43,7 @@ import { TAB_BAR_CONTENT_PAD } from '../components/navigation/GlassTabBar';
 import { hapticLightPress } from '../utils/haptics';
 import { hexToRgba } from '../utils/colorUtils';
 import { ProfileAvatar } from '../components/profile/ProfileAvatar';
+import { CharacterDescription } from '../components/character-card/CharacterDescription';
 import { PostCard } from '../components/social/PostCard';
 import { PostCommentModal } from '../components/social/PostCommentModal';
 import * as SocialService from '../services/social/SocialService';
@@ -446,14 +447,14 @@ export const UserProfileScreen: React.FC = () => {
             )}
 
             {bio ? (
-              <ThemedText
-                variant="secondary"
-                size={14}
-                hierarchy="subtext"
+              <CharacterDescription
+                text={bio}
+                variant="plain"
+                collapsedLines={6}
+                name={resolvedDisplayName}
+                testIDPrefix="user-profile-bio"
                 style={styles.bioText}
-              >
-                {bio}
-              </ThemedText>
+              />
             ) : null}
           </View>
 

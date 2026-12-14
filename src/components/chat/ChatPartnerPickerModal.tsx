@@ -48,6 +48,7 @@ import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
 import { ThemedText } from '../themed/ThemedText';
 import { ThemedEmptyState } from '../themed/ThemedEmptyState';
 import { hexToRgba } from '../../utils/colorUtils';
+import { deriveTagline } from '../../utils/descriptionFormat';
 import { hapticLightPress } from '../../utils/haptics';
 import {
   getChatPickerRows,
@@ -284,6 +285,10 @@ export const ChatPartnerPickerModal: React.FC<ChatPartnerPickerModalProps> = ({
                 renderItem={({ item }) => {
                   const label = resolveChatPickerRowLabel(item);
                   const rowKey = chatPickerRowKey(item);
+                  const tagline = deriveTagline(
+                    item.profile.description,
+                    item.profile.name || label,
+                  );
                   return (
                     <TouchableOpacity
                       onPress={() => handleChat(item)}
@@ -303,14 +308,14 @@ export const ChatPartnerPickerModal: React.FC<ChatPartnerPickerModalProps> = ({
                         <ThemedText size={15} weight="bold" numberOfLines={1}>
                           {label}
                         </ThemedText>
-                        {item.profile.description ? (
+                        {tagline ? (
                           <ThemedText
                             variant="muted"
                             size={12}
                             numberOfLines={1}
                             style={styles.rowDesc}
                           >
-                            {item.profile.description}
+                            {tagline}
                           </ThemedText>
                         ) : null}
                       </View>
