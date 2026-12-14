@@ -1,9 +1,9 @@
 # e2e/.maestro/01-smoke-boot.yaml
-# Smoke test: the E2E devRelease APK boots and renders the Chat screen.
+# Smoke test: the E2E devRelease APK boots and renders the app shell.
 #
 # This is the MINIMUM viable E2E assertion: the JS bundle (baked by the
-# devRelease build) loads, the SQLite migrations run, and the main Chat
-# tab renders its title. That proves the whole boot path end-to-end.
+# devRelease build) loads, the engine sidecar starts + its SQLite migrations run,
+# and the main tab shell renders. That proves the whole boot path end-to-end.
 #
 # The retired remote-WSS auto-pairing model (HARMONY_LINK_WSS_URL/WS_URL →
 # socat → harmony-link container) was removed in 7-9. The current pairing path
@@ -12,6 +12,34 @@
 # engine-URL override"). This flow stays BOOT-ONLY: it asserts the on-device
 # boot path and does not wait on pairing. Add a separate pairing flow to
 # exercise the device-approval handshake.
+#
+# HARNESS RE-TUNE (draconia-pilot 1-1, 2026-12-14). The flow had drifted away
+# from the current UI and could not pass:
+#
+#   1. The original `visible: text: "Chats"` never matched: "Chats" is the CHAT
+#      screen title, and a fresh `launchApp` lands on another tab, so the app
+#      never shows that text on its own.
+#   2. Asserting a specific tab title ("My AI Characters") was equally fragile —
+#      the default tab is not part of the boot contract. The flow now asserts the
+#      app SHELL, i.e. the bottom tab-bar labels, which exist on every tab and
+#      only render once the engine is ready and the boot loading screen is gone:
+#        - "My Profile"  (unique)
+#        - "Chat"        (unique; the Discover screen has its own "Characters" /
+#                         "Posts" segment labels, so avoid "Characters")
+#   3. A cold start raises the dev-channel self-update dialog ("Update available
+#      / Download and install app vX now?"). Its Cancel is session-only by
+#      design (src/components/updates/UpdatePrompt.tsx), so it reappears on
+#      EVERY cold start, and it is raised asynchronously — a `when: visible`
+#      guard evaluated immediately after launchApp races it and misses. The
+#      flow therefore (a) waits until EITHER the shell or the dialog is visible,
+#      then (b) dismisses the dialog with a guarded BACK keypress (the alert
+#      ignores synthetic taps on its label; BACK is what dismisses it), and
+#      repeats (b) once after a settle in case the check answers late.
+#      BACK is only sent while "Update available" is on screen — pressing it
+#      unconditionally would exit the app.
+#   4. Boot budget is 90s: `clearState: true` wipes the app data dir, so the
+#      sidecar recreates + migrates its SQLite database and re-seeds the default
+#      character on this launch (measured 38s passing, up to ~60s cold).
 
 appId: ai.soulbits.chat.dev
 
@@ -19,20 +47,40 @@ appId: ai.soulbits.chat.dev
 - launchApp:
     clearState: true         # start fresh — no leftover DB from previous runs
 
-# Wait for the Chat tab screen to render its title.
-# First launch runs the SQLite migrations — this can take 15-30s on emulator.
+# Race the async self-update check: wait for the shell OR the update dialog.
 - extendedWaitUntil:
-    label: "Chat screen title renders"
-    visible:
-      text: "Chats"
-    timeout: 60000
+    label: "App shell or self-update dialog appears"
+    visible: "My Profile|Update available"
+    timeout: 90000
 
-# A short settle so the app is interactive before the screenshot.
+# Dismiss the dialog if that is what showed up first.
+- runFlow:
+    when:
+      visible: "Update available"
+    commands:
+      - pressKey: Back
+
+# The shell must now be visible (tab bar labels).
 - extendedWaitUntil:
-    label: "App is interactive (settled post-boot)"
-    visible:
-      text: "Chats"
+    label: "App shell renders (tab bar visible)"
+    visible: "My Profile"
+    timeout: 30000
+
+# Give a late update-check answer a chance to land, then dismiss it again.
+- waitForAnimationToEnd:
+    timeout: 5000
+- runFlow:
+    when:
+      visible: "Update available"
+    commands:
+      - pressKey: Back
+
+# The Chat tab label proves the full tab bar laid out, not just one item.
+- extendedWaitUntil:
+    label: "Tab bar complete"
+    visible: "Chat"
     timeout: 10000
 
-# Take a screenshot for test reports.
+# Take a screenshot for test reports (lands in e2e/reports/debug via
+# --debug-output --flatten-debug-output in e2e/docker-compose.yml).
 - takeScreenshot: smoke-boot-complete
