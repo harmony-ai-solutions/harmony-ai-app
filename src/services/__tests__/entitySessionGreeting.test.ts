@@ -197,6 +197,32 @@ describe('EntitySessionService — has_first_mes surfacing (§1-10)', () => {
     expect(session.hasFirstMes).toBe(true);
   });
 
+  it('accepts has_first_mes from a module-less AI partner whose capability list has no cognition', async () => {
+    const svc = EntitySessionService.getInstance();
+    const session = makeSession();
+    (svc as any).sessions.set(session.interactionId, session);
+
+    // Card-only entity created through POST /api/entities: provider-disabled
+    // modules, so the engine advertises e.g. ["backend"] and never
+    // "cognition", yet the greeting hook still delivers the authored first_mes.
+    // The auto-picker must open on this fresh pilot chat (device: the
+    // "Ignoring has_first_mes … Draconia-Malfoy-…" log line).
+    await (svc as any).handleInitEntityResponse(
+      'char-entity',
+      initEntitySuccess({
+        session_id: 's-char',
+        has_first_mes: true,
+        capabilities: ['backend'],
+      }),
+      null,
+      session,
+      session.interactionId,
+    );
+
+    expect(session.hasFirstMes).toBe(true);
+    expect(session.hasFirstMesByEntity).toEqual({ 'char-entity': true });
+  });
+
   it('O-3 regression: an explicit has_first_mes=false from the persona is ignored too', async () => {
     const svc = EntitySessionService.getInstance();
     const session = makeSession();

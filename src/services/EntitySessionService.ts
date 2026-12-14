@@ -2579,14 +2579,20 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
         // overwrite the AI partner's true. Only the AI partner's INIT may set
         // the chat-level value; each entity's answer is kept in the per-entity
         // map.
+        //
+        // The persona is the session's own entity (the app always impersonates
+        // a user persona), so "the AI partner" is every NON-own participant.
+        // Do NOT key this on the `cognition` capability: a card-only entity
+        // created through `POST /api/entities` has provider-disabled modules,
+        // advertises e.g. `["backend"]` without `cognition`, yet still has an
+        // authored first_mes and the engine delivers it (2-7 §1.2 point 3).
+        // Requiring `cognition` silently discarded that true signal and the
+        // chat-start picker never opened on a fresh pilot chat.
         const entityHasFirstMes = event.payload?.has_first_mes === true;
         const responseCapabilities = Array.isArray(event.payload?.capabilities)
           ? (event.payload.capabilities as string[])
           : null;
-        const isAiPartner =
-          entityId !== interactionSession.ownEntityId &&
-          (responseCapabilities === null ||
-            responseCapabilities.includes('cognition'));
+        const isAiPartner = entityId !== interactionSession.ownEntityId;
         interactionSession.hasFirstMesByEntity = {
           ...(interactionSession.hasFirstMesByEntity ?? {}),
           [entityId]: entityHasFirstMes,
@@ -2598,7 +2604,7 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
           );
         } else {
           log.info(
-            `Ignoring has_first_mes from non-AI INIT response for ${entityId} (interaction ${interactionId})`,
+            `Ignoring has_first_mes from own (persona) INIT response for ${entityId} (interaction ${interactionId})`,
           );
         }
 
