@@ -173,5 +173,22 @@
   "aiMutedToast": "Muted {{name}}",
   "aiUnmutedToast": "Unmuted {{name}}",
   "setAsBackground": "Set as background",
-  "currentBackground": "✓ Current background"
+  "currentBackground": "✓ Current background",
+
+  "characterTitle": "Character",
+  "aboutTitle": "About",
+  "bioTitle": "Bio",
+  "galleryTitle": "Gallery",
+  "forksTitle": "Forks",
+  "detailsTitle": "Details",
+  "ownerToolsTitle": "Owner tools",
+  "toolsTitle": "Tools",
+  "sectionJumpA11y": "Jump to section",
+  "noDescriptionOwner": "Add a description",
+  "characterCreatorLabel": "Character creator",
+  "ownerEditProfile": "Edit profile",
+  "imagesCount_one": "{{count}} image",
+  "imagesCount_other": "{{count}} images",
+  "forksCount_one": "{{count}} fork",
+  "forksCount_other": "{{count}} forks"
 }

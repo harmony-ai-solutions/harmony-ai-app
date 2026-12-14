@@ -20,9 +20,10 @@
  * Reached from the Characters screen by tapping an AI character card.
  */
 
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import {
   View,
+  Text,
   StyleSheet,
   ScrollView,
   RefreshControl,
@@ -42,14 +43,21 @@ import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/AppToastContext';
 import { useAppAlert } from '../contexts/AppAlertContext';
 import { ThemedView } from '../components/themed/ThemedView';
-import { ThemedText } from '../components/themed/ThemedText';
 import { ThemedEmptyState } from '../components/themed/ThemedEmptyState';
-import { ScreenHeader } from '../components/themed/ScreenHeader';
 import { TAB_BAR_CONTENT_PAD } from '../components/navigation/GlassTabBar';
 import { hapticLightPress } from '../utils/haptics';
 import { hexToRgba } from '../utils/colorUtils';
+import { parseTags } from '../utils/descriptionFormat';
 import { ProfileAvatar } from '../components/profile/ProfileAvatar';
-import { ProfileTabs } from '../components/profile/ProfileTabs';
+import { CharacterDescription } from '../components/character-card/CharacterDescription';
+import { CharacterTagChips } from '../components/character-card/CharacterTagChips';
+import {
+  DossierPortraitCard,
+  SectionJumpStrip,
+  BioPanel,
+  DossierSectionCard,
+  jumpScrollTarget,
+} from '../components/characters/ProfileDossierParts';
 import { ImageCommentModal } from '../components/characters/ImageCommentModal';
 import { ImageViewerModal } from '../components/modals/ImageViewerModal';
 import {
@@ -92,12 +100,13 @@ const log = createLogger('[AIProfileScreen]');
 /** Purple brand gradient — neon magenta → violet (design palette). */
 const PURPLE_GRADIENT: [string, string] = ['#8f3ba7', '#7c3aed'];
 
+/** Bottom action dock height (Chat pill 52 + padding) reserved below content. */
+const DOCK_HEIGHT = 84;
+
 type Nav = NativeStackNavigationProp<RootStackParamList>;
 type Route = RouteProp<RootStackParamList, 'AIProfile'>;
 
-type AITabKey = 'images' | 'copies';
-
-/** Per-image interaction state for the Images posts tab. */
+/** Per-image interaction state for the gallery tiles. */
 interface ImagePostState {
   liked: boolean;
   likes: number;
@@ -190,7 +199,7 @@ const GalleryTileImage: React.FC<GalleryTileImageProps> = ({
 
 export const AIProfileScreen: React.FC = () => {
   const { theme } = useAppTheme();
-  const { bottom: safeBottom } = useSafeAreaInsets();
+  const { top: safeTop, bottom: safeBottom } = useSafeAreaInsets();
   const navigation = useNavigation<Nav>();
   const route = useRoute<Route>();
   const { t } = useTranslation('profile');
@@ -202,7 +211,6 @@ export const AIProfileScreen: React.FC = () => {
 
   // ── Data state ─────────────────────────────────────────────────────────
   const [refreshing, setRefreshing] = useState(false);
-  const [activeTab, setActiveTab] = useState<AITabKey>('images');
   const [profile, setProfile] = useState<CharacterProfile | null>(null);
   const [avatarUri, setAvatarUri] = useState<string | null>(null);
   const [images, setImages] = useState<CharacterImage[]>([]);
@@ -252,6 +260,13 @@ export const AIProfileScreen: React.FC = () => {
   const [chatting, setChatting] = useState(false);
   // One-click Duplicate in flight (engine-parity entity copy).
   const [duplicating, setDuplicating] = useState(false);
+
+  // ── Dossier layout state (Direction B) ─────────────────────────────────
+  const scrollRef = useRef<ScrollView>(null);
+  const sectionOffsets = useRef<Record<string, number>>({});
+  const [activeJump, setActiveJump] = useState<string>('about');
+  const [jumpStripHeight, setJumpStripHeight] = useState(44);
+  const [bioExpanded, setBioExpanded] = useState(false);
 
   // ── Loaders ────────────────────────────────────────────────────────────
   const loadProfile = useCallback(async () => {
@@ -763,36 +778,107 @@ export const AIProfileScreen: React.FC = () => {
   const errorColor = theme.colors.status.error;
   const resolvedName = (profile?.name || 'AI Character').trim();
   const bioText = (profile?.description ?? '').trim();
-
-  // ── Tabs: Images (gallery) | Forks (other forks of this AI) ────────────
-  const tabs = [
-    {
-      key: 'images' as AITabKey,
-      icon: 'image-multiple-outline',
-      iconFocused: 'image-multiple',
-      label: t('aiImages'),
-    },
-    {
-      key: 'copies' as AITabKey,
-      icon: 'content-copy',
-      iconFocused: 'content-copy',
-      label: t('aiCopies'),
-    },
-  ];
-
+  const tags = parseTags(profile?.tags);
+  const hasBio = bioText.length > 0;
+  const showAboutSection = hasBio || isOwner;
   const displayedLikes = profileLikes + stats.likes;
+
+  // Quick-jump sections — present only when the section renders (a tap on an
+  // absent/unmeasured section is a no-op).
+  const jumpSections = [
+    ...(showAboutSection ? [{ key: 'about', label: t('aboutTitle') }] : []),
+    { key: 'gallery', label: t('galleryTitle') },
+    { key: 'forks', label: t('forksTitle') },
+    { key: 'details', label: t('detailsTitle') },
+  ];
+  const activeJumpKey = jumpSections.some(s => s.key === activeJump)
+    ? activeJump
+    : jumpSections[0]?.key ?? null;
+
+  const measureSection = (key: string) => (event: any) => {
+    const y = event?.nativeEvent?.layout?.y;
+    if (typeof y === 'number' && sectionOffsets.current[key] !== y) {
+      sectionOffsets.current[key] = y;
+    }
+  };
+
+  const handleJump = (key: string) => {
+    hapticLightPress();
+    setActiveJump(key);
+    const target = jumpScrollTarget(sectionOffsets.current[key], jumpStripHeight);
+    if (target == null) return; // absent / not measured → no-op
+    scrollRef.current?.scrollTo({ y: target, animated: true });
+  };
+
+  const handleBioExpand = (expanded: boolean) => {
+    // Expansion changes the height of every section below Bio — their
+    // onLayout events re-measure the stored offsets; this state also keeps
+    // the expanded panel bottom padding in sync with the mockup.
+    setBioExpanded(expanded);
+  };
 
   return (
     <ThemedView variant="base" style={styles.container}>
-      <ScreenHeader title={resolvedName} onBack={() => navigation.goBack()} />
+      {/* ── Compact header: back · "Character" · owner pencil ── */}
+      <View
+        style={[styles.header, { paddingTop: safeTop + 4 }]}
+        testID="ai-profile-header"
+      >
+        <TouchableOpacity
+          onPress={() => {
+            hapticLightPress();
+            navigation.goBack();
+          }}
+          activeOpacity={0.75}
+          style={styles.headerBack}
+          hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
+          accessibilityRole="button"
+          accessibilityLabel="Go back"
+          testID="ai-profile-back-button"
+        >
+          <Icon
+            name="arrow-left"
+            size={22}
+            color={theme.colors.text.primary}
+          />
+        </TouchableOpacity>
+        <Text
+          style={[styles.headerTitle, { color: theme.colors.text.primary }]}
+          numberOfLines={1}
+        >
+          {t('characterTitle')}
+        </Text>
+        <View style={styles.headerSpacer} />
+        {loaded && profile && isOwner ? (
+          <TouchableOpacity
+            onPress={() => {
+              hapticLightPress();
+              handleOpenEditProfile();
+            }}
+            activeOpacity={0.75}
+            style={styles.headerEdit}
+            testID="ai-profile-edit-button"
+            accessibilityRole="button"
+            accessibilityLabel={t('aiEditProfileAndSettings')}
+          >
+            <Icon
+              name="pencil-outline"
+              size={18}
+              color={theme.colors.text.secondary}
+            />
+          </TouchableOpacity>
+        ) : null}
+      </View>
 
       <ScrollView
+        ref={scrollRef}
         style={styles.scroll}
         contentContainerStyle={[
           styles.scrollContent,
-          { paddingBottom: TAB_BAR_CONTENT_PAD + safeBottom },
+          { paddingBottom: TAB_BAR_CONTENT_PAD + safeBottom + DOCK_HEIGHT },
         ]}
         showsVerticalScrollIndicator={false}
+        stickyHeaderIndices={loaded && profile ? [1] : undefined}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
@@ -805,7 +891,11 @@ export const AIProfileScreen: React.FC = () => {
       >
         {!loaded ? (
           <View style={styles.centered}>
-            <Icon name="account-circle-outline" size={40} color={theme.colors.text.muted} />
+            <Icon
+              name="account-circle-outline"
+              size={40}
+              color={theme.colors.text.muted}
+            />
           </View>
         ) : !profile ? (
           <ThemedEmptyState
@@ -814,396 +904,156 @@ export const AIProfileScreen: React.FC = () => {
             subtitle={t('aiNotFoundHint')}
             style={styles.empty}
           />
-        ) : (
-          <>
-            {/* ── Header: name + bio left, avatar right ── */}
-            <View style={styles.header}>
-              <View style={styles.headerInfo}>
-                <ThemedText
-                  variant="primary"
-                  size={26}
-                  weight="bold"
-                  hierarchy="header"
-                  style={styles.displayName}
-                  numberOfLines={2}
-                >
-                  {resolvedName}
-                </ThemedText>
-
-                {/* Creator badge — small pill with the creator's avatar + name */}
-                {creator ? (
-                  <TouchableOpacity
-                    onPress={() => {
-                      hapticLightPress();
-                      handleOpenCreator();
-                    }}
-                    activeOpacity={0.7}
-                    style={styles.creatorBadge}
-                    testID="ai-profile-creator-badge"
-                    accessibilityRole="button"
-                    accessibilityLabel={t('aiCreatorBadge', {
-                      name: creator.creatorDisplayName,
-                    })}
-                  >
-                    <ProfileAvatar
-                      name={creator.creatorDisplayName || '?'}
-                      uri={creator.creatorAvatarUrl}
-                      size={20}
-                      showRing={false}
-                    />
-                    <ThemedText
-                      size={11}
-                      weight="medium"
-                      style={{ color: theme.colors.text.secondary }}
-                      numberOfLines={1}
-                    >
-                      {t('aiCreatorBadge', { name: creator.creatorDisplayName })}
-                    </ThemedText>
-                    <Icon
-                      name="chevron-right"
-                      size={14}
-                      color={theme.colors.text.muted}
-                    />
-                  </TouchableOpacity>
-                ) : null}
-
-                {/* Follow button — shown when the creator is NOT the current user */}
-                {creator && user?.id && creator.creatorUserId !== user.id ? (
-                  <TouchableOpacity
-                    onPress={() => {
-                      hapticLightPress();
-                      handleToggleFollowCreator();
-                    }}
-                    activeOpacity={0.7}
-                    style={[
-                      styles.followPill,
-                      followingCreator && styles.followPillActive,
-                      {
-                        backgroundColor: followingCreator
-                          ? accent + '2E'
-                          : 'rgba(255,255,255,0.06)',
-                        borderColor: followingCreator
-                          ? accent
-                          : 'rgba(255,255,255,0.15)',
-                      },
-                    ]}
-                    testID="ai-profile-follow-button"
-                    accessibilityRole="button"
-                    accessibilityLabel={
-                      followingCreator ? t('postFollowing') : t('postFollow')
-                    }
-                  >
-                    <Icon
-                      name={followingCreator ? 'check' : 'account-plus-outline'}
-                      size={13}
-                      color={followingCreator ? accent : theme.colors.text.secondary}
-                    />
-                    <ThemedText
-                      size={12}
-                      weight="medium"
-                      variant={followingCreator ? 'accent' : 'primary'}
-                    >
-                      {followingCreator ? t('postFollowing') : t('postFollow')}
-                    </ThemedText>
-                  </TouchableOpacity>
-                ) : null}
-
-                {/* Bio — clean left-aligned floating text */}
-                {bioText ? (
-                  <ThemedText
-                    variant="secondary"
-                    size={14}
-                    hierarchy="subtext"
-                    style={styles.bioText}
-                  >
-                    {bioText}
-                  </ThemedText>
-                ) : null}
-              </View>
-
-              {/* Avatar — top-right corner */}
-              <ProfileAvatar
-                name={resolvedName}
-                uri={avatarUri}
-                size={96}
-                testID="ai-profile-avatar"
+        ) : [
+          /* ── Framed dossier portrait + label tag chips ── */
+          <View key="hero" style={styles.heroSection}>
+            <DossierPortraitCard
+              name={resolvedName}
+              imageUri={avatarUri}
+              tags={tags}
+              description={bioText}
+              testID="ai-profile-avatar"
+            />
+            {tags.length > 0 ? (
+              <CharacterTagChips
+                tags={tags}
+                variant="label"
+                max={6}
+                style={styles.heroChips}
+                testID="ai-profile-tags"
+                testIDPrefix="ai-profile-tag"
               />
-            </View>
+            ) : null}
+          </View>,
 
-            {/* ── Creator-only: Edit AI Profile and Settings (before Chat) ── */}
-            {isOwner && (
-              <View style={styles.ownerRow}>
-                <TouchableOpacity
-                  onPress={() => {
-                    hapticLightPress();
-                    handleOpenEditProfile();
-                  }}
-                  activeOpacity={0.7}
-                  style={styles.ownerPill}
-                  testID="ai-profile-edit-button"
-                  accessibilityRole="button"
-                  accessibilityLabel={t('aiEditProfileAndSettings')}
+          /* ── Sticky quick-jump strip (tap to jump, no scroll-spy) ── */
+          <SectionJumpStrip
+            key="jump"
+            sections={jumpSections}
+            activeKey={activeJumpKey}
+            onJump={handleJump}
+            onLayout={(event: any) => {
+              const height = event?.nativeEvent?.layout?.height;
+              if (
+                typeof height === 'number' &&
+                height > 0 &&
+                Math.abs(height - jumpStripHeight) > 0.5
+              ) {
+                setJumpStripHeight(height);
+              }
+            }}
+          />,
+
+          /* ── Bio panel (or the owner's "Add a description" pill) ── */
+          ...(showAboutSection
+            ? [
+                <View
+                  key="about"
+                  style={styles.sectionWrap}
+                  onLayout={measureSection('about')}
                 >
-                  <Icon name="account-edit-outline" size={14} color={accent} />
-                  <ThemedText size={12} weight="medium" style={{ color: accent }}>
-                    {t('aiEditProfileAndSettings')}
-                  </ThemedText>
-                </TouchableOpacity>
-              </View>
-            )}
+                  {hasBio ? (
+                    <BioPanel
+                      style={bioExpanded ? styles.bioPanelExpanded : undefined}
+                    >
+                      <CharacterDescription
+                        text={bioText}
+                        variant="panel"
+                        leadEmphasis
+                        collapsedLines={6}
+                        showMeta
+                        name={resolvedName}
+                        testIDPrefix="ai-profile-bio"
+                        onExpandedChange={handleBioExpand}
+                      />
+                    </BioPanel>
+                  ) : (
+                    <BioPanel
+                      headTitle={t('bioTitle')}
+                      testID="ai-profile-bio-panel"
+                    >
+                      <TouchableOpacity
+                        onPress={() => {
+                          hapticLightPress();
+                          handleOpenEditProfile();
+                        }}
+                        activeOpacity={0.75}
+                        style={[
+                          styles.addDescriptionPill,
+                          {
+                            borderColor: hexToRgba(accent, 0.55),
+                            backgroundColor: hexToRgba(accent, 0.1),
+                          },
+                        ]}
+                        testID="ai-profile-add-description"
+                        accessibilityRole="button"
+                        accessibilityLabel={t('noDescriptionOwner')}
+                      >
+                        <Icon name="pencil-plus-outline" size={15} color={accent} />
+                        <Text
+                          style={[styles.addDescriptionText, { color: accent }]}
+                        >
+                          {t('noDescriptionOwner')}
+                        </Text>
+                      </TouchableOpacity>
+                    </BioPanel>
+                  )}
+                </View>,
+              ]
+            : []),
 
-            {/* ── Action row: primary Chat + Like / Save ── */}
-            <View style={styles.actionsRow}>
-              {/* Primary Chat button — full-width, purple gradient. When an ACTIVE
-                  listing resolves for this profile (Wave 1 stub linkage), the
-                  label shows the SOUL price pill + lock icon and the tap routes
-                  to the listing detail to acquire (marketplace preview lock —
-                  viewable free, chat locked until acquired; own library never
-                  locked). Otherwise it is a normal Chat button. */}
-              <TouchableOpacity
-                onPress={() => {
-                  hapticLightPress();
-                  handleChat();
-                }}
-                activeOpacity={0.85}
-                disabled={chatting}
-                style={styles.chatButton}
-                testID="ai-profile-chat-button"
-                accessibilityRole="button"
-                accessibilityLabel={t('aiChatButton')}
-              >
-                <LinearGradient
-                  colors={PURPLE_GRADIENT}
-                  start={{ x: 0, y: 0 }}
-                  end={{ x: 1, y: 1 }}
-                  style={styles.chatButtonGradient}
-                >
-                  <Icon
-                    name={listing ? 'lock-clock' : 'chat-processing'}
-                    size={18}
-                    color="#fff"
-                  />
-                  <ThemedText
-                    size={15}
-                    weight="bold"
-                    style={{ color: '#fff', letterSpacing: 0.3 }}
-                  >
-                    {listing
-                      ? `${t('market:chatPriceLabel', {
-                          price: Number.isInteger(listing.priceSouls)
-                            ? String(listing.priceSouls)
-                            : listing.priceSouls.toFixed(2),
-                        })}`
-                      : t('aiChatButton')}
-                  </ThemedText>
-                </LinearGradient>
-              </TouchableOpacity>
-
-              {/* Rounded Like button — purple gradient when liked */}
-              <TouchableOpacity
-                onPress={() => {
-                  hapticLightPress();
-                  handleToggleLike();
-                }}
-                activeOpacity={0.7}
-                style={[
-                  styles.roundButton,
-                  profileLiked && styles.roundButtonActive,
-                ]}
-                testID="ai-profile-like-button"
-                accessibilityRole="button"
-                accessibilityLabel={t('aiLike')}
-              >
-                {profileLiked ? (
-                  <LinearGradient
-                    colors={PURPLE_GRADIENT}
-                    start={{ x: 0, y: 0 }}
-                    end={{ x: 1, y: 1 }}
-                    style={styles.roundButtonGradient}
-                  >
-                    <Icon name="heart" size={22} color="#fff" />
-                  </LinearGradient>
-                ) : (
-                  <Icon
-                    name="heart-outline"
-                    size={22}
-                    color={theme.colors.text.secondary}
-                  />
-                )}
-              </TouchableOpacity>
-
-              {/* Rounded Save button */}
-              <TouchableOpacity
-                onPress={() => {
-                  hapticLightPress();
-                  handleToggleSave();
-                }}
-                activeOpacity={0.7}
-                style={[
-                  styles.roundButton,
-                  profileSaved && styles.roundButtonActive,
-                ]}
-                testID="ai-profile-save-button"
-                accessibilityRole="button"
-                accessibilityLabel={t('aiSave')}
-              >
-                <Icon
-                  name={profileSaved ? 'bookmark' : 'bookmark-outline'}
-                  size={22}
-                  color={profileSaved ? accent : theme.colors.text.secondary}
-                />
-              </TouchableOpacity>
-            </View>
-
-            {/* ── Create persona from this card (5-4 §3) ── */}
-            {profile && (
-              <TouchableOpacity
-                onPress={() => {
-                  hapticLightPress();
-                  handleCreatePersonaFromCard();
-                }}
-                activeOpacity={0.7}
-                style={[
-                  styles.fromCardPill,
-                  {
-                    backgroundColor: hexToRgba(accent, 0.12),
-                    borderColor: hexToRgba(accent, 0.3),
-                  },
-                ]}
-                testID="ai-profile-create-persona-button"
-                accessibilityRole="button"
-                accessibilityLabel={t('persona:createPersonaFromCard')}
-              >
-                <Icon name="account-edit-outline" size={15} color={accent} />
-                <ThemedText size={13} weight="medium" style={{ color: accent }}>
-                  {t('persona:createPersonaFromCard')}
-                </ThemedText>
-              </TouchableOpacity>
-            )}
-
-            {/* ── One-click "Duplicate AI" (engine duplicate parity) — the
-                copy shares this character card (LIVE link). Only for profiles
-                with a linked AI entity; persona-owned profiles never reach
-                this branch (3-2-A read guard) and the repo throws on user
-                personas as defense in depth. ── */}
-            {profile && aiEntityId && (
-              <TouchableOpacity
-                onPress={() => {
-                  hapticLightPress();
-                  handleDuplicateAI();
-                }}
-                activeOpacity={0.7}
-                disabled={duplicating}
-                style={[
-                  styles.fromCardPill,
-                  {
-                    backgroundColor: hexToRgba(accent, 0.12),
-                    borderColor: hexToRgba(accent, 0.3),
-                  },
-                ]}
-                testID="ai-profile-duplicate-button"
-                accessibilityRole="button"
-                accessibilityLabel={t('aiDuplicate')}
-              >
-                <Icon
-                  name="content-duplicate"
-                  size={15}
-                  color={accent}
-                />
-                <ThemedText size={13} weight="medium" style={{ color: accent }}>
-                  {t('aiDuplicate')}
-                </ThemedText>
-              </TouchableOpacity>
-            )}
-
-            {/* ── Entity status chip row (Q8) — disable / mute, global per entity ── */}
-            {aiEntityId && (
-              <View style={styles.entityChipRow}>
-                <TouchableOpacity
-                  onPress={() => {
-                    hapticLightPress();
-                    handleToggleEntityDisable();
-                  }}
-                  activeOpacity={0.7}
+          /* ── Gallery card ── */
+          <View
+            key="gallery"
+            style={styles.sectionWrap}
+            onLayout={measureSection('gallery')}
+          >
+            <DossierSectionCard
+              title={t('galleryTitle')}
+              meta={t('imagesCount', { count: images.length })}
+              testID="ai-profile-gallery-section"
+            >
+              {images.length === 0 ? (
+                <Text
                   style={[
-                    styles.entityChip,
-                    entityDisabled && { backgroundColor: hexToRgba(errorColor, 0.15), borderColor: errorColor },
+                    styles.emptySectionText,
+                    { color: theme.colors.text.muted },
                   ]}
-                  testID="ai-profile-disable-button"
-                  accessibilityRole="button"
-                  accessibilityLabel={entityDisabled ? t('enableEntity', { name: profile?.name ?? '' }) : t('disableEntity', { name: profile?.name ?? '' })}
                 >
-                  <Icon
-                    name={entityDisabled ? 'shield-account-outline' : 'shield-off-outline'}
-                    size={14}
-                    color={entityDisabled ? errorColor : theme.colors.text.secondary}
-                  />
-                  <ThemedText size={12} weight="medium">
-                    {entityDisabled ? t('enableEntity', { name: profile?.name ?? '' }) : t('disableEntity', { name: profile?.name ?? '' })}
-                  </ThemedText>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={() => {
-                    hapticLightPress();
-                    handleToggleEntityMute();
-                  }}
-                  activeOpacity={0.7}
-                  style={[
-                    styles.entityChip,
-                    entityMuted && { backgroundColor: hexToRgba(accent, 0.15), borderColor: accent },
-                  ]}
-                  testID="ai-profile-mute-button"
-                  accessibilityRole="button"
-                  accessibilityLabel={entityMuted ? t('unmuteEntity', { name: profile?.name ?? '' }) : t('muteEntity', { name: profile?.name ?? '' })}
-                >
-                  <Icon
-                    name={entityMuted ? 'volume-high' : 'volume-off'}
-                    size={14}
-                    color={entityMuted ? accent : theme.colors.text.secondary}
-                  />
-                  <ThemedText size={12} weight="medium">
-                    {entityMuted ? t('unmuteEntity', { name: profile?.name ?? '' }) : t('muteEntity', { name: profile?.name ?? '' })}
-                  </ThemedText>
-                </TouchableOpacity>
-              </View>
-            )}
+                  {t('aiImagesEmpty')}
+                </Text>
+              ) : (
+                <>
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={styles.galleryRow}
+                    keyboardShouldPersistTaps="handled"
+                  >
+                    {images.map(img => (
+                      <TouchableOpacity
+                        key={img.id}
+                        onPress={() => {
+                          hapticLightPress();
+                          setViewerImage(img);
+                        }}
+                        activeOpacity={0.85}
+                        style={styles.galleryTileWrap}
+                        testID={`ai-image-tile-${img.id}`}
+                        accessibilityRole="imagebutton"
+                        accessibilityLabel={img.description || resolvedName}
+                      >
+                        <GalleryTileImage
+                          profileId={profileId}
+                          image={img}
+                          style={styles.galleryTile}
+                        />
+                      </TouchableOpacity>
+                    ))}
+                  </ScrollView>
 
-            {/* ── Stats row: Likes · Chats ── */}
-            <View style={styles.statsRow}>
-              <View style={styles.statItem}>
-                <ThemedText variant="primary" size={18} weight="bold" hierarchy="header">
-                  {displayedLikes}
-                </ThemedText>
-                <ThemedText variant="muted" size={12} hierarchy="caption">
-                  {t('aiLikes')}
-                </ThemedText>
-              </View>
-              <View style={styles.statItem}>
-                <ThemedText variant="primary" size={18} weight="bold" hierarchy="header">
-                  {stats.chats}
-                </ThemedText>
-                <ThemedText variant="muted" size={12} hierarchy="caption">
-                  {t('aiChats')}
-                </ThemedText>
-              </View>
-            </View>
-
-            {/* ── Tab bar — icon-only with active underline ── */}
-            <ProfileTabs active={activeTab} onChange={setActiveTab} tabs={tabs} />
-
-            {/* ── Content ── */}
-            <View style={styles.gridContent}>
-              {activeTab === 'images' &&
-                (images.length === 0 ? (
-                  <ThemedEmptyState
-                    icon="image-multiple-outline"
-                    title={t('aiImagesEmpty')}
-                    subtitle={t('aiImagesEmptyHint')}
-                    compact
-                    style={styles.gridEmpty}
-                  />
-                ) : (
-                  <View style={styles.postsWrap}>
+                  {/* Compact per-image actions (existing like / comment behaviour) */}
+                  <View style={styles.imageActionsList}>
                     {images.map(img => {
                       const post = imagePosts[img.id] ?? {
                         liked: false,
@@ -1211,35 +1061,20 @@ export const AIProfileScreen: React.FC = () => {
                         commentCount: 0,
                       };
                       return (
-                        <View key={img.id} style={styles.postCard}>
-                          <TouchableOpacity
-                            onPress={() => {
-                              hapticLightPress();
-                              setViewerImage(img);
-                            }}
-                            activeOpacity={0.85}
-                            testID={`ai-image-tile-${img.id}`}
-                            accessibilityRole="imagebutton"
-                            accessibilityLabel={img.description || resolvedName}
+                        <View
+                          key={`actions-${img.id}`}
+                          style={styles.imageActionRow}
+                        >
+                          <Text
+                            style={[
+                              styles.imageDate,
+                              { color: theme.colors.text.muted },
+                            ]}
+                            numberOfLines={1}
                           >
-                            <GalleryTileImage
-                              profileId={profileId}
-                              image={img}
-                              style={styles.postImage}
-                            />
-                          </TouchableOpacity>
-                          {/* Date/time caption under the image */}
-                          <View style={styles.postDateRow}>
-                            <Icon
-                              name="clock-outline"
-                              size={12}
-                              color={theme.colors.text.muted}
-                            />
-                            <ThemedText variant="muted" size={11}>
-                              {formatPostDate(img.created_at)}
-                            </ThemedText>
-                          </View>
-                          <View style={styles.postActions}>
+                            {formatPostDate(img.created_at)}
+                          </Text>
+                          <View style={styles.imageActionButtons}>
                             <TouchableOpacity
                               onPress={() => {
                                 hapticLightPress();
@@ -1258,21 +1093,27 @@ export const AIProfileScreen: React.FC = () => {
                                   end={{ x: 1, y: 1 }}
                                   style={styles.postLikeGradient}
                                 >
-                                  <Icon name="heart" size={20} color="#fff" />
+                                  <Icon name="heart" size={13} color="#fff" />
                                 </LinearGradient>
                               ) : (
                                 <Icon
                                   name="heart-outline"
-                                  size={20}
+                                  size={16}
                                   color={theme.colors.text.secondary}
                                 />
                               )}
-                              <ThemedText
-                                size={12}
-                                variant={post.liked ? 'primary' : 'muted'}
+                              <Text
+                                style={[
+                                  styles.postActionCount,
+                                  {
+                                    color: post.liked
+                                      ? theme.colors.text.primary
+                                      : theme.colors.text.muted,
+                                  },
+                                ]}
                               >
                                 {post.likes}
-                              </ThemedText>
+                              </Text>
                             </TouchableOpacity>
 
                             <TouchableOpacity
@@ -1288,74 +1129,525 @@ export const AIProfileScreen: React.FC = () => {
                             >
                               <Icon
                                 name="comment-outline"
-                                size={18}
+                                size={16}
                                 color={theme.colors.text.secondary}
                               />
-                              <ThemedText size={12} variant="muted">
+                              <Text
+                                style={[
+                                  styles.postActionCount,
+                                  { color: theme.colors.text.muted },
+                                ]}
+                              >
                                 {post.commentCount}
-                              </ThemedText>
+                              </Text>
                             </TouchableOpacity>
                           </View>
                         </View>
                       );
                     })}
                   </View>
-                ))}
+                </>
+              )}
+            </DossierSectionCard>
+          </View>,
 
-              {activeTab === 'copies' &&
-                (copies.length === 0 ? (
-                  <ThemedEmptyState
-                    icon="content-copy"
-                    title={t('aiCopiesEmpty')}
-                    subtitle={t('aiCopiesEmptyHint')}
-                    compact
-                    style={styles.gridEmpty}
-                  />
-                ) : (
-                  <View style={styles.copiesWrap}>
-                    {copies.map(copy => (
-                      <TouchableOpacity
-                        key={copy.id}
-                        onPress={() => {
-                          hapticLightPress();
-                          // Updating the param re-runs useFocusEffect (the
-                          // loadProfile callback identity changes with profileId),
-                          // which reloads this screen for the chosen fork.
-                          navigation.setParams({ profileId: copy.id });
-                        }}
-                        activeOpacity={0.75}
-                        style={styles.copyRow}
-                        testID="ai-copy-row"
-                        accessibilityRole="button"
-                        accessibilityLabel={copy.name}
+          /* ── Forks card ── */
+          <View
+            key="forks"
+            style={styles.sectionWrap}
+            onLayout={measureSection('forks')}
+          >
+            <DossierSectionCard
+              title={t('forksTitle')}
+              meta={t('forksCount', { count: copies.length })}
+              testID="ai-profile-forks-section"
+            >
+              {copies.length === 0 ? (
+                <View>
+                  <Text
+                    style={[
+                      styles.emptySectionText,
+                      { color: theme.colors.text.secondary },
+                    ]}
+                  >
+                    {t('aiCopiesEmpty')}
+                  </Text>
+                  <Text
+                    style={[
+                      styles.emptySectionHint,
+                      { color: theme.colors.text.muted },
+                    ]}
+                  >
+                    {t('aiCopiesEmptyHint')}
+                  </Text>
+                </View>
+              ) : (
+                <View style={styles.copiesWrap}>
+                  {copies.map(copy => (
+                    <TouchableOpacity
+                      key={copy.id}
+                      onPress={() => {
+                        hapticLightPress();
+                        // Updating the param re-runs useFocusEffect (the
+                        // loadProfile callback identity changes with profileId),
+                        // which reloads this screen for the chosen fork.
+                        navigation.setParams({ profileId: copy.id });
+                      }}
+                      activeOpacity={0.75}
+                      style={styles.copyRow}
+                      testID="ai-copy-row"
+                      accessibilityRole="button"
+                      accessibilityLabel={copy.name}
+                    >
+                      <ProfileAvatar
+                        name={copy.name}
+                        uri={copiesAvatars[copy.id] ?? null}
+                        size={40}
+                        showRing={false}
+                      />
+                      <Text
+                        style={[styles.copyName, { color: theme.colors.text.primary }]}
+                        numberOfLines={1}
                       >
-                        <ProfileAvatar
-                          name={copy.name}
-                          uri={copiesAvatars[copy.id] ?? null}
-                          size={40}
-                          showRing={false}
-                        />
-                        <ThemedText
-                          size={14}
-                          weight="medium"
-                          numberOfLines={1}
-                          style={styles.copyName}
-                        >
-                          {copy.name}
-                        </ThemedText>
-                        <Icon
-                          name="chevron-right"
-                          size={20}
-                          color={theme.colors.text.muted}
-                        />
-                      </TouchableOpacity>
-                    ))}
+                        {copy.name}
+                      </Text>
+                      <Icon
+                        name="chevron-right"
+                        size={20}
+                        color={theme.colors.text.muted}
+                      />
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              )}
+            </DossierSectionCard>
+          </View>,
+
+          /* ── Details card: stats grid + creator row ── */
+          <View
+            key="details"
+            style={styles.sectionWrap}
+            onLayout={measureSection('details')}
+          >
+            <DossierSectionCard
+              title={t('detailsTitle')}
+              testID="ai-profile-details-section"
+            >
+              <View style={styles.statGrid}>
+                {[
+                  { key: 'likes', value: displayedLikes, label: t('aiLikes') },
+                  { key: 'chats', value: stats.chats, label: t('aiChats') },
+                  { key: 'images', value: images.length, label: t('aiImages') },
+                  { key: 'forks', value: copies.length, label: t('forksTitle') },
+                ].map(item => (
+                  <View key={item.key} style={styles.statCell}>
+                    <Text
+                      style={[
+                        styles.statValue,
+                        { color: theme.colors.text.primary },
+                      ]}
+                    >
+                      {item.value}
+                    </Text>
+                    <Text
+                      style={[
+                        styles.statLabel,
+                        { color: theme.colors.text.muted },
+                      ]}
+                    >
+                      {item.label}
+                    </Text>
                   </View>
                 ))}
-            </View>
-          </>
-        )}
+              </View>
+
+              {creator ? (
+                <>
+                  <View style={styles.divider} />
+                  <View style={styles.creatorRow}>
+                    <TouchableOpacity
+                      onPress={() => {
+                        hapticLightPress();
+                        handleOpenCreator();
+                      }}
+                      activeOpacity={0.75}
+                      style={styles.creatorIdentity}
+                      testID="ai-profile-creator-badge"
+                      accessibilityRole="button"
+                      accessibilityLabel={t('aiCreatorBadge', {
+                        name: creator.creatorDisplayName,
+                      })}
+                    >
+                      <ProfileAvatar
+                        name={creator.creatorDisplayName || '?'}
+                        uri={creator.creatorAvatarUrl}
+                        size={28}
+                        showRing={false}
+                      />
+                      <View style={styles.creatorTextWrap}>
+                        <Text
+                          style={[
+                            styles.creatorName,
+                            { color: theme.colors.text.primary },
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {t('aiCreatorBadge', {
+                            name: creator.creatorDisplayName,
+                          })}
+                        </Text>
+                        <Text
+                          style={[
+                            styles.creatorSub,
+                            { color: theme.colors.text.muted },
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {t('characterCreatorLabel')}
+                        </Text>
+                      </View>
+                    </TouchableOpacity>
+
+                    {creator && user?.id && creator.creatorUserId !== user.id ? (
+                      <TouchableOpacity
+                        onPress={() => {
+                          hapticLightPress();
+                          handleToggleFollowCreator();
+                        }}
+                        activeOpacity={0.7}
+                        style={[
+                          styles.followPill,
+                          followingCreator && styles.followPillActive,
+                          {
+                            backgroundColor: followingCreator
+                              ? accent + '2E'
+                              : 'rgba(255,255,255,0.06)',
+                            borderColor: followingCreator
+                              ? accent
+                              : hexToRgba(accent, 0.55),
+                          },
+                        ]}
+                        testID="ai-profile-follow-button"
+                        accessibilityRole="button"
+                        accessibilityLabel={
+                          followingCreator ? t('postFollowing') : t('postFollow')
+                        }
+                      >
+                        <Icon
+                          name={followingCreator ? 'check' : 'account-plus-outline'}
+                          size={13}
+                          color={
+                            followingCreator
+                              ? accent
+                              : theme.colors.text.secondary
+                          }
+                        />
+                        <Text
+                          style={[
+                            styles.followText,
+                            {
+                              color: followingCreator
+                                ? accent
+                                : theme.colors.text.secondary,
+                            },
+                          ]}
+                        >
+                          {followingCreator
+                            ? t('postFollowing')
+                            : t('postFollow')}
+                        </Text>
+                      </TouchableOpacity>
+                    ) : null}
+                  </View>
+                </>
+              ) : null}
+            </DossierSectionCard>
+          </View>,
+
+          /* ── Owner tools card (existing create-persona / duplicate / entity chips) ── */
+          <View key="owner" style={styles.sectionWrapLast}>
+            <DossierSectionCard
+              title={isOwner ? t('ownerToolsTitle') : t('toolsTitle')}
+              testID="ai-profile-tools-section"
+            >
+              <View style={styles.toolsWrap}>
+                {isOwner ? (
+                  <TouchableOpacity
+                    onPress={() => {
+                      hapticLightPress();
+                      handleOpenEditProfile();
+                    }}
+                    activeOpacity={0.75}
+                    style={[
+                      styles.toolChip,
+                      styles.toolChipPrimary,
+                      { borderColor: hexToRgba(accent, 0.55) },
+                    ]}
+                    testID="ai-profile-edit-tool"
+                    accessibilityRole="button"
+                    accessibilityLabel={t('aiEditProfileAndSettings')}
+                  >
+                    <Icon name="pencil-outline" size={14} color={accent} />
+                    <Text
+                      style={[
+                        styles.toolText,
+                        { color: theme.colors.text.primary },
+                      ]}
+                    >
+                      {t('ownerEditProfile')}
+                    </Text>
+                  </TouchableOpacity>
+                ) : null}
+
+                {profile ? (
+                  <TouchableOpacity
+                    onPress={() => {
+                      hapticLightPress();
+                      handleCreatePersonaFromCard();
+                    }}
+                    activeOpacity={0.75}
+                    style={styles.toolChip}
+                    testID="ai-profile-create-persona-button"
+                    accessibilityRole="button"
+                    accessibilityLabel={t('persona:createPersonaFromCard')}
+                  >
+                    <Icon name="account-edit-outline" size={14} color={accent} />
+                    <Text
+                      style={[
+                        styles.toolText,
+                        { color: theme.colors.text.secondary },
+                      ]}
+                    >
+                      {t('persona:createPersonaFromCard')}
+                    </Text>
+                  </TouchableOpacity>
+                ) : null}
+
+                {profile && aiEntityId ? (
+                  <TouchableOpacity
+                    onPress={() => {
+                      hapticLightPress();
+                      handleDuplicateAI();
+                    }}
+                    activeOpacity={0.75}
+                    disabled={duplicating}
+                    style={styles.toolChip}
+                    testID="ai-profile-duplicate-button"
+                    accessibilityRole="button"
+                    accessibilityLabel={t('aiDuplicate')}
+                  >
+                    <Icon name="content-duplicate" size={14} color={accent} />
+                    <Text
+                      style={[
+                        styles.toolText,
+                        { color: theme.colors.text.secondary },
+                      ]}
+                    >
+                      {t('aiDuplicate')}
+                    </Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+
+              {/* Entity status chips (Q8) — disable / mute, global per entity */}
+              {aiEntityId ? (
+                <View style={styles.entityChipRow}>
+                  <TouchableOpacity
+                    onPress={() => {
+                      hapticLightPress();
+                      handleToggleEntityDisable();
+                    }}
+                    activeOpacity={0.75}
+                    style={[
+                      styles.toolChip,
+                      entityDisabled && {
+                        backgroundColor: hexToRgba(errorColor, 0.15),
+                        borderColor: errorColor,
+                      },
+                    ]}
+                    testID="ai-profile-disable-button"
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      entityDisabled
+                        ? t('enableEntity', { name: profile?.name ?? '' })
+                        : t('disableEntity', { name: profile?.name ?? '' })
+                    }
+                  >
+                    <Icon
+                      name={
+                        entityDisabled
+                          ? 'shield-account-outline'
+                          : 'shield-off-outline'
+                      }
+                      size={14}
+                      color={
+                        entityDisabled
+                          ? errorColor
+                          : theme.colors.text.secondary
+                      }
+                    />
+                    <Text
+                      style={[
+                        styles.toolText,
+                        { color: theme.colors.text.secondary },
+                      ]}
+                    >
+                      {entityDisabled
+                        ? t('enableEntity', { name: profile?.name ?? '' })
+                        : t('disableEntity', { name: profile?.name ?? '' })}
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    onPress={() => {
+                      hapticLightPress();
+                      handleToggleEntityMute();
+                    }}
+                    activeOpacity={0.75}
+                    style={[
+                      styles.toolChip,
+                      entityMuted && {
+                        backgroundColor: hexToRgba(accent, 0.15),
+                        borderColor: accent,
+                      },
+                    ]}
+                    testID="ai-profile-mute-button"
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      entityMuted
+                        ? t('unmuteEntity', { name: profile?.name ?? '' })
+                        : t('muteEntity', { name: profile?.name ?? '' })
+                    }
+                  >
+                    <Icon
+                      name={entityMuted ? 'volume-high' : 'volume-off'}
+                      size={14}
+                      color={entityMuted ? accent : theme.colors.text.secondary}
+                    />
+                    <Text
+                      style={[
+                        styles.toolText,
+                        { color: theme.colors.text.secondary },
+                      ]}
+                    >
+                      {entityMuted
+                        ? t('unmuteEntity', { name: profile?.name ?? '' })
+                        : t('muteEntity', { name: profile?.name ?? '' })}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              ) : null}
+            </DossierSectionCard>
+          </View>,
+        ]}
       </ScrollView>
+
+      {/* ── Bottom dock: pill Chat + round Favorite / Save ── */}
+      {loaded && profile ? (
+        <LinearGradient
+          colors={[
+            'transparent',
+            hexToRgba(theme.colors.background.base, 0.86),
+            theme.colors.background.base,
+          ]}
+          locations={[0, 0.34, 0.72]}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 0, y: 1 }}
+          style={[styles.dock, { paddingBottom: 12 + safeBottom }]}
+          pointerEvents="box-none"
+          testID="ai-profile-dock"
+        >
+          <TouchableOpacity
+            onPress={() => {
+              hapticLightPress();
+              handleChat();
+            }}
+            activeOpacity={0.85}
+            disabled={chatting}
+            style={styles.dockChat}
+            testID="ai-profile-chat-button"
+            accessibilityRole="button"
+            accessibilityLabel={t('aiChatButton')}
+          >
+            <LinearGradient
+              colors={[accent, '#6a4bd0', theme.colors.accent.secondary]}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 1 }}
+              style={styles.dockChatFill}
+            >
+              <Icon
+                name={listing ? 'lock-clock' : 'chat-processing'}
+                size={19}
+                color="#fff"
+              />
+              <Text style={styles.dockChatText} numberOfLines={1}>
+                {listing
+                  ? `${t('market:chatPriceLabel', {
+                      price: Number.isInteger(listing.priceSouls)
+                        ? String(listing.priceSouls)
+                        : listing.priceSouls.toFixed(2),
+                    })}`
+                  : t('aiChatButton')}
+              </Text>
+            </LinearGradient>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            onPress={() => {
+              hapticLightPress();
+              handleToggleLike();
+            }}
+            activeOpacity={0.75}
+            style={[
+              styles.dockRound,
+              profileLiked && styles.dockRoundActive,
+            ]}
+            testID="ai-profile-like-button"
+            accessibilityRole="button"
+            accessibilityLabel={t('aiLike')}
+            accessibilityState={{ selected: profileLiked }}
+          >
+            {profileLiked ? (
+              <LinearGradient
+                colors={PURPLE_GRADIENT}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 1 }}
+                style={styles.dockRoundGradient}
+              >
+                <Icon name="heart" size={21} color="#fff" />
+              </LinearGradient>
+            ) : (
+              <Icon
+                name="heart-outline"
+                size={21}
+                color={theme.colors.text.secondary}
+              />
+            )}
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            onPress={() => {
+              hapticLightPress();
+              handleToggleSave();
+            }}
+            activeOpacity={0.75}
+            style={[
+              styles.dockRound,
+              profileSaved && styles.dockRoundActive,
+            ]}
+            testID="ai-profile-save-button"
+            accessibilityRole="button"
+            accessibilityLabel={t('aiSave')}
+            accessibilityState={{ selected: profileSaved }}
+          >
+            <Icon
+              name={profileSaved ? 'bookmark' : 'bookmark-outline'}
+              size={21}
+              color={profileSaved ? accent : theme.colors.text.secondary}
+            />
+          </TouchableOpacity>
+        </LinearGradient>
+      ) : null}
 
       {/* ── Image comment sheet ── */}
       <ImageCommentModal
@@ -1411,208 +1703,145 @@ const styles = StyleSheet.create({
   // ── Header ──
   header: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
-    justifyContent: 'space-between',
-    paddingTop: 20,
-    paddingHorizontal: 16,
-    gap: 16,
-  },
-  headerInfo: {
-    flex: 1,
-    gap: 4,
-  },
-  displayName: {
-    textAlign: 'left',
-  },
-  bioText: {
-    marginTop: 8,
-    lineHeight: 20,
-    textAlign: 'left',
-  },
-  // ── Creator badge ──
-  creatorBadge: {
-    flexDirection: 'row',
     alignItems: 'center',
-    alignSelf: 'flex-start',
-    gap: 6,
-    marginTop: 8,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(255,255,255,0.14)',
-    backgroundColor: 'rgba(255,255,255,0.05)',
-    maxWidth: '100%',
-  },
-  followPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    alignSelf: 'flex-start',
-    gap: 5,
-    marginTop: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  followPillActive: {
-    borderWidth: 1,
-  },
-  // ── Actions row ──
-  actionsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginTop: 18,
-    paddingHorizontal: 16,
-    gap: 10,
-  },
-  fromCardPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    alignSelf: 'flex-start',
-    justifyContent: 'center',
-    gap: 6,
-    marginTop: 10,
-    marginHorizontal: 16,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  chatButton: {
-    flex: 1,
-    height: 50,
-    borderRadius: 16,
-    overflow: 'hidden',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#8f3ba7',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.35,
-    shadowRadius: 22,
-    elevation: 10,
-  },
-  chatButtonGradient: {
-    flex: 1,
-    height: '100%',
-    borderRadius: 16,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-  },
-  roundButton: {
-    width: 50,
-    height: 50,
-    borderRadius: 25,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(255,255,255,0.14)',
-    backgroundColor: 'rgba(255,255,255,0.05)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    overflow: 'hidden',
-  },
-  roundButtonActive: {
-    borderColor: 'rgba(255,255,255,0.28)',
-  },
-  roundButtonGradient: {
-    width: 50,
-    height: 50,
-    borderRadius: 25,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  // ── Owner badge ──
-  ownerRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: 8,
-    marginTop: 12,
-    paddingHorizontal: 16,
-  },
-  ownerPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    alignSelf: 'flex-start',
-    gap: 5,
     paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: '#7c3aed' + '55',
-    backgroundColor: '#7c3aed' + '18',
-  },
-  // ── Stats ──
-  statsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginTop: 20,
-    paddingHorizontal: 16,
-  },
-  statItem: {
-    flex: 1,
-    alignItems: 'center',
+    paddingBottom: 6,
     gap: 2,
   },
-  // ── Grid ──
-  gridContent: {
-    paddingHorizontal: 16,
-    paddingTop: 16,
+  headerBack: {
+    width: 44,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  gridEmpty: {
-    paddingTop: 40,
+  headerTitle: {
+    fontSize: 16,
+    lineHeight: 21,
+    fontWeight: '700',
+    letterSpacing: 0.4,
+    flexShrink: 1,
   },
-  // ── Image posts ──
-  postsWrap: {
-    gap: 16,
+  headerSpacer: {
+    flex: 1,
   },
-  postCard: {
-    borderRadius: 14,
-    borderWidth: StyleSheet.hairlineWidth,
+  headerEdit: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(255,255,255,0.05)',
+    borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.10)',
-    backgroundColor: 'rgba(255,255,255,0.04)',
+  },
+  // ── Hero ──
+  heroSection: {
+    paddingHorizontal: 16,
+    paddingTop: 6,
+    paddingBottom: 2,
+  },
+  heroChips: {
+    marginTop: 10,
+    gap: 6,
+  },
+  // ── Sections ──
+  sectionWrap: {
+    paddingHorizontal: 16,
+    marginTop: 12,
+  },
+  sectionWrapLast: {
+    paddingHorizontal: 16,
+    marginTop: 12,
+    marginBottom: 16,
+  },
+  bioPanelExpanded: {
+    paddingBottom: 16,
+  },
+  addDescriptionPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 6,
+    minHeight: 44,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  addDescriptionText: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  emptySectionText: {
+    fontSize: 13,
+    lineHeight: 19,
+  },
+  emptySectionHint: {
+    marginTop: 4,
+    fontSize: 12,
+    lineHeight: 18,
+  },
+  // ── Gallery ──
+  galleryRow: {
+    gap: 8,
+    paddingVertical: 1,
+  },
+  galleryTileWrap: {
+    width: 92,
+    height: 92,
+    borderRadius: 10,
     overflow: 'hidden',
-  },
-  postImage: {
-    width: '100%',
-    aspectRatio: 1,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.16)',
     backgroundColor: 'rgba(255,255,255,0.04)',
   },
-  // Same box as `postImage` so the grid never reflows while bytes land.
+  galleryTile: {
+    width: '100%',
+    height: '100%',
+  },
+  // Same box as `galleryTile` so the row never reflows while bytes land.
   tileImageLoading: {
     alignItems: 'center',
     justifyContent: 'center',
   },
-  postDateRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
+  imageActionsList: {
+    marginTop: 10,
     gap: 4,
-    paddingHorizontal: 12,
-    paddingTop: 8,
   },
-  postActions: {
+  imageActionRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    justifyContent: 'space-between',
+    gap: 8,
+    minHeight: 34,
+  },
+  imageDate: {
+    fontSize: 11,
+    flexShrink: 1,
+  },
+  imageActionButtons: {
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: 4,
   },
   postActionBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
+    minHeight: 34,
     paddingHorizontal: 8,
     paddingVertical: 4,
     borderRadius: 999,
   },
   postLikeGradient: {
-    width: 28,
-    height: 28,
+    width: 24,
+    height: 24,
     borderRadius: 999,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  postActionCount: {
+    fontSize: 12,
   },
   // ── Forks ──
   copiesWrap: {
@@ -1631,26 +1860,179 @@ const styles = StyleSheet.create({
   },
   copyName: {
     flex: 1,
+    fontSize: 14,
+    fontWeight: '500',
   },
-  // ── Entity status chips (Q8) ──
-  entityChipRow: {
+  // ── Details ──
+  statGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 8,
-    marginTop: 4,
-    paddingHorizontal: 16,
+    gap: 10,
   },
-  entityChip: {
+  statCell: {
+    flexGrow: 1,
+    flexBasis: '46%',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 12,
+    backgroundColor: 'rgba(255,255,255,0.035)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.06)',
+  },
+  statValue: {
+    fontSize: 19,
+    lineHeight: 22,
+    fontWeight: '800',
+    letterSpacing: -0.1,
+  },
+  statLabel: {
+    marginTop: 1,
+    fontSize: 10,
+    letterSpacing: 1,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+  },
+  divider: {
+    height: 1,
+    backgroundColor: 'rgba(255,255,255,0.07)',
+    marginVertical: 12,
+  },
+  creatorRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  creatorIdentity: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    minHeight: 44,
+  },
+  creatorTextWrap: {
+    flex: 1,
+    minWidth: 0,
+  },
+  creatorName: {
+    fontSize: 13,
+    lineHeight: 17,
+    fontWeight: '700',
+  },
+  creatorSub: {
+    fontSize: 11,
+    lineHeight: 14,
+  },
+  followPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    minHeight: 32,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  followPillActive: {
+    borderWidth: 1,
+  },
+  followText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  // ── Owner tools ──
+  toolsWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 7,
+  },
+  toolChip: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+    minHeight: 36,
     paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 99,
-    borderWidth: StyleSheet.hairlineWidth,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.12)',
     backgroundColor: 'rgba(255,255,255,0.05)',
   },
+  toolChipPrimary: {
+    backgroundColor: 'rgba(143,59,167,0.22)',
+  },
+  toolText: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  entityChipRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 7,
+    marginTop: 8,
+  },
+  // ── Bottom dock ──
+  dock: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    zIndex: 12,
+    paddingTop: 16,
+    paddingHorizontal: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  dockChat: {
+    flex: 1,
+    height: 52,
+    borderRadius: 999,
+    overflow: 'hidden',
+    shadowColor: '#8f3ba7',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.42,
+    shadowRadius: 16,
+    elevation: 10,
+  },
+  dockChatFill: {
+    flex: 1,
+    height: '100%',
+    borderRadius: 999,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingHorizontal: 16,
+  },
+  dockChatText: {
+    color: '#fff',
+    fontSize: 15,
+    fontWeight: '700',
+    letterSpacing: 0.2,
+  },
+  dockRound: {
+    width: 50,
+    height: 50,
+    borderRadius: 25,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.15)',
+    backgroundColor: 'rgba(255,255,255,0.06)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  dockRoundActive: {
+    borderColor: 'rgba(255,255,255,0.28)',
+  },
+  dockRoundGradient: {
+    width: 50,
+    height: 50,
+    borderRadius: 25,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
 });
+
 
 export default AIProfileScreen;
