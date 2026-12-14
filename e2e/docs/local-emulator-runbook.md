@@ -120,11 +120,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build_sidecar_android.ps1 
 * The script defaults to `API=24` (`x86_64-linux-android24-clang`) — fine for the
   app's `minSdkVersion`.
 
-> **Known harness gap.** `scripts/build-engine-sidecar.cjs` (run by `npm run android`,
-> `preandroid`, …) invokes `build_sidecar_android.ps1` **without `-Version`** on
-> Windows, so that path always fails with *"no version supplied"* and the app is left
-> with whatever (possibly stale) `libengine.so` was in `jniLibs`. Until that is fixed,
-> run the engine script yourself (above) and copy the artifacts (next step).
+> **`scripts/build-engine-sidecar.cjs` now does this for you.** It reads the version
+> from the engine's `wails.json` (`info.productVersion`) and passes it to the engine
+> build script, so `npm run android` / `preandroid` refresh a **stamped** sidecar
+> (fixed in 2-6). Override with `ENGINE_SIDECAR_VERSION` if you deliberately want a
+> different stamp. The manual invocation above remains the fallback when you want to
+> watch the compile output.
 
 ## 5. Vendor the sidecar + build the APK (`harmony-ai-app`)
 
@@ -385,9 +386,10 @@ adb uninstall ai.soulbits.chat.dev
 1. **Execution policy** blocks `.ps1` — always `-ExecutionPolicy Bypass -File`.
 2. **Nested quoting**: `powershell -Command "…$x…"` is expanded by the caller. Use a
    wrapper `.ps1`.
-3. **`scripts/build-engine-sidecar.cjs` cannot build on Windows** (calls the engine
-   `.ps1` without `-Version`, which exits 2). Build the engine yourself; the
-   `.cjs` helper then only vendors whatever is already there.
+3. **`scripts/build-engine-sidecar.cjs` versions itself** (fixed in 2-6): it reads
+   `wails.json` `info.productVersion` and passes `-Version` to the engine script. If
+   that key is missing the helper refuses to build an unstamped sidecar and warns — set
+   `ENGINE_SIDECAR_VERSION` to override.
 4. **Stale sidecars win.** Gradle's `vendorEngineSidecar` skips an ABI whose
    `jniLibs/<abi>/libengine.so` already exists, and `build-engine-sidecar.cjs` only
    rebuilds when the *arm64* artifact is older than the newest engine source. Delete

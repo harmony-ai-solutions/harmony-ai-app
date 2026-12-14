@@ -27,6 +27,9 @@
  *
  * OVERRIDES
  *   ENGINE_SIDECAR_REBUILD=1   force a rebuild even when artifacts look fresh
+ *   ENGINE_SIDECAR_VERSION=<v> stamp this version instead of the engine's
+ *                              wails.json `info.productVersion` (the engine's
+ *                              build script REQUIRES a version)
  *   --force                    same as ENGINE_SIDECAR_REBUILD=1
  *   --quiet                    suppress progress output
  *   -PENGINE_SIDECAR_STRICT=true (gradle flag, also read here) makes a build
@@ -177,6 +180,44 @@ function hostTag() {
   return 'linux-x86_64';
 }
 
+/**
+ * Resolve the version to stamp into the sidecar.
+ *
+ * `build_sidecar_android.ps1` / `.sh` require it (they refuse to build an
+ * UNSTAMPED artifact, exit 2). The single source is the engine's own
+ * `wails.json` — the value the runbook uses — because the build script rewrites
+ * `wails.json` + `versioninfo.json` from it: passing the value already there
+ * makes the stamp a no-op and leaves the engine tree clean.
+ *
+ * Override: `ENGINE_SIDECAR_VERSION`. Returns null when nothing usable is found
+ * (caller warns and skips the build instead of shipping an unstamped sidecar).
+ */
+function readEngineVersion(engineRoot) {
+  const override = (process.env.ENGINE_SIDECAR_VERSION || '').trim();
+  if (override) return override;
+
+  let wails;
+  try {
+    wails = JSON.parse(fs.readFileSync(path.join(engineRoot, 'wails.json'), 'utf8'));
+  } catch {
+    return null;
+  }
+  // `info.productVersion` is the field the stamping helper owns; the others are
+  // fallbacks for an older/edited wails.json ("Soulbits Engine v0.4.31-dev",
+  // "soulbits-engine-v0.4.31-dev").
+  const candidates = [
+    wails && wails.info && wails.info.productVersion,
+    wails && wails.outputfilename,
+    wails && wails.name,
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate !== 'string') continue;
+    const match = candidate.match(/v?\d[A-Za-z0-9._+-]*/);
+    if (match) return match[0];
+  }
+  return null;
+}
+
 /** Fallback cross-compile loop if the engine ships no build script. */
 function buildWithNdk(engineRoot) {
   const ndk = findNdk();
@@ -225,25 +266,38 @@ function buildEngine(engineRoot) {
   const sh = path.join(engineRoot, 'build_sidecar_android.sh');
   const ps1 = path.join(engineRoot, 'build_sidecar_android.ps1');
 
+  // Both engine scripts REQUIRE the version (no version → exit 2, no artifact).
+  // Without this argument the documented entry point (`npm run android` →
+  // preandroid) never refreshed the sidecar and silently shipped a stale
+  // libengine.so (O-1).
+  const version = readEngineVersion(engineRoot);
+  if (!version) {
+    warn(
+      'engine version not found (wails.json info.productVersion is missing); refusing to build an ' +
+        'UNSTAMPED engine sidecar. Set ENGINE_SIDECAR_VERSION to override.',
+    );
+    return false;
+  }
+
   if (isWindows() && fs.existsSync(ps1)) {
-    log('building engine sidecar via build_sidecar_android.ps1 …');
+    log(`building engine sidecar via build_sidecar_android.ps1 (version ${version}) …`);
     const res = spawnSync(
       'powershell.exe',
-      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ps1],
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ps1, '-Version', version],
       { cwd: engineRoot, stdio: 'inherit' },
     );
     return res.status === 0;
   }
   if (fs.existsSync(sh)) {
-    log('building engine sidecar via build_sidecar_android.sh …');
-    const res = spawnSync('bash', [sh], { cwd: engineRoot, stdio: 'inherit' });
+    log(`building engine sidecar via build_sidecar_android.sh (version ${version}) …`);
+    const res = spawnSync('bash', [sh, version], { cwd: engineRoot, stdio: 'inherit' });
     if (res.status === 0) return true;
     warn('build_sidecar_android.sh failed; trying the NDK fallback …');
   } else if (fs.existsSync(ps1)) {
-    log('building engine sidecar via build_sidecar_android.ps1 …');
+    log(`building engine sidecar via build_sidecar_android.ps1 (version ${version}) …`);
     const res = spawnSync(
       'powershell.exe',
-      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ps1],
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ps1, '-Version', version],
       { cwd: engineRoot, stdio: 'inherit' },
     );
     return res.status === 0;
@@ -314,4 +368,11 @@ function main() {
   return 0;
 }
 
-process.exit(main());
+// ── entry point ────────────────────────────────────────────────────────────
+// Exported for verification harnesses (the script itself is not part of the
+// jest projects); requiring it must NOT run a build.
+module.exports = { main, readEngineVersion, buildEngine };
+
+if (require.main === module) {
+  process.exit(main());
+}
