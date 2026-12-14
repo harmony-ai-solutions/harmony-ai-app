@@ -159,8 +159,20 @@
  * (`GET /api/avatar/entities/:id/state`) is an app-facing read route outside
  * the canonical fixture manifest (it answers live cognition state, not a
  * stored row), so it is exercised by the avatar service tests instead.
+ *
+ * 1.14.0 → 1.15.0 (avatar feature, authored-opening selection, 2026-12-14): the
+ * eventserver accepts a new event, `SELECT_GREETING` — see the engine's
+ * `docs/Events-API.md` §SELECT_GREETING and the pilot record 2-2b. It seeds an
+ * AUTHORED opening (`first_mes` or `alternate_greetings[n-1]`) or none (`-1`)
+ * into the current interaction (replace-in-place) or into a new one (restart),
+ * with no model call. **Spec-only for the REST surface**: no path, endpoint
+ * manifest entry or shared fixture payload changed — the app's coordinated
+ * change is this constant plus the fixture mirror (and the new
+ * `EntitySessionService.selectGreeting` dispatch). The event is emitted over
+ * the existing entity WebSocket like `GENERATE_GREETING` /
+ * `START_NEW_SCENARIO`, so it carries no manifest row.
  */
-export const ENGINE_CONTRACT_VERSION = '1.14.0';
+export const ENGINE_CONTRACT_VERSION = '1.15.0';
 
 /** Outcome of a contract-version comparison. */
 export interface ContractVersionCheck {
