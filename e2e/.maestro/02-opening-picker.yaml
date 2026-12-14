@@ -4,10 +4,16 @@
 # WHAT IT ASSERTS
 #   1. A genuinely NEW conversation with a card that carries alternate openings
 #      raises the chat-start picker once (the default opening was just
-#      auto-delivered by INIT_ENTITY).
-#   2. Picking the 8th opening ("After the Battle", engine greeting_index 7 —
+#      auto-delivered by INIT_ENTITY and is readable in the user POV).
+#   2. The picker footer ("Keep the default opening" / Cancel) is visible inside
+#      the safe area while the 9-row option list scrolls.
+#   3. Picking the 8th opening ("After the Battle", engine greeting_index 7 —
 #      the card's 7th alternate) applies it: the transcript's greeting bubble is
 #      that opening and is marked "Opening 7 · After the Battle".
+#   4. "Restart from opening…" on the greeting-only (unused) chat shows the D19
+#      unused-chat copy ("Replace the opening?" / "This chat has no messages
+#      yet, so the chosen opening simply replaces the current one." / button
+#      "Replace opening").
 #
 # PRECONDITIONS (the flow does NOT create them)
 #   - The dev APK is installed (`adb install -r e2e/app-debug.apk`).
@@ -23,9 +29,9 @@
 #       <re-import both cards via the engine API — runbook §9b>
 #   - Device: the AVD is 1080x2400 (Medium_Phone_2).
 #
-# STATUS: committed, NOT yet executed. The emulator is owned by agent STG-1;
-# this flow may run only after
-#   .current_work/avatar-feature/draconia-pilot/3-1-StageBringUp.md exists.
+# STATUS: updated for the greeting-POV fix (engine UX-6-E) + D19 copy + the
+# scrollable picker footer. May run only against a build that contains those
+# fixes; it never clears app data.
 
 appId: ai.soulbits.chat.dev
 
@@ -87,6 +93,10 @@ appId: ai.soulbits.chat.dev
 
 - takeScreenshot: opening-picker-visible
 
+# The footer stays pinned inside the safe area (owner finding: Cancel used to
+# sit behind the gesture bar).
+- assertVisible: "Keep the default opening"
+
 # Pick the 8th authored opening (index 7 = alternate_greetings[6]).
 # scrollUntilVisible: the sheet's row list scrolls on small viewports.
 - scrollUntilVisible:
@@ -94,6 +104,9 @@ appId: ai.soulbits.chat.dev
       id: "opening-option-7"
     direction: DOWN
     timeout: 10000
+
+# Footer still pinned after scrolling the list.
+- assertVisible: "Keep the default opening"
 
 - tapOn:
     id: "opening-option-7"
@@ -112,3 +125,48 @@ appId: ai.soulbits.chat.dev
     id: "opening-option-7"
 
 - takeScreenshot: opening-picker-applied
+
+# ── D19 unused-chat confirm copy on "Restart from opening…" ─────────────────
+- tapOn:
+    id: "chat-entity-menu-button"
+
+- extendedWaitUntil:
+    label: "Entity menu shows Restart from opening"
+    visible:
+      id: "chat-restart-from-opening"
+    timeout: 10000
+
+- tapOn:
+    id: "chat-restart-from-opening"
+
+- extendedWaitUntil:
+    label: "Opening sheet opens (restart mode)"
+    visible:
+      id: "opening-picker-scroll"
+    timeout: 10000
+
+- scrollUntilVisible:
+    element:
+      id: "opening-option-1"
+    direction: DOWN
+    timeout: 10000
+
+- tapOn:
+    id: "opening-option-1"
+
+# The chat holds only the greeting → unused-chat copy (D19).
+- extendedWaitUntil:
+    label: "Unused-chat replace confirm appears"
+    visible: "Replace the opening\\?"
+    timeout: 10000
+
+- assertVisible: "This chat has no messages yet, so the chosen opening simply replaces the current one\\."
+- assertVisible: "Replace opening"
+- takeScreenshot: opening-replace-confirm
+
+# Dismiss the alert + sheet (nothing dispatched).
+- pressKey: Back
+- waitForAnimationToEnd:
+    timeout: 3000
+- tapOn:
+    id: "opening-picker-dismiss"
