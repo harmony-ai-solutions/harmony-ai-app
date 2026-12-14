@@ -165,7 +165,54 @@ export function shouldRevealEmptyChat(
   hasFirstMes: boolean | null,
   messageCount: number,
 ): boolean {
-  return !loading && hasFirstMes === false && messageCount === 0;
+  // Robust to "0 rows" (2-2c §7.1 step 1): once the initial message query has
+  // settled AND the INIT_ENTITY signal is known (true OR false), an empty
+  // transcript must open on the truthful empty state — never hang on the
+  // splash. A `has_first_mes=true` with zero rows can happen when the greeting
+  // is pending or unreadable (wrong POV / read race); waiting for content
+  // forever strands the first-ever chat. While the signal is still unknown
+  // (null — INIT in flight) the splash still holds (a greeting may arrive).
+  return !loading && hasFirstMes !== null && messageCount === 0;
+}
+
+/**
+ * D19: a conversation is "used" once its loaded transcript holds anything
+ * other than a greeting (0 rows or greeting-only = an unused chat whose opening
+ * can simply be swapped/removed in place). Used from the loaded transcript only.
+ */
+export function isTranscriptUsed(
+  messages: Pick<ConversationMessage, 'message_type'>[],
+): boolean {
+  return messages.some(message => message.message_type !== 'greeting');
+}
+
+/**
+ * Empty-transcript hint gate (F4 + the 0-row splash release). Besides the
+ * classic `has_first_mes=false` hint, a revealed transcript that is empty while
+ * the engine reported `has_first_mes=true` (greeting pending/unreadable) must
+ * still show a truthful empty state rather than a blank screen.
+ */
+export function resolveEmptyTranscriptHintKey({
+  loading,
+  hasFirstMes,
+  messageCount,
+  authoredGreeting,
+}: {
+  loading: boolean;
+  hasFirstMes: boolean | null;
+  messageCount: number;
+  authoredGreeting: boolean;
+}): EmptyChatHintKey | null {
+  const resolved = resolveEmptyChatHintKey({
+    hasFirstMes,
+    messageCount,
+    authoredGreeting,
+  });
+  if (resolved) return resolved;
+  if (!loading && hasFirstMes === true && messageCount === 0) {
+    return authoredGreeting ? 'greetingAlreadyShownHint' : 'noGreetingHint';
+  }
+  return null;
 }
 
 /**
@@ -972,6 +1019,9 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
         return;
       }
 
+      // UX-4-A: a refetch is an authoritative re-read — any stale "typing…"
+      // indicator from before a background/resume must not survive it.
+      setIsTyping(false);
       const existingMessages = await getRecentConversationMessages(
         ownEntityId,
         participantKey,
@@ -1127,6 +1177,11 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
           // 4-3 (D36): the session started — clear any terminal-failure state
           // (a retry succeeded; the error card must make way for the chat).
           setSessionFailed(null);
+          // UX-4-A: on session (re-)start (fresh INIT or resume) re-read the
+          // message window — a reply generated while backgrounded is already
+          // an engine-authored row with no live event to chase.
+          setIsTyping(false);
+          void loadMessagesAndTimestamp();
         }
       }
     };
@@ -1135,7 +1190,7 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
     return () => {
       EntitySessionService.off('session:started', handleSessionStarted);
     };
-  }, [ownEntityId, participantIds]);
+  }, [ownEntityId, participantIds, loadMessagesAndTimestamp]);
 
   // Session lifecycle – stop session only when the screen unmounts
   useEffect(() => {
@@ -1314,11 +1369,19 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
       const state = nextState as string;
       if (state !== 'active' && state !== 'foreground') return;
       rearmSessionIfNeeded();
+      // UX-4-A: the engine authors replies while the app is backgrounded
+      // (counterpart POV copy) with no WS event attached. Returning to the
+      // foreground must re-read the message window and drop any stuck
+      // "typing…" indicator.
+      setIsTyping(false);
+      void loadMessagesAndTimestamp();
     });
     return () => {
       subscription?.remove?.();
     };
-  }, [rearmSessionIfNeeded]);
+    // loadMessagesAndTimestamp is a stable useCallback keyed on route/participant
+    // facts; rearmSessionIfNeeded stays unchanged (its HIGH-impact identity guard).
+  }, [rearmSessionIfNeeded, loadMessagesAndTimestamp]);
 
   // Listen for new messages and typing indicator
   useEffect(() => {
@@ -1423,6 +1486,16 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
       }
     };
 
+    // UX-4-A: the session was suspended/closed (app background teardown,
+    // deliberate stop) — a "typing…" bubble left over from before must not
+    // stick on screen.
+    const handleSessionStopped = (stoppedInteractionId: string) => {
+      if (stoppedInteractionId === currentInteractionIdRef.current) {
+        setIsTyping(false);
+        setIsRecording(false);
+      }
+    };
+
     EntitySessionService.on('message:received', handleNewMessage);
     EntitySessionService.on('message:edited', handleIncomingMessageEdit);
     EntitySessionService.on('typing:indicator', handleTyping);
@@ -1432,6 +1505,7 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
       handleTranscriptionCompleted,
     );
     EntitySessionService.on('transcription:failed', handleTranscriptionFailed);
+    EntitySessionService.on('session:stopped', handleSessionStopped);
 
     return () => {
       EntitySessionService.off('message:received', handleNewMessage);
@@ -1446,6 +1520,7 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
         'transcription:failed',
         handleTranscriptionFailed,
       );
+      EntitySessionService.off('session:stopped', handleSessionStopped);
     };
   }, [routeInteractionId, ownEntityId, participantKey]);
 
@@ -1513,6 +1588,10 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
       }
 
       log.error(`Session error for ${currentInteractionIdRef.current}:`, error);
+      // UX-4-A: a closed/failed session can never complete the pending turn —
+      // never leave a stuck "typing…" indicator behind it.
+      setIsTyping(false);
+      setIsRecording(false);
 
       // Q8/A3 — a DISABLED AI partner is a terminal state. The engine refuses
       // INIT_ENTITY with `entity_disabled`; the app surfaces the honest
@@ -2845,14 +2924,23 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
   // the authored AlternateGreetingSwiper (first_mes + alternate_greetings from
   // the profile JSON column). No local first_mes, no optimistic placeholder,
   // no reconciliation.
+  //
+  // D19/D20: a restart-from-opening keeps earlier messages and appends the new
+  // opening as the LAST message — the live opening is therefore the NEWEST
+  // partner greeting row (older greetings stay as earlier history), and its
+  // marker/label resolves from that row.
   const { greetingMessage, isGreetingOpening } = useMemo(() => {
-    const idx = messages.findIndex(
-      m => m.message_type === 'greeting' && isPartnerMessage(m, ownEntityId),
-    );
-    const found = idx === -1 ? null : messages[idx];
+    let found: ConversationMessage | null = null;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (m.message_type === 'greeting' && isPartnerMessage(m, ownEntityId)) {
+        found = m;
+        break;
+      }
+    }
     return {
       greetingMessage: found,
-      isGreetingOpening: found !== null && messages[0]?.id === found.id,
+      isGreetingOpening: found !== null,
     };
   }, [messages, ownEntityId]);
 
@@ -2870,12 +2958,13 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
   // already delivered in an earlier conversation for this character × persona".
   const emptyChatHintKey = useMemo(
     () =>
-      resolveEmptyChatHintKey({
+      resolveEmptyTranscriptHintKey({
+        loading,
         hasFirstMes,
         messageCount: messagesWithDivider.length,
         authoredGreeting: hasAuthoredGreeting(partnerProfile),
       }),
-    [hasFirstMes, messagesWithDivider.length, partnerProfile],
+    [loading, hasFirstMes, messagesWithDivider.length, partnerProfile],
   );
 
   // {{char}} → profile nickname || profile name || entity alias (D21-8: the
@@ -2981,6 +3070,7 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
         return;
       }
 
+      const wasUsed = isTranscriptUsed(messages);
       setOpeningApplying(true);
       try {
         const result = await EntitySessionService.selectGreeting({
@@ -2988,6 +3078,16 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
           targetEntityId: ownEntityId,
           greetingIndex: index,
         });
+
+        // D19: the app decides unused vs used from the loaded transcript, but
+        // the engine's actual `replaced_in_place` flag is authoritative — log
+        // a disagreement and trust the flag for every reconciliation step.
+        const expectedInPlace = !wasUsed;
+        if (result.replacedInPlace !== expectedInPlace) {
+          log.warn(
+            `SELECT_GREETING: app transcript says ${wasUsed ? 'used' : 'unused'} (expected replaced_in_place=${expectedInPlace}) but engine reported replaced_in_place=${result.replacedInPlace} — trusting the engine flag (interaction ${result.interactionId})`,
+          );
+        }
 
         if (
           !result.replacedInPlace &&
@@ -3000,7 +3100,14 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
           currentInteractionIdRef.current = result.interactionId;
         }
 
-        if (index === NO_OPENING_INDEX) {
+        // A removal inside the SAME interaction emits no event (and the old
+        // greeting row is gone) → drop it locally. A RESTART (new interaction)
+        // never touches earlier messages: the reload below keeps the whole
+        // transcript, including any earlier greeting (D19/D20).
+        const removedInPlace =
+          index === NO_OPENING_INDEX && result.replacedInPlace;
+
+        if (removedInPlace) {
           setHasFirstMes(false);
           setMessages(prev => prev.filter(m => m.message_type !== 'greeting'));
         }
@@ -3011,25 +3118,43 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
             participantKey,
             MESSAGES_PAGE_SIZE,
           );
-          const reconciled =
-            index === NO_OPENING_INDEX
-              ? updatedMessages.filter(m => m.message_type !== 'greeting')
-              : updatedMessages;
+          const reconciled = removedInPlace
+            ? updatedMessages.filter(m => m.message_type !== 'greeting')
+            : updatedMessages;
           setMessages(reconciled);
           loadedMessagesRef.current = reconciled;
 
-          // Claim "an opening is live" only when the reload actually shows the
-          // greeting row. A conversation read can legitimately return zero rows
-          // for a greeting (it is written on the PARTNER's POV); claiming
-          // `hasFirstMes = true` then suppresses the empty-chat hint and leaves
-          // a silent blank screen. Keep the truthful hint instead.
-          if (index !== NO_OPENING_INDEX) {
+          // Claim "an opening is live" only when the reload actually shows a
+          // greeting row. A conversation read can legitimately return zero
+          // rows for a greeting (old engines wrote the greeting to the
+          // PARTNER's POV only); claiming `hasFirstMes = true` then suppresses
+          // the empty-chat hint and leaves a silent blank screen. Keep the
+          // truthful hint instead.
+          if (removedInPlace) {
+            setHasFirstMes(false);
+          } else {
             setHasFirstMes(
               reconciled.some(m => m.message_type === 'greeting'),
             );
           }
-        } else if (index !== NO_OPENING_INDEX) {
-          setHasFirstMes(true);
+
+          // D20: after the interaction swap + reload, keep the transcript
+          // scrolled to the (new) last message — earlier messages stay above,
+          // the new opening is at the bottom. Reuse the UX-2a settle pin so
+          // late image/row growth does not strand the viewport mid-history.
+          if (reconciled.length > 0) {
+            isNearBottom.current = true;
+            settleUntilRef.current = Date.now() + INITIAL_SCROLL_SETTLE_MS;
+            requestAnimationFrame(() => {
+              flatListRef.current?.scrollToEnd({ animated: false });
+            });
+          }
+        } else {
+          setHasFirstMes(
+            index === NO_OPENING_INDEX && result.replacedInPlace
+              ? false
+              : true,
+          );
         }
 
         setOpeningPickerMode(null);
@@ -3047,6 +3172,7 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
       openingOptions,
       participantKey,
       showOpeningApplyFailed,
+      messages,
     ],
   );
 
@@ -3058,14 +3184,38 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
         void performSelectGreeting(index);
         return;
       }
+      const noOpening = index === NO_OPENING_INDEX;
+      const used = isTranscriptUsed(messages);
+      // D19: exact owner-approved copy — say what will actually happen.
+      // The chat list is keyed by character (one thread per pair), so the old
+      // "current one stays in the list" claim was wrong.
+      const title = !used
+        ? noOpening
+          ? t('scenario:openingConfirmRemoveTitle')
+          : t('scenario:openingConfirmReplaceTitle')
+        : t('scenario:openingConfirmRestartTitle');
+      const body = !used
+        ? noOpening
+          ? t('scenario:openingConfirmRemoveBody')
+          : t('scenario:openingConfirmReplaceBody')
+        : noOpening
+          ? t('scenario:openingConfirmRestartNoOpeningBody', { name: charName })
+          : t('scenario:openingConfirmRestartBody', { name: charName });
+      const confirmAction = !used
+        ? noOpening
+          ? t('scenario:openingConfirmStartNoOpeningAction')
+          : t('scenario:openingConfirmReplaceAction')
+        : noOpening
+          ? t('scenario:openingConfirmStartNoOpeningAction')
+          : t('scenario:openingConfirmStartAction');
       showAlert(
-        t('scenario:openingRestartConfirmTitle'),
-        t('scenario:openingRestartConfirmBody'),
+        title,
+        body,
         [
           { text: t('common:cancel'), style: 'cancel' },
           {
-            text: t('scenario:openingRestartConfirm'),
-            style: 'destructive',
+            text: confirmAction,
+            style: 'default',
             onPress: () => {
               void performSelectGreeting(index);
             },
@@ -3074,7 +3224,15 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
         { icon: 'restart' },
       );
     },
-    [openingApplying, openingPickerMode, performSelectGreeting, showAlert, t],
+    [
+      openingApplying,
+      openingPickerMode,
+      performSelectGreeting,
+      showAlert,
+      t,
+      messages,
+      charName,
+    ],
   );
 
   const dismissOpeningPicker = useCallback(() => {

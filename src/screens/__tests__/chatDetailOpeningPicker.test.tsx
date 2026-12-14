@@ -1,4 +1,4 @@
-/**
+﻿/**
  * ChatDetailScreen — authored-opening picker (contract 1.15.0, SELECT_GREETING).
  *
  * Verifies:
@@ -68,10 +68,11 @@ jest.mock('@react-navigation/native', () => {
   };
 });
 
+const mockLogWarn = jest.fn();
 jest.mock('../../utils/logger', () => ({
   createLogger: () => ({
     info: jest.fn(),
-    warn: jest.fn(),
+    warn: (...args: any[]) => mockLogWarn(...args),
     error: jest.fn(),
     debug: jest.fn(),
   }),
@@ -570,11 +571,11 @@ describe('ChatDetailScreen — authored-opening picker (SELECT_GREETING)', () =>
     expect((EntitySessionService as any).selectGreeting).not.toHaveBeenCalled();
     expect(mockShowAlert).toHaveBeenCalledTimes(1);
     const [title, body, buttons] = mockShowAlert.mock.calls[0];
-    expect(title).toBe('scenario:openingRestartConfirmTitle');
-    expect(body).toBe('scenario:openingRestartConfirmBody');
+    expect(title).toBe('scenario:openingConfirmRestartTitle');
+    expect(body).toBe('scenario:openingConfirmRestartBody');
 
-    const confirm = buttons.find((b: any) => b.style === 'destructive');
-    expect(confirm.text).toBe('scenario:openingRestartConfirm');
+    const confirm = buttons.find((b: any) => b.style !== 'cancel');
+    expect(confirm.text).toBe('scenario:openingConfirmStartAction');
 
     await act(async () => {
       confirm.onPress();
@@ -585,4 +586,223 @@ describe('ChatDetailScreen — authored-opening picker (SELECT_GREETING)', () =>
       greetingIndex: 7,
     });
   });
+
+  it('unused chat (greeting only) restart copy: "Replace the opening?" / "Replace opening"', async () => {
+    getRecentConversationMessages.mockResolvedValue([makeGreetingMsg()]);
+    const utils = await renderScreen();
+    await emitSessionStarted(true);
+    await act(async () => {});
+
+    await act(async () => {
+      fireEvent.press(utils.getByTestId('chat-entity-menu-button'));
+    });
+    await act(async () => {
+      fireEvent.press(utils.getByTestId('chat-restart-from-opening'));
+    });
+    const sheet = utils.getByTestId('greeting-picker-sheet');
+    await act(async () => {
+      sheet.props.onSelect(7);
+    });
+
+    const [title, body, buttons] = mockShowAlert.mock.calls[0];
+    expect(title).toBe('scenario:openingConfirmReplaceTitle');
+    expect(body).toBe('scenario:openingConfirmReplaceBody');
+    const confirm = buttons.find((b: any) => b.style !== 'cancel');
+    expect(confirm.text).toBe('scenario:openingConfirmReplaceAction');
+  });
+
+  it('unused chat + no opening copy: "Remove the opening?" / "Start without an opening"', async () => {
+    getRecentConversationMessages.mockResolvedValue([makeGreetingMsg()]);
+    const utils = await renderScreen();
+    await emitSessionStarted(true);
+    await act(async () => {});
+
+    await act(async () => {
+      fireEvent.press(utils.getByTestId('chat-entity-menu-button'));
+    });
+    await act(async () => {
+      fireEvent.press(utils.getByTestId('chat-restart-from-opening'));
+    });
+    const sheet = utils.getByTestId('greeting-picker-sheet');
+    await act(async () => {
+      sheet.props.onSelect(-1);
+    });
+
+    const [title, body, buttons] = mockShowAlert.mock.calls[0];
+    expect(title).toBe('scenario:openingConfirmRemoveTitle');
+    expect(body).toBe('scenario:openingConfirmRemoveBody');
+    const confirm = buttons.find((b: any) => b.style !== 'cancel');
+    expect(confirm.text).toBe('scenario:openingConfirmStartNoOpeningAction');
+  });
+
+  it('used chat restart keeps earlier messages and appends the new opening (D19/D20)', async () => {
+    const earlier = [
+      makeGreetingMsg(),
+      {
+        ...makeGreetingMsg(),
+        id: 'msg-user',
+        sender_entity_id: ownEntityId,
+        message_type: 'text',
+        content: 'Hi!',
+      },
+    ];
+    getRecentConversationMessages.mockResolvedValue(earlier);
+    const utils = await renderScreen();
+    await emitSessionStarted(false);
+    await act(async () => {});
+
+    await act(async () => {
+      fireEvent.press(utils.getByTestId('chat-entity-menu-button'));
+    });
+    await act(async () => {
+      fireEvent.press(utils.getByTestId('chat-restart-from-opening'));
+    });
+    const sheet = utils.getByTestId('greeting-picker-sheet');
+    expect(sheet.props.selectedIndex).toBe(0);
+    await act(async () => {
+      sheet.props.onSelect(7);
+    });
+
+    const [title, body, buttons] = mockShowAlert.mock.calls[0];
+    expect(title).toBe('scenario:openingConfirmRestartTitle');
+    expect(body).toBe('scenario:openingConfirmRestartBody');
+    const confirm = buttons.find((b: any) => b.style !== 'cancel');
+    expect(confirm.text).toBe('scenario:openingConfirmStartAction');
+
+    // Engine Behaviour B: new interaction seeded with the opening; earlier
+    // rows stay in the transcript above the appended greeting row.
+    (EntitySessionService as any).selectGreeting.mockResolvedValue({
+      greeting: ALTERNATES[6],
+      interactionId: 'ix-new',
+      greetingIndex: 7,
+      replacedInPlace: false,
+    });
+    const newGreeting = {
+      ...makeGreetingMsg(ALTERNATES[6]),
+      id: 'msg-greeting-new',
+      interaction_id: 'ix-new',
+    };
+    getRecentConversationMessages.mockResolvedValue([
+      ...earlier,
+      newGreeting,
+    ]);
+
+    await act(async () => {
+      confirm.onPress();
+    });
+    await act(async () => {});
+
+    expect((EntitySessionService as any).selectGreeting).toHaveBeenCalledWith({
+      entityId: partnerEntityId,
+      targetEntityId: ownEntityId,
+      greetingIndex: 7,
+    });
+    // The live opening marker resolves from the NEWEST greeting row.
+    expect(utils.getByTestId('greeting-swiper-mock').props.activeLabel).toBe(
+      'scenario:openingIndexed · After the Battle',
+    );
+    // No app/engine disagreement was logged (both agree: used → restart).
+    expect(mockLogWarn).not.toHaveBeenCalledWith(
+      expect.stringContaining('SELECT_GREETING: app transcript'),
+    );
+  });
+
+  it('used chat + no opening restart keeps earlier messages (does not filter earlier greeting)', async () => {
+    const earlier = [
+      makeGreetingMsg(),
+      {
+        ...makeGreetingMsg(),
+        id: 'msg-user',
+        sender_entity_id: ownEntityId,
+        message_type: 'text',
+        content: 'Hi!',
+      },
+    ];
+    getRecentConversationMessages.mockResolvedValue(earlier);
+    const utils = await renderScreen();
+    await emitSessionStarted(false);
+    await act(async () => {});
+
+    await act(async () => {
+      fireEvent.press(utils.getByTestId('chat-entity-menu-button'));
+    });
+    await act(async () => {
+      fireEvent.press(utils.getByTestId('chat-restart-from-opening'));
+    });
+    const sheet = utils.getByTestId('greeting-picker-sheet');
+    await act(async () => {
+      sheet.props.onSelect(-1);
+    });
+
+    const [title, body, buttons] = mockShowAlert.mock.calls[0];
+    expect(title).toBe('scenario:openingConfirmRestartTitle');
+    expect(body).toBe('scenario:openingConfirmRestartNoOpeningBody');
+    const confirm = buttons.find((b: any) => b.style !== 'cancel');
+    expect(confirm.text).toBe('scenario:openingConfirmStartNoOpeningAction');
+
+    (EntitySessionService as any).selectGreeting.mockResolvedValue({
+      greeting: '',
+      interactionId: 'ix-new-empty',
+      greetingIndex: -1,
+      replacedInPlace: false,
+    });
+    // Earlier messages untouched — the reload still carries all of them.
+    getRecentConversationMessages.mockResolvedValue(earlier);
+
+    await act(async () => {
+      confirm.onPress();
+    });
+    await act(async () => {});
+
+    // The earlier conversation (incl. its greeting) is still rendered.
+    expect(utils.getByTestId('greeting-swiper-mock')).toBeTruthy();
+    expect(utils.getByTestId('greeting-picker-sheet').props.open).toBe(false);
+  });
+
+  it('trusts the engine replaced_in_place flag and logs when it disagrees with the transcript', async () => {
+    // App sees greeting-only (unused) but engine restarts (replacedInPlace=false).
+    getRecentConversationMessages.mockResolvedValue([makeGreetingMsg()]);
+    const utils = await renderScreen();
+    await emitSessionStarted(true);
+    await act(async () => {});
+
+    await act(async () => {
+      fireEvent.press(utils.getByTestId('chat-entity-menu-button'));
+    });
+    await act(async () => {
+      fireEvent.press(utils.getByTestId('chat-restart-from-opening'));
+    });
+    const sheet = utils.getByTestId('greeting-picker-sheet');
+    await act(async () => {
+      sheet.props.onSelect(7);
+    });
+    const buttons = mockShowAlert.mock.calls[0][2];
+    const confirm = buttons.find((b: any) => b.style !== 'cancel');
+
+    (EntitySessionService as any).selectGreeting.mockResolvedValue({
+      greeting: ALTERNATES[6],
+      interactionId: 'ix-engine-restart',
+      greetingIndex: 7,
+      replacedInPlace: false,
+    });
+    getRecentConversationMessages.mockResolvedValue([
+      makeGreetingMsg(ALTERNATES[6]),
+    ]);
+
+    await act(async () => {
+      confirm.onPress();
+    });
+    await act(async () => {});
+    expect(mockLogWarn).toHaveBeenCalledWith(
+      expect.stringContaining('replaced_in_place=false'),
+    )
+    // Trusts the flag: the reloaded opening is rendered and the sheet closed.
+    expect(utils.getByTestId('greeting-swiper-mock').props.activeLabel).toBe(
+      'scenario:openingIndexed · After the Battle',
+    );
+    expect(utils.getByTestId('greeting-picker-sheet').props.open).toBe(false);
+  });
 });
+
+
+

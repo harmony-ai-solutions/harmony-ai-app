@@ -8,7 +8,9 @@
 import {
   buildGreetingSwipes,
   hasAuthoredGreeting,
+  isTranscriptUsed,
   resolveEmptyChatHintKey,
+  resolveEmptyTranscriptHintKey,
   shouldRevealEmptyChat,
   shouldShowEmptyChatHint,
 } from '../ChatDetailScreen';
@@ -37,18 +39,99 @@ describe('shouldRevealEmptyChat (empty-chat splash reveal gate)', () => {
     expect(shouldRevealEmptyChat(false, false, 0)).toBe(true);
   });
 
-  it('holds the splash while the INIT_ENTITY signal is unknown (null)', () => {
-    expect(shouldRevealEmptyChat(false, null, 0)).toBe(false);
-    expect(shouldRevealEmptyChat(true, false, 0)).toBe(false);
+  it('ALSO reveals for has_first_mes=true with zero rows (robust to 0 rows, 2-2c §7.1)', () => {
+    // A greeting was promised but the transcript is empty (read race / wrong
+    // POV): the splash must release to the truthful empty state, never hang.
+    expect(shouldRevealEmptyChat(false, true, 0)).toBe(true);
   });
 
-  it('holds the splash while a greeting is pending (has_first_mes=true)', () => {
-    expect(shouldRevealEmptyChat(false, true, 0)).toBe(false);
+  it('holds the splash while the INIT_ENTITY signal is unknown (null / still loading)', () => {
+    expect(shouldRevealEmptyChat(false, null, 0)).toBe(false);
+    expect(shouldRevealEmptyChat(true, false, 0)).toBe(false);
+    expect(shouldRevealEmptyChat(true, true, 0)).toBe(false);
   });
 
   it('never fires for non-empty chats (the content reveal owns those)', () => {
     expect(shouldRevealEmptyChat(false, false, 1)).toBe(false);
     expect(shouldRevealEmptyChat(false, true, 3)).toBe(false);
+  });
+});
+
+describe('isTranscriptUsed (D19 unused vs used)', () => {
+  it('treats an empty chat and a greeting-only transcript as unused', () => {
+    expect(isTranscriptUsed([])).toBe(false);
+    expect(
+      isTranscriptUsed([{ message_type: 'greeting' } as any]),
+    ).toBe(false);
+  });
+
+  it('treats any non-greeting row as used', () => {
+    expect(
+      isTranscriptUsed([
+        { message_type: 'greeting' },
+        { message_type: 'text' },
+      ] as any),
+    ).toBe(true);
+    expect(isTranscriptUsed([{ message_type: 'audio' } as any])).toBe(true);
+  });
+});
+
+describe('resolveEmptyTranscriptHintKey (truthful empty state at 0 rows)', () => {
+  it('keeps the classic hint when has_first_mes=false and zero rows', () => {
+    expect(
+      resolveEmptyTranscriptHintKey({
+        loading: false,
+        hasFirstMes: false,
+        messageCount: 0,
+        authoredGreeting: true,
+      }),
+    ).toBe('greetingAlreadyShownHint');
+  });
+
+  it('shows a truthful hint for a revealed empty transcript with has_first_mes=true', () => {
+    expect(
+      resolveEmptyTranscriptHintKey({
+        loading: false,
+        hasFirstMes: true,
+        messageCount: 0,
+        authoredGreeting: true,
+      }),
+    ).toBe('greetingAlreadyShownHint');
+    expect(
+      resolveEmptyTranscriptHintKey({
+        loading: false,
+        hasFirstMes: true,
+        messageCount: 0,
+        authoredGreeting: false,
+      }),
+    ).toBe('noGreetingHint');
+  });
+
+  it('shows nothing while loading, unknown, or non-empty', () => {
+    expect(
+      resolveEmptyTranscriptHintKey({
+        loading: true,
+        hasFirstMes: true,
+        messageCount: 0,
+        authoredGreeting: true,
+      }),
+    ).toBeNull();
+    expect(
+      resolveEmptyTranscriptHintKey({
+        loading: false,
+        hasFirstMes: null,
+        messageCount: 0,
+        authoredGreeting: true,
+      }),
+    ).toBeNull();
+    expect(
+      resolveEmptyTranscriptHintKey({
+        loading: false,
+        hasFirstMes: true,
+        messageCount: 2,
+        authoredGreeting: true,
+      }),
+    ).toBeNull();
   });
 });
 

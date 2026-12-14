@@ -1,4 +1,4 @@
-/**
+﻿/**
  * ChatDetailScreen — empty-chat splash reveal (regression).
  *
  * Bug: the data-driven splash reveal required `messages.length > 0`. For a
@@ -12,7 +12,7 @@
  * unrevealed, gone once revealed.
  */
 import React from 'react';
-import { act, fireEvent, render } from '@testing-library/react-native';
+import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import { ChatDetailScreen } from '../ChatDetailScreen';
 import EntitySessionService from '../../services/EntitySessionService';
 
@@ -325,7 +325,7 @@ describe('ChatDetailScreen — empty-chat splash reveal', () => {
   // loadMessagesAndTimestamp). Both phases assert splash PRESENCE, which is
   // deterministic in this harness; the known-empty REVEAL decision itself is
   // covered pure by shouldRevealEmptyChat tests in chatDetailGreetingGate.test.
-  it('holds the splash while the signal is unknown and while a greeting is pending', async () => {
+  it('holds the splash while the signal is unknown, but releases at 0 rows once known (true or false)', async () => {
     // 1. No has_first_mes signal (INIT_ENTITY still in flight) → splash holds.
     (EntitySessionService as any).getInteractionSession.mockReturnValue(null);
     const first = await render(
@@ -338,8 +338,9 @@ describe('ChatDetailScreen — empty-chat splash reveal', () => {
     expect(first.queryByTestId('empty-chat-cta-pill')).toBeNull();
     first.unmount();
 
-    // 2. has_first_mes=true with zero messages → the greeting WILL arrive
-    //    (persisted engine-side, §1-10) → the splash keeps hiding the flash.
+    // 2. has_first_mes=true with zero rows → the splash MUST release to the
+    //    truthful empty state (0-row robustness, 2-2c §7.1 step 1): an empty
+    //    transcript can never strand the first-ever chat on the splash.
     (EntitySessionService as any).getInteractionSession.mockReturnValue({
       hasFirstMes: true,
     } as any);
@@ -348,9 +349,13 @@ describe('ChatDetailScreen — empty-chat splash reveal', () => {
     );
     await act(async () => {
       await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
     });
-    expect(second.getByTestId('chat-detail-splash')).toBeTruthy();
-    expect(second.queryByTestId('empty-chat-cta-pill')).toBeNull();
+    await waitFor(() => {
+      expect(second.queryByTestId('chat-detail-splash')).toBeNull();
+    });
     second.unmount();
   });
 });
+
