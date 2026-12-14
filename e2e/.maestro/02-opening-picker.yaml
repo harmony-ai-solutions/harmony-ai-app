@@ -10,9 +10,9 @@
 #   3. Picking the 8th opening ("After the Battle", engine greeting_index 7 —
 #      the card's 7th alternate) opens the D25 preview panel (second panel with
 #      the opening label/tag + full text, Back and Confirm); confirming
-#      ("Replace opening" on an unused chat) applies it: the transcript's
-#      greeting bubble is that opening and is marked "Opening 7 · After the
-#      Battle".
+#      ("Start with this opening" in the chat-start picker) applies it: the
+#      transcript's greeting bubble is that opening and is marked "Opening 7 ·
+#      After the Battle".
 #   4. "Restart from opening…" on the greeting-only (unused) chat shows the D25
 #      preview panel with the D19 unused-chat copy ("Replace the opening?" /
 #      "This chat has no messages yet, so the chosen opening simply replaces
@@ -124,7 +124,11 @@ appId: ai.soulbits.chat.dev
 
 - assertVisible: "After the Battle"
 - assertVisible: "May 1998.*"
-- assertVisible: "Replace opening"
+# Chat-start picker (first mode) copy: the brand-new chat starts with the
+# chosen opening — not "Replace the opening?".
+- assertVisible: "Start with this opening\\?"
+- assertVisible: "This chat has no messages yet, so it starts with the opening you choose\\."
+- assertVisible: "Start with this opening"
 - takeScreenshot: opening-preview-panel
 
 - tapOn:

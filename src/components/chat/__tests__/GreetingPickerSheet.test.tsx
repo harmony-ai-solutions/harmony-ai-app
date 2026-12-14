@@ -319,7 +319,7 @@ describe('GreetingPickerSheet — D25 preview panel (replaces native confirm)', 
     );
   });
 
-  it('also previews + confirms in the chat-start picker (first mode)', async () => {
+  it('chat-start picker (first mode): "Start with this opening?" copy', async () => {
     const { getByTestId } = await render(
       <GreetingPickerSheet {...baseProps} mode="first" used={false} />,
     );
@@ -327,11 +327,46 @@ describe('GreetingPickerSheet — D25 preview panel (replaces native confirm)', 
     expect(getByTestId('opening-picker-preview-label').props.children).toBe(
       'openingIndexed',
     );
+    expect(getByTestId('opening-picker-preview-title').props.children).toBe(
+      'openingConfirmFirstTitle',
+    );
+    expect(getByTestId('opening-picker-preview-explanation').props.children).toBe(
+      'openingConfirmFirstBody',
+    );
     expect(getByTestId('opening-picker-confirm-label').props.children).toBe(
-      'openingConfirmReplaceAction',
+      'openingConfirmFirstAction',
     );
     await fireEvent.press(getByTestId('opening-picker-confirm'));
     expect(baseProps.onSelect).toHaveBeenCalledWith(1);
+  });
+
+  it('chat-start picker (first mode) + no opening keeps "Start without an opening"', async () => {
+    const { getByTestId } = await render(
+      <GreetingPickerSheet {...baseProps} mode="first" used={false} />,
+    );
+    await fireEvent.press(getByTestId('opening-option--1'));
+    expect(getByTestId('opening-picker-preview-title').props.children).toBe(
+      'openingConfirmRemoveTitle',
+    );
+    expect(getByTestId('opening-picker-preview-explanation').props.children).toBe(
+      'openingConfirmRemoveBody',
+    );
+    expect(getByTestId('opening-picker-confirm-label').props.children).toBe(
+      'openingConfirmStartNoOpeningAction',
+    );
+  });
+
+  it('preview Back is a ≥48 dp touch target with the accessibility label "Back"', async () => {
+    const { getByTestId } = await render(
+      <GreetingPickerSheet {...baseProps} mode="first" />,
+    );
+    await fireEvent.press(getByTestId('opening-option-2'));
+    const back = getByTestId('opening-picker-preview-back');
+    expect(back.props.accessibilityLabel).toBe('common:back');
+    const style = StyleSheet.flatten(back.props.style);
+    expect(style.minHeight).toBeGreaterThanOrEqual(48);
+    expect(style.minWidth).toBeGreaterThanOrEqual(48);
+    expect(style.alignSelf).toBe('flex-start');
   });
 });
 

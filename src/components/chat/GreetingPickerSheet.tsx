@@ -199,25 +199,44 @@ export const GreetingPickerSheet: React.FC<GreetingPickerSheetProps> = ({
     previewOption && !previewNoOpening
       ? resolveMacros(previewOption.text, characterName, userName)
       : '';
-  const confirmTitle = !used
+  // Copy by MODE + transcript state:
+  //  - `first` (chat-start picker on a brand-new chat): "Start with this
+  //    opening?" (owner decision — the chat has no messages yet);
+  //  - `restart` on an unused chat: "Replace the opening?" (D19);
+  //  - `restart` on a used chat: "Start from this opening?" (D19);
+  //  - the "Start without an opening" row always keeps its own action label.
+  const isFirstMode = mode === 'first';
+  const confirmTitle = isFirstMode
     ? previewNoOpening
       ? t('openingConfirmRemoveTitle')
-      : t('openingConfirmReplaceTitle')
-    : t('openingConfirmRestartTitle');
-  const confirmBody = !used
+      : t('openingConfirmFirstTitle')
+    : !used
+      ? previewNoOpening
+        ? t('openingConfirmRemoveTitle')
+        : t('openingConfirmReplaceTitle')
+      : t('openingConfirmRestartTitle');
+  const confirmBody = isFirstMode
     ? previewNoOpening
       ? t('openingConfirmRemoveBody')
-      : t('openingConfirmReplaceBody')
-    : previewNoOpening
-      ? t('openingConfirmRestartNoOpeningBody', { name: characterName })
-      : t('openingConfirmRestartBody', { name: characterName });
-  const confirmLabel = !used
+      : t('openingConfirmFirstBody')
+    : !used
+      ? previewNoOpening
+        ? t('openingConfirmRemoveBody')
+        : t('openingConfirmReplaceBody')
+      : previewNoOpening
+        ? t('openingConfirmRestartNoOpeningBody', { name: characterName })
+        : t('openingConfirmRestartBody', { name: characterName });
+  const confirmLabel = isFirstMode
     ? previewNoOpening
       ? t('openingConfirmStartNoOpeningAction')
-      : t('openingConfirmReplaceAction')
-    : previewNoOpening
-      ? t('openingConfirmStartNoOpeningAction')
-      : t('openingConfirmStartAction');
+      : t('openingConfirmFirstAction')
+    : !used
+      ? previewNoOpening
+        ? t('openingConfirmStartNoOpeningAction')
+        : t('openingConfirmReplaceAction')
+      : previewNoOpening
+        ? t('openingConfirmStartNoOpeningAction')
+        : t('openingConfirmStartAction');
 
   return (
     <Portal>
@@ -534,7 +553,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     alignSelf: 'flex-start',
-    minHeight: 44,
+    // ≥48 dp touch target on both axes (Android accessibility minimum; was
+    // 44 dp tall). Flush-left and the box IS the touchable — no hitSlop.
+    minHeight: 48,
+    minWidth: 48,
     paddingLeft: 10,
     paddingRight: 16,
     marginTop: 4,
