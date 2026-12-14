@@ -1,5 +1,11 @@
 import React from 'react';
-import { ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
+import {
+  ScrollView,
+  StyleSheet,
+  TouchableOpacity,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import { Modal, Portal } from 'react-native-paper';
 import LinearGradient from 'react-native-linear-gradient';
 import { useTranslation } from 'react-i18next';
@@ -58,6 +64,12 @@ export const GreetingPickerSheet: React.FC<GreetingPickerSheetProps> = ({
   const { theme } = useAppTheme();
   const { t } = useTranslation('scenario');
   const { bottom } = useSafeAreaInsets();
+  const { height: windowHeight } = useWindowDimensions();
+  // Bounded height on OUR shell (not only the Modal container): the option
+  // ScrollView can only shrink against a definite parent max height. 86% of
+  // the window keeps the sheet clear of the status bar and inside the bottom
+  // safe area on both normal and compact screens.
+  const sheetMaxHeight = Math.max(240, Math.round(windowHeight * 0.86));
 
   if (!theme) return null;
   // Render nothing (and mount no paper Portal/Modal) while closed — screens
@@ -148,7 +160,10 @@ export const GreetingPickerSheet: React.FC<GreetingPickerSheetProps> = ({
         contentContainerStyle={styles.sheet}
         testID="opening-picker-sheet"
       >
-        <View style={styles.sheetShell}>
+        <View
+          style={[styles.sheetShell, { maxHeight: sheetMaxHeight }]}
+          testID="opening-picker-shell"
+        >
           <LinearGradient
             colors={[theme.colors.background.elevated, theme.colors.background.surface]}
             start={{ x: 0, y: 0 }}
@@ -258,7 +273,6 @@ const styles = StyleSheet.create({
   },
   sheet: {
     backgroundColor: 'transparent',
-    maxHeight: '88%',
   },
   sheetShell: {
     borderRadius: 20,

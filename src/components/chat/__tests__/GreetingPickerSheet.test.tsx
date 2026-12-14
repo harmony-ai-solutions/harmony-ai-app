@@ -153,8 +153,12 @@ describe('GreetingPickerSheet — scrollable list + pinned footer', () => {
     expect(scrollStyle.flexShrink).toBe(1);
     expect(scrollStyle.flexGrow).toBe(0);
 
-    const sheet = getByTestId('opening-picker-sheet');
-    expect(StyleSheet.flatten(sheet.props.contentContainerStyle).maxHeight).toBe('88%');
+    // The bounded max height lives on OUR shell (not only the Modal container):
+    // a numeric maxHeight gives the ScrollView a definite parent to shrink
+    // against. RN's default test window is 750×1334 → 86% = 1147.
+    const shellStyle = StyleSheet.flatten(getByTestId('opening-picker-shell').props.style);
+    expect(typeof shellStyle.maxHeight).toBe('number');
+    expect(shellStyle.maxHeight).toBe(Math.round(1334 * 0.86));
 
     // Footer reserves the bottom safe-area inset (24) + 12 px of padding so the
     // Cancel/Keep button sits above the gesture bar.
