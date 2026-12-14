@@ -1,0 +1,203 @@
+﻿/**
+ * GreetingPickerSheet — structure/render tests.
+ *
+ * Owner device finding: on the 1080×2400 screen the sheet filled the viewport,
+ * the 9 opening rows + scenario block pushed the footer ("Keep the default
+ * opening" / "Cancel") behind the gesture bar. The option list must scroll
+ * inside the sheet's maxHeight while the footer stays pinned inside the safe
+ * area (bottom inset), on normal and compact screens alike.
+ */
+import React from 'react';
+import { StyleSheet } from 'react-native';
+import { fireEvent, render, within } from '@testing-library/react-native';
+import { GreetingPickerSheet } from '../GreetingPickerSheet';
+
+jest.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
+
+jest.mock('react-native-safe-area-context', () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 24, left: 0, right: 0 }),
+}));
+
+jest.mock('../../../contexts/ThemeContext', () => ({
+  useAppTheme: () => ({
+    theme: {
+      colors: {
+        accent: { primary: '#7c3aed', secondary: '#a78bfa', primaryHover: '#6d28d9' },
+        background: { base: '#0f0f1a', surface: '#151d30', elevated: '#1e1e2e' },
+        border: { default: '#333333' },
+        text: { primary: '#ffffff', secondary: '#cccccc', muted: '#aaaaaa' },
+      },
+    },
+  }),
+}));
+
+jest.mock('react-native-linear-gradient', () => {
+  const React = require('react');
+  const { View } = require('react-native');
+  return ({ children, style, ...props }: any) =>
+    React.createElement(View, { style, ...props }, children);
+});
+
+jest.mock('../../themed/ThemedText', () => {
+  const React = require('react');
+  const { Text } = require('react-native');
+  return {
+    __esModule: true,
+    ThemedText: ({ children, style, ...props }: any) =>
+      React.createElement(Text, { style, ...props }, children),
+  };
+});
+
+jest.mock('../../themed/ThemedButton', () => {
+  const React = require('react');
+  const { View, Text } = require('react-native');
+  return {
+    __esModule: true,
+    ThemedButton: ({ label, onPress, disabled, testID, ...props }: any) =>
+      React.createElement(
+        View,
+        {
+          onPress: () => onPress(),
+          accessibilityState: { disabled: !!disabled },
+          testID,
+          accessibilityRole: 'button',
+          ...props,
+        },
+        React.createElement(Text, { testID: `${testID}-label` }, label),
+      ),
+  };
+});
+
+jest.mock('react-native-paper', () => {
+  const React = require('react');
+  const { View } = require('react-native');
+  return {
+    __esModule: true,
+    Provider: ({ children }: any) => children,
+    Portal: ({ children }: any) => React.createElement(View, null, children),
+    Modal: ({ children, ...props }: any) =>
+      props.visible
+        ? React.createElement(
+            View,
+            {
+              visible: props.visible,
+              style: props.style,
+              contentContainerStyle: props.contentContainerStyle,
+              testID: props.testID,
+            },
+            children,
+          )
+        : null,
+  };
+});
+
+const OPTIONS = [
+  { index: 0, kind: 'default', text: 'First opening', position: null },
+  ...[1, 2, 3, 4, 5, 6, 7].map(n => ({
+    index: n,
+    kind: 'alternate',
+    text: `Alternate ${n}`,
+    position: n,
+  })),
+  { index: -1, kind: 'none', text: '', position: null },
+] as any[];
+
+const baseProps = {
+  open: true,
+  mode: 'restart' as const,
+  characterName: 'Draconia Malfoy',
+  scenario: 'The story takes place during the Hogwarts years.',
+  options: OPTIONS,
+  selectedIndex: 0,
+  busy: false,
+  onSelect: jest.fn(),
+  onDismiss: jest.fn(),
+};
+
+describe('GreetingPickerSheet — scrollable list + pinned footer', () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  it('renders nothing while closed', async () => {
+    const { queryByTestId } = await render(
+      <GreetingPickerSheet {...baseProps} open={false} />,
+    );
+    expect(queryByTestId('opening-picker-sheet')).toBeNull();
+  });
+
+  it('keeps all 9 rows + scenario inside the scroll region and the footer OUTSIDE it', async () => {
+    const { getByTestId } = await render(<GreetingPickerSheet {...baseProps} />);
+
+    const scroll = getByTestId('opening-picker-scroll');
+    // Every option row and the scenario block live in the scrollable list.
+    for (const index of [0, 1, 2, 3, 4, 5, 6, 7, -1]) {
+      expect(within(scroll).getByTestId(`opening-option-${index}`)).toBeTruthy();
+    }
+    expect(within(scroll).getByTestId('opening-picker-scenario')).toBeTruthy();
+
+    // The footer (Keep/Cancel) is a SIBLING of the ScrollView so it can never
+    // scroll out of the viewport or be clipped by the list content.
+    const footer = getByTestId('opening-picker-footer');
+    expect(within(scroll).queryByTestId('opening-picker-dismiss')).toBeNull();
+    expect(within(footer).getByTestId('opening-picker-dismiss')).toBeTruthy();
+    expect(
+      within(footer).getByTestId('opening-picker-dismiss-label').props.children,
+    ).toBe('common:cancel');
+  });
+
+  it('lets the option list shrink inside the sheet maxHeight (flexShrink: 1)', async () => {
+    const { getByTestId } = await render(<GreetingPickerSheet {...baseProps} />);
+
+    const scrollStyle = StyleSheet.flatten(getByTestId('opening-picker-scroll').props.style);
+    expect(scrollStyle.flexShrink).toBe(1);
+    expect(scrollStyle.flexGrow).toBe(0);
+
+    const sheet = getByTestId('opening-picker-sheet');
+    expect(StyleSheet.flatten(sheet.props.contentContainerStyle).maxHeight).toBe('88%');
+
+    // Footer reserves the bottom safe-area inset (24) + 12 px of padding so the
+    // Cancel/Keep button sits above the gesture bar.
+    const footerStyle = StyleSheet.flatten(getByTestId('opening-picker-footer').props.style);
+    expect(footerStyle.paddingBottom).toBe(36);
+    expect(footerStyle.flexShrink).toBe(0);
+  });
+
+  it('keeps the footer visible on a compact window (short viewport)', async () => {
+    // Compact 720×1280 emulator window: the sheet's maxHeight (88% ≈ 1126 px)
+    // is smaller than header + 9 rows + scenario + footer (~1500 px). The
+    // ScrollView is the only shrinkable child (flexShrink 1) and the footer is
+    // not shrinkable (flexShrink 0), so the footer stays inside the sheet.
+    const { getByTestId } = await render(
+            <GreetingPickerSheet
+        {...baseProps}
+        mode="first"
+        options={OPTIONS}
+      />,
+    );
+
+    const footer = getByTestId('opening-picker-footer');
+    expect(
+      within(footer).getByTestId('opening-picker-dismiss-label').props.children,
+    ).toBe('openingPickerKeepDefault');
+    const scrollStyle = StyleSheet.flatten(getByTestId('opening-picker-scroll').props.style);
+    expect(scrollStyle.flexShrink).toBe(1);
+  });
+
+  it('forwards row selection and dismissal (busy disables the footer)', async () => {
+    const { getByTestId, rerender } = await render(<GreetingPickerSheet {...baseProps} />);
+    await fireEvent.press(getByTestId('opening-option-7'));
+    expect(baseProps.onSelect).toHaveBeenCalledWith(7);
+    await fireEvent.press(getByTestId('opening-picker-dismiss'));
+    expect(baseProps.onDismiss).toHaveBeenCalledTimes(1);
+
+    await rerender(<GreetingPickerSheet {...baseProps} busy />);
+    expect(
+      getByTestId('opening-picker-dismiss').props.accessibilityState.disabled,
+    ).toBe(true);
+    expect(getByTestId('opening-picker-busy')).toBeTruthy();
+  });
+});
+
+
+

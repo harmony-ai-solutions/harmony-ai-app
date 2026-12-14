@@ -193,6 +193,7 @@ export const GreetingPickerSheet: React.FC<GreetingPickerSheetProps> = ({
             style={styles.scroll}
             contentContainerStyle={styles.scrollContent}
             keyboardShouldPersistTaps="handled"
+            testID="opening-picker-scroll"
           >
             {options.map(renderRow)}
 
@@ -219,7 +220,10 @@ export const GreetingPickerSheet: React.FC<GreetingPickerSheetProps> = ({
             ) : null}
           </ScrollView>
 
-          <View style={[styles.footer, { paddingBottom: bottom + 12 }]}>
+          <View
+            style={[styles.footer, { paddingBottom: bottom + 12 }]}
+            testID="opening-picker-footer"
+          >
             {busy ? (
               <ThemedText
                 variant="muted"
@@ -287,7 +291,11 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   scroll: {
+    // Shrink inside the sheet's maxHeight so the footer (Keep/Cancel) stays
+    // pinned inside the safe area on compact screens (9 rows + scenario exceed
+    // the viewport; without flexShrink the ScrollView overflows and clips it).
     flexGrow: 0,
+    flexShrink: 1,
   },
   scrollContent: {
     paddingHorizontal: 16,
@@ -330,6 +338,7 @@ const styles = StyleSheet.create({
   footer: {
     paddingHorizontal: 16,
     paddingTop: 4,
+    flexShrink: 0,
   },
   busy: {
     textAlign: 'center',
