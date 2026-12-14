@@ -137,10 +137,7 @@ export const DossierPortraitCard: React.FC<DossierPortraitCardProps> = ({
                 style={styles.eyebrowDiamond}
               />
               <Text
-                style={[
-                  styles.eyebrowText,
-                  { color: theme.colors.accent.primaryHover ?? accent },
-                ]}
+                style={[styles.eyebrowText, styles.plateOverPhotoEyebrow]}
                 numberOfLines={1}
               >
                 {eyebrow}
@@ -148,7 +145,7 @@ export const DossierPortraitCard: React.FC<DossierPortraitCardProps> = ({
             </View>
           ) : null}
           <Text
-            style={[styles.plateName, { color: theme.colors.text.primary }]}
+            style={[styles.plateName, styles.plateOverPhotoText]}
             numberOfLines={2}
             testID="ai-profile-name"
           >
@@ -156,7 +153,7 @@ export const DossierPortraitCard: React.FC<DossierPortraitCardProps> = ({
           </Text>
           {showTagline ? (
             <Text
-              style={[styles.plateTagline, { color: theme.colors.text.secondary }]}
+              style={[styles.plateTagline, styles.plateOverPhotoTagline]}
               numberOfLines={1}
               ellipsizeMode="tail"
               testID="ai-profile-tagline"
@@ -464,6 +461,17 @@ const styles = StyleSheet.create({
     letterSpacing: 1.8,
     fontWeight: '800',
     textTransform: 'uppercase',
+  },
+  // The name plate is always dark glass over the photo, so its text stays
+  // light on both dark and light themes (mockup over-photo colours).
+  plateOverPhotoText: {
+    color: '#f8f6fd',
+  },
+  plateOverPhotoEyebrow: {
+    color: '#e2bff3',
+  },
+  plateOverPhotoTagline: {
+    color: '#cfc8e2',
   },
   plateName: {
     marginTop: 3,

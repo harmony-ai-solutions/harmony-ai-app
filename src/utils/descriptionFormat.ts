@@ -263,11 +263,15 @@ function isListLikeBlock(lines: string[]): boolean {
  * Split raw description text into display paragraphs.
  *
  * 1. Normalise text and split on blank lines (`/\n\s*\n/`).
- * 2. A block containing a single newline or longer than ~420 chars is
- *    re-split on sentence boundaries and grouped into 2–4 sentence / 280–420
- *    char paragraphs. Never splits inside a sentence or inside quotes;
+ * 2. Multi-paragraph descriptions keep the author's paragraph breaks — both
+ *    blank lines and single newlines between paragraphs (Draconia's stored
+ *    description mixes both and stays 10 paragraphs even though several
+ *    exceed 420 chars). A wall with no blank lines (a single block) is
+ *    re-split when it contains a single newline or exceeds ~420 chars, on
+ *    sentence boundaries, then grouped into 2–4 sentence / 280–420 char
+ *    paragraphs. Never splits inside a sentence or inside quotes;
  *    abbreviations and initials are ignored.
- * 3. List-like blocks keep their author line breaks.
+ * 3. List-like lines keep their author line breaks.
  */
 export function splitParagraphs(
   raw: string | null | undefined,
@@ -294,7 +298,19 @@ export function splitParagraphs(
       continue;
     }
 
-    if (block.length <= PARAGRAPH_MAX_CHARS && !hasSingleNewline) {
+    // Multi-paragraph descriptions: the author already separated paragraphs
+    // (blank line or single newline — Draconia uses both) → preserve them.
+    if (blocks.length > 1) {
+      if (hasSingleNewline) {
+        out.push(...lines.map(line => collapseInlineWhitespace(line)));
+      } else {
+        out.push(collapseInlineWhitespace(block));
+      }
+      continue;
+    }
+
+    // A single block (no blank lines) is either short prose or a wall.
+    if (!hasSingleNewline && block.length <= PARAGRAPH_MAX_CHARS) {
       out.push(collapseInlineWhitespace(block));
       continue;
     }

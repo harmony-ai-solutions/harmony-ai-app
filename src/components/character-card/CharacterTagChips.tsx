@@ -120,7 +120,14 @@ export const CharacterTagChips: React.FC<CharacterTagChipsProps> = ({
   };
 
   return (
-    <View style={[styles.row, style]} testID={testID}>
+    <View
+      style={[
+        styles.row,
+        variant === 'compact' ? styles.rowCompact : null,
+        style,
+      ]}
+      testID={testID}
+    >
       {visible.map(renderChip)}
       {moreCount > 0 ? (
         <View
@@ -150,6 +157,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
   },
+  rowCompact: {
+    flexWrap: 'nowrap',
+    overflow: 'hidden',
+    gap: 4,
+  },
   chip: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -174,6 +186,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 6,
     paddingVertical: 2,
     borderRadius: 6,
+    flexShrink: 1,
+    minWidth: 0,
+    overflow: 'hidden',
   },
   chipText: {
     fontWeight: '600',
@@ -189,8 +204,11 @@ const styles = StyleSheet.create({
   chipTextCompact: {
     fontSize: 10,
     letterSpacing: 0.1,
+    flexShrink: 1,
   },
-  moreChip: {},
+  moreChip: {
+    flexShrink: 0,
+  },
 });
 
 export default CharacterTagChips;

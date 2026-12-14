@@ -124,7 +124,20 @@ describe('descriptionFormat — splitParagraphs / restoreParagraphs', () => {
     expect(restored[0].startsWith('Aurelia Vance is a wandering')).toBe(true);
   });
 
-  it('re-splits a block containing a single newline', () => {
+  it('preserves long author paragraphs separated by blank lines (Draconia stays 10 paragraphs)', () => {
+    const longParagraph =
+      'Draconia Malfoy is Lucius and Narcissa Malfoy\'s only child. ' +
+      'She grew up with money, servants, old names, and the quiet assumption that a Malfoy should enter any room already knowing where she belongs in it. '.repeat(
+        3,
+      );
+    expect(longParagraph.length).toBeGreaterThan(420);
+    const second =
+      'She is pale and sharp-featured, with green eyes and platinum-blonde hair that is carefully kept and grows long through adolescence.';
+    const result = splitParagraphs(`${longParagraph}\n\n${second}`);
+    expect(result).toEqual([longParagraph.trim(), second]);
+  });
+
+  it('re-splits a single-block wall containing a single newline', () => {
     const text =
       'First sentence here.\nSecond sentence here. Third sentence here. Fourth sentence here.';
     const result = splitParagraphs(text);
@@ -134,6 +147,16 @@ describe('descriptionFormat — splitParagraphs / restoreParagraphs', () => {
     );
     // The single newline is not preserved as a raw line break.
     expect(result.every(p => !p.includes('\n'))).toBe(true);
+  });
+
+  it('preserves single-newline paragraph breaks when blank lines exist too', () => {
+    const text =
+      'Paragraph one sentence one. Paragraph one sentence two.\nParagraph two sentence one.\n\nParagraph three sentence one.';
+    expect(splitParagraphs(text)).toEqual([
+      'Paragraph one sentence one. Paragraph one sentence two.',
+      'Paragraph two sentence one.',
+      'Paragraph three sentence one.',
+    ]);
   });
 
   it('keeps abbreviations and quotes intact while re-splitting', () => {
