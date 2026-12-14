@@ -164,6 +164,104 @@ describe('EntitySessionService — has_first_mes surfacing (§1-10)', () => {
     expect(createConversationMessage).not.toHaveBeenCalled();
   });
 
+  it('O-3 regression: the persona INIT response never overwrites the AI partner has_first_mes', async () => {
+    const svc = EntitySessionService.getInstance();
+    const session = makeSession();
+    (svc as any).sessions.set(session.interactionId, session);
+
+    // The AI partner answers first: its card has an authored opening and it
+    // delivered it.
+    await (svc as any).handleInitEntityResponse(
+      'char-entity',
+      initEntitySuccess({
+        session_id: 's-char',
+        has_first_mes: true,
+        capabilities: ['cognition', 'tts'],
+      }),
+      null,
+      session,
+      session.interactionId,
+    );
+    expect(session.hasFirstMes).toBe(true);
+
+    // The user persona's INIT response arrives second — it never carries
+    // has_first_mes (omitempty) and must NOT clobber the partner's value.
+    await (svc as any).handleInitEntityResponse(
+      'user-entity',
+      initEntitySuccess({ session_id: 's-user', capabilities: ['stt'] }),
+      null,
+      session,
+      session.interactionId,
+    );
+
+    expect(session.hasFirstMes).toBe(true);
+  });
+
+  it('O-3 regression: an explicit has_first_mes=false from the persona is ignored too', async () => {
+    const svc = EntitySessionService.getInstance();
+    const session = makeSession();
+    (svc as any).sessions.set(session.interactionId, session);
+
+    await (svc as any).handleInitEntityResponse(
+      'char-entity',
+      initEntitySuccess({
+        session_id: 's-char',
+        has_first_mes: true,
+        capabilities: ['cognition'],
+      }),
+      null,
+      session,
+      session.interactionId,
+    );
+    await (svc as any).handleInitEntityResponse(
+      'user-entity',
+      initEntitySuccess({
+        session_id: 's-user',
+        has_first_mes: false,
+        capabilities: ['stt'],
+      }),
+      null,
+      session,
+      session.interactionId,
+    );
+
+    expect(session.hasFirstMes).toBe(true);
+  });
+
+  it('records has_first_mes per entity and derives the chat value from the AI partner', async () => {
+    const svc = EntitySessionService.getInstance();
+    const session = makeSession();
+    (svc as any).sessions.set(session.interactionId, session);
+
+    await (svc as any).handleInitEntityResponse(
+      'user-entity',
+      initEntitySuccess({ session_id: 's-user', capabilities: ['stt'] }),
+      null,
+      session,
+      session.interactionId,
+    );
+    // Persona answered FIRST — no AI value yet, so the chat value stays
+    // unknown rather than being falsely reported as "no opening".
+    expect(session.hasFirstMes).toBeUndefined();
+
+    await (svc as any).handleInitEntityResponse(
+      'char-entity',
+      initEntitySuccess({
+        session_id: 's-char',
+        has_first_mes: true,
+        capabilities: ['cognition'],
+      }),
+      null,
+      session,
+      session.interactionId,
+    );
+    expect(session.hasFirstMes).toBe(true);
+    expect(session.hasFirstMesByEntity).toEqual({
+      'char-entity': true,
+      'user-entity': false,
+    });
+  });
+
   it('leaves the session untouched on ERROR status', async () => {
     const svc = EntitySessionService.getInstance();
     const session = makeSession();

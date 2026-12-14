@@ -209,6 +209,14 @@ export interface InteractionSession {
    */
   hasFirstMes?: boolean;
   /**
+   * O-3: per-entity copy of the INIT_ENTITY `has_first_mes` signal. INIT is
+   * sent for EVERY participant (including the user persona, whose response
+   * never carries the field), so the chat-level `hasFirstMes` above is only
+   * ever derived from the AI partner's response — this map keeps what each
+   * entity actually reported (for diagnostics/tests).
+   */
+  hasFirstMesByEntity?: Record<string, boolean>;
+  /**
    * Reply pacing preference ('instant' | 'realistic') captured from
    * ChatPreferencesService at session start (A6). Sent in every INIT_ENTITY —
    * including partner reconnects (sendInitEntityForEntity) so a reconnect
@@ -2559,14 +2567,40 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
         //
         // The engine serializes the field with omitempty (pinned by its
         // TestInitEntityResponse_HasFirstMesJSONShape): a SUCCESS payload
-        // WITHOUT `has_first_mes` means FALSE. Mapping absence to false is
-        // what lets the empty-chat UI reveal for cards with no authored
-        // first_mes — treating absence as "unknown" left those chats on the
-        // splash forever (no message can ever arrive for them).
-        interactionSession.hasFirstMes = event.payload?.has_first_mes === true;
-        log.info(
-          `Entity ${entityId} reports has_first_mes=${interactionSession.hasFirstMes} (interaction ${interactionId})`,
-        );
+        // WITHOUT `has_first_mes` means FALSE for the entity that has the card.
+        // Mapping absence to false is what lets the empty-chat UI reveal for
+        // cards with no authored first_mes — treating absence as "unknown" left
+        // those chats on the splash forever (no message can ever arrive for
+        // them).
+        //
+        // O-3: INIT_ENTITY is sent for EVERY participant, including the user
+        // persona, whose response never carries `has_first_mes` (it has no
+        // card). Recording every response used to let the persona's false
+        // overwrite the AI partner's true. Only the AI partner's INIT may set
+        // the chat-level value; each entity's answer is kept in the per-entity
+        // map.
+        const entityHasFirstMes = event.payload?.has_first_mes === true;
+        const responseCapabilities = Array.isArray(event.payload?.capabilities)
+          ? (event.payload.capabilities as string[])
+          : null;
+        const isAiPartner =
+          entityId !== interactionSession.ownEntityId &&
+          (responseCapabilities === null ||
+            responseCapabilities.includes('cognition'));
+        interactionSession.hasFirstMesByEntity = {
+          ...(interactionSession.hasFirstMesByEntity ?? {}),
+          [entityId]: entityHasFirstMes,
+        };
+        if (isAiPartner) {
+          interactionSession.hasFirstMes = entityHasFirstMes;
+          log.info(
+            `Entity ${entityId} reports has_first_mes=${entityHasFirstMes} (interaction ${interactionId})`,
+          );
+        } else {
+          log.info(
+            `Ignoring has_first_mes from non-AI INIT response for ${entityId} (interaction ${interactionId})`,
+          );
+        }
 
         const connection = interactionSession.connections.get(entityId);
         let flushedRelayPayload: any | null = null;
@@ -2574,9 +2608,7 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
           // Participant broadcast: the engine advertises this session's modules
           // here ('cognition' present = it authors its own POV; a user persona
           // has none, so relayed utterances are recorded for it engine-side).
-          connection.capabilities = Array.isArray(event.payload?.capabilities)
-            ? [...event.payload.capabilities]
-            : [];
+          connection.capabilities = responseCapabilities ? [...responseCapabilities] : [];
           connection.status = 'active';
           log.info(`Connection status updated to 'active' for ${entityId} in interaction ${interactionId}`);
 
