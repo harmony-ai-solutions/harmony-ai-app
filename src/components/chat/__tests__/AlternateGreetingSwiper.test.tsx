@@ -12,6 +12,8 @@ import React from 'react';
 import { act, fireEvent, render } from '@testing-library/react-native';
 import {
   AlternateGreetingSwiper,
+  pageIndexFromOffset,
+  pageOffsetForIndex,
   parseAlternateGreetings,
 } from '../AlternateGreetingSwiper';
 import { useReducedMotion } from '../../../hooks/useReducedMotion';
@@ -172,6 +174,53 @@ describe('AlternateGreetingSwiper', () => {
     );
     expect(queryByTestId('greeting-swiper-pager')).toBeNull();
     expect(queryByTestId('greeting-swiper-page')).toBeNull();
+  });
+});
+
+describe('pager geometry (F5: measured width, not window width)', () => {
+  it('maps an index to a scroll offset at the measured page width', () => {
+    // The chat renders the pager inside a 12 pt padded wrapper, so the page is
+    // 24 px narrower than the window. Offsets must use the measured width.
+    expect(pageOffsetForIndex(0, 336)).toBe(0);
+    expect(pageOffsetForIndex(2, 336)).toBe(672);
+    expect(pageOffsetForIndex(2, 0)).toBe(0);
+  });
+
+  it('derives the settled page from the offset at the measured width', () => {
+    expect(pageIndexFromOffset(0, 336)).toBe(0);
+    expect(pageIndexFromOffset(340, 336)).toBe(1);
+    expect(pageIndexFromOffset(672, 336)).toBe(2);
+    // Guard: an unmeasured pager never divides by zero.
+    expect(pageIndexFromOffset(500, 0)).toBe(0);
+  });
+
+  it('sizes every page from the pager layout width', async () => {
+    const { getByTestId, getAllByTestId } = await render(
+      <AlternateGreetingSwiper
+        greetings={GREETINGS}
+        charName="Aria"
+        userName="Alex"
+        theme={theme}
+      />,
+    );
+
+    const pager = getByTestId('greeting-swiper-pager');
+    // The chat's padded wrapper makes the pager 24 px narrower than the window.
+    await act(async () => {
+      fireEvent(pager, 'layout', {
+        nativeEvent: { layout: { x: 0, y: 0, width: 336, height: 200 } },
+      });
+    });
+
+    // Every page is exactly the pager's own width — so the last page can land
+    // and `n/total` cannot drift (the old code used Dimensions window width).
+    const pages = getAllByTestId(/^greeting-swiper-page-\d+$/);
+    expect(pages).toHaveLength(GREETINGS.length);
+    for (const page of pages) {
+      expect(page.props.style).toEqual(
+        expect.arrayContaining([expect.objectContaining({ width: 336 })]),
+      );
+    }
   });
 });
 

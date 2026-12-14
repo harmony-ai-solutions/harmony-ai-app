@@ -1,6 +1,7 @@
 import React, { useCallback, useRef, useState } from 'react';
 import {
   Dimensions,
+  LayoutChangeEvent,
   NativeScrollEvent,
   NativeSyntheticEvent,
   ScrollView,
@@ -15,7 +16,26 @@ import { GreetingShimmer } from './GreetingShimmer';
 import { useReducedMotion } from '../../hooks/useReducedMotion';
 import { Theme } from '../../theme/types';
 
-const SCREEN_WIDTH = Dimensions.get('window').width;
+/**
+ * Pre-layout fallback only. The pager MEASURES its own width with `onLayout`:
+ * the chat renders it inside a padded wrapper (`greetingWrap`,
+ * `paddingHorizontal: 12` in ChatDetailScreen), so the window width is 24 px
+ * too wide — pages never landed exactly on their snap point, the LAST page
+ * could not be reached, and the `n/total` indicator drifted after a swipe
+ * (F5: geometry mismatch).
+ */
+const WINDOW_WIDTH_FALLBACK = Dimensions.get('window').width;
+
+/** Scroll x for `index` when one page is `pageWidth` wide. */
+export function pageOffsetForIndex(index: number, pageWidth: number): number {
+  return index * Math.max(0, pageWidth);
+}
+
+/** Page index that a `offsetX` scroll position represents. */
+export function pageIndexFromOffset(offsetX: number, pageWidth: number): number {
+  if (!(pageWidth > 0)) return 0;
+  return Math.round(offsetX / pageWidth);
+}
 
 export interface AlternateGreetingSwiperProps {
   /** Authored greetings: `[first_mes, ...alternate_greetings]`. Raw text — macros resolved at render. */
@@ -73,6 +93,15 @@ export const AlternateGreetingSwiper: React.FC<AlternateGreetingSwiperProps> = (
   const { t } = useTranslation('scenario');
   const scrollRef = useRef<ScrollView>(null);
   const [index, setIndex] = useState(0);
+  // Measured pager width (see WINDOW_WIDTH_FALLBACK) — the layout width, not
+  // the window width, is what a page must be and what a swipe offset means.
+  const [pageWidth, setPageWidth] = useState(WINDOW_WIDTH_FALLBACK);
+
+  const handlePagerLayout = useCallback((e: LayoutChangeEvent) => {
+    const width = e.nativeEvent.layout.width;
+    if (!(width > 0)) return;
+    setPageWidth(prev => (Math.abs(prev - width) < 0.5 ? prev : width));
+  }, []);
 
   const total = greetings.length;
   const hasRegenerateSlot = !!onRegenerateSwipe;
@@ -87,7 +116,7 @@ export const AlternateGreetingSwiper: React.FC<AlternateGreetingSwiperProps> = (
       setIndex(target);
       if (scrollRef.current) {
         scrollRef.current.scrollTo({
-          x: target * SCREEN_WIDTH,
+          x: pageOffsetForIndex(target, pageWidth),
           animated: !reduceMotion,
         });
       }
@@ -98,19 +127,19 @@ export const AlternateGreetingSwiper: React.FC<AlternateGreetingSwiperProps> = (
         onRegenerateSwipe?.();
       }
     },
-    [pageCount, reduceMotion, hasRegenerateSlot, onRegenerateSwipe],
+    [pageCount, pageWidth, reduceMotion, hasRegenerateSlot, onRegenerateSwipe],
   );
 
   const onMomentumScrollEnd = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
-      const page = Math.round(e.nativeEvent.contentOffset.x / SCREEN_WIDTH);
+      const page = pageIndexFromOffset(e.nativeEvent.contentOffset.x, pageWidth);
       const clamped = Math.max(0, Math.min(page, pageCount - 1));
       setIndex(clamped);
       if (hasRegenerateSlot && clamped === total) {
         onRegenerateSwipe?.();
       }
     },
-    [pageCount, hasRegenerateSlot, onRegenerateSwipe],
+    [pageCount, pageWidth, hasRegenerateSlot, onRegenerateSwipe],
   );
 
   const renderRegenerateSlot = () => (
@@ -155,11 +184,16 @@ export const AlternateGreetingSwiper: React.FC<AlternateGreetingSwiperProps> = (
           horizontal
           pagingEnabled
           showsHorizontalScrollIndicator={false}
+          onLayout={handlePagerLayout}
           onMomentumScrollEnd={onMomentumScrollEnd}
           testID="greeting-swiper-pager"
         >
           {greetings.map((greeting, i) => (
-            <View key={i} style={[styles.page, { width: SCREEN_WIDTH }]}>
+            <View
+              key={i}
+              testID={`greeting-swiper-page-${i}`}
+              style={[styles.page, { width: pageWidth }]}
+            >
               <GreetingBubble
                 text={greeting}
                 charName={charName}
@@ -169,7 +203,11 @@ export const AlternateGreetingSwiper: React.FC<AlternateGreetingSwiperProps> = (
             </View>
           ))}
           {hasRegenerateSlot && (
-            <View key="regenerate" style={[styles.page, { width: SCREEN_WIDTH }]}>
+            <View
+              key="regenerate"
+              testID={`greeting-swiper-page-${total}`}
+              style={[styles.page, { width: pageWidth }]}
+            >
               {renderRegenerateSlot()}
             </View>
           )}
