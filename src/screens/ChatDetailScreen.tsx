@@ -161,6 +161,39 @@ export function shouldRevealEmptyChat(
 }
 
 /**
+ * Transcript pin gate — should a content-size change re-pin the list to the
+ * latest message?
+ *
+ * Chat follow semantics: the viewport follows the newest content ONLY while the
+ * user is already at/near the bottom, so an incoming partner message never
+ * yanks a reader who scrolled up into history. Two cases always pin:
+ *
+ *  - `pendingOwnMessage` — the user just sent something; their own message must
+ *    land above the keyboard even if the viewport metrics are momentarily stale.
+ *  - `settling` — the short post-reveal window that absorbs async row growth
+ *    (image decode / batched rows) and must not strand the viewport mid-chat.
+ *
+ * Everything else is decided by `nearBottom` — deliberately NOT by the message
+ * count: the list is a FIXED window of the newest `MESSAGES_PAGE_SIZE` rows, so
+ * once a conversation holds that many messages an incoming reply replaces the
+ * oldest window row and the array length never grows (owner-reported: "the chat
+ * does not auto-scroll when the AI sends a new message"). Row-less growth
+ * (image decode inside a bubble, a message edit that re-wraps) needs the same
+ * corrective pin.
+ */
+export function shouldPinToLatestOnGrowth({
+  nearBottom,
+  pendingOwnMessage,
+  settling,
+}: {
+  nearBottom: boolean;
+  pendingOwnMessage: boolean;
+  settling: boolean;
+}): boolean {
+  return settling || pendingOwnMessage || nearBottom;
+}
+
+/**
  * Replace-vs-restart gate (§2-4): GENERATE_GREETING is valid only while the
  * greeting is the only message (the engine enforces this too and returns ERROR
  * otherwise — the client then falls back to START_NEW_SCENARIO). `true` also
@@ -676,7 +709,6 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [isReadyToShow, setIsReadyToShow] = useState(false);
   const isReadyToShowRef = useRef(false);
-  const messagesCountAtReveal = useRef(0);
   const pendingOwnMessageScroll = useRef(false);
   // While this is non-zero (timestamp of the scheduled settle check), the list
   // keeps re-pinning to the bottom on every onContentSizeChange. This absorbs
@@ -2489,7 +2521,7 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
   //   for content here stranded those chats on the splash forever. The revealed
   //   empty chat shows the generate-greeting hint via the ListEmptyComponent;
   //   a message arriving later still pins to the bottom via onContentSizeChange
-  //   (messagesCountAtReveal stays 0).
+  //   (the near-bottom follow keeps applying after reveal).
   //
   //   4-3 (D36): a terminally FAILED session also reveals immediately — a
   //   failed init never delivers content, so holding the splash would dead-end
@@ -2536,7 +2568,6 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
           if (Date.now() - begin >= INITIAL_SCROLL_SETTLE_MS) {
             clearInterval(interval);
             settleUntilRef.current = 0;
-            messagesCountAtReveal.current = messagesWithDivider.length;
             isReadyToShowRef.current = true;
             setIsReadyToShow(true);
           }
@@ -3486,6 +3517,7 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
         <FlatList
         style={{ flex: 1 }}
         ref={flatListRef}
+          testID="chat-message-list"
           data={messagesWithDivider}
           renderItem={renderMessage}
           keyExtractor={item => item.id}
@@ -3544,14 +3576,30 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
                 flatListRef.current?.scrollToEnd({ animated: false });
               }
             } else {
-              // Post-reveal. Keep re-pinning to the bottom through the settle
-              // window too — late image decoding / row rendering can still grow
-              // contentSize right after reveal, which would otherwise push the
-              // bottom out from under the viewport and leave it mid-conversation.
-              if (
-                settleUntilRef.current !== 0 &&
-                Date.now() < settleUntilRef.current
-              ) {
+              // Post-reveal follow. The decision is CONTENT-SIZE driven, not
+              // count driven: the list is a fixed window of the newest
+              // MESSAGES_PAGE_SIZE rows, so once a conversation is that long an
+              // incoming reply swaps the oldest row out and the row count never
+              // grows — the old `length > messagesCountAtReveal` guard therefore
+              // never fired again and the transcript stopped following the AI
+              // (owner bug report). Row-less growth (an image decoding inside a
+              // bubble, an edit re-wrapping text) needs the same corrective pin.
+              // See shouldPinToLatestOnGrowth — it pins the user's own send and
+              // the post-reveal settle window unconditionally, and otherwise
+              // only when the user is already at/near the bottom.
+              const settling =
+                settleUntilRef.current !== 0 && Date.now() < settleUntilRef.current;
+              const pin = shouldPinToLatestOnGrowth({
+                nearBottom: isNearBottom.current,
+                pendingOwnMessage: pendingOwnMessageScroll.current,
+                settling,
+              });
+              if (!pin) {
+                return;
+              }
+              if (settling) {
+                // Inside the reveal settle window: snap (no animation) on every
+                // content change and keep the window open.
                 flatListRef.current?.scrollToEnd({ animated: false });
                 return;
               }
@@ -3559,34 +3607,21 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
               if (settleUntilRef.current !== 0) {
                 settleUntilRef.current = 0;
               }
-
               if (pendingOwnMessageScroll.current) {
                 // A message was just sent — always reveal it above the keyboard.
-                // (No `length > count` guard here: when the keyboard margin
-                // resizes the content AFTER the send, the count is unchanged
-                // but the viewport needs to re-scroll, and the guard would
-                // swallow that corrective scroll — hiding the sent message.)
                 pendingOwnMessageScroll.current = false;
                 isNearBottom.current = true;
-                flatListRef.current?.scrollToEnd({ animated: true });
-              } else if (
-                messagesWithDivider.length > messagesCountAtReveal.current
-              ) {
-                messagesCountAtReveal.current = messagesWithDivider.length;
-                if (isNearBottom.current) {
-                  isNearBottom.current = true;
-                  // Wait for the keyboard margin to apply before scrolling so
-                  // the new message lands above the keyboard, not behind it.
-                  if (keyboardVisibleRef.current) {
-                    requestAnimationFrame(() => {
-                      requestAnimationFrame(() => {
-                        flatListRef.current?.scrollToEnd({ animated: true });
-                      });
-                    });
-                  } else {
+              }
+              // Wait for the keyboard margin to apply before scrolling so the
+              // new message lands above the keyboard, not behind it.
+              if (keyboardVisibleRef.current) {
+                requestAnimationFrame(() => {
+                  requestAnimationFrame(() => {
                     flatListRef.current?.scrollToEnd({ animated: true });
-                  }
-                }
+                  });
+                });
+              } else {
+                flatListRef.current?.scrollToEnd({ animated: true });
               }
             }
           }}
