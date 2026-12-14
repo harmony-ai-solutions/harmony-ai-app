@@ -327,7 +327,7 @@ Tap coordinates on the 1080×2400 `Medium_Phone_2` AVD (2026-12-14 UI):
 curl.exe -s -X POST `
   -H "X-Admin-API-Key: admin" `
   -F "file=@C:\path\to\card.png" `
-  "http://127.0.0.1:40969/api/character-profiles/import"
+  "http://127.0.0.1:<mgmt-port>/api/character-profiles/import"
 ```
 
 Query options (`management/routes_character_profiles.go: handleImportCharacterCard`):
@@ -337,7 +337,7 @@ Query options (`management/routes_character_profiles.go: handleImportCharacterCa
 Read back what the engine stored:
 
 ```powershell
-Invoke-WebRequest "http://127.0.0.1:40969/api/character-profiles/<id>" -Headers $h -UseBasicParsing
+Invoke-WebRequest "http://127.0.0.1:<mgmt-port>/api/character-profiles/<id>" -Headers $h -UseBasicParsing
 # first_mes / alternate_greetings (JSON array *as a string*) / scenario / character_book / tags / extensions
 ```
 
