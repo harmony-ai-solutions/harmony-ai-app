@@ -39,6 +39,16 @@
 
 ## Quick Start (Linux or WSL2 with KVM)
 
+> **Windows host?** WSL2 + nested KVM for the emulator is unreliable (see
+> ["Windows Developers"](#windows-developers-emulator-on-host-fallback)). Use
+> **[`docs/local-emulator-runbook.md`](docs/local-emulator-runbook.md)** instead: it runs
+> the emulator on the Windows host with the app's **embedded engine sidecar** and drives
+> the same flows through `docker compose run --rm --no-deps`. That runbook is the single
+> source of truth for the host-emulator path (build → boot → install → Maestro → card
+> import → cleanup), including the harness fixes this Docker stack needs on Windows
+> (`.dockerignore`, the host `~/.android` adb-key mount, `ADB_TARGET`, Maestro debug
+> output).
+
 ```bash
 # 1. Build the Soulbits Engine image (one-time, rebuild after backend changes)
 cd harmony-link-private && docker build -t soulbits/harmony-link:latest .
