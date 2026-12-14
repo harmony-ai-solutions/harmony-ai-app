@@ -47,6 +47,20 @@ export interface AlternateGreetingSwiperProps {
   theme: Theme | null;
   /** P2: regenerate-swipe callback. Undefined/disabled in P1 (authored only). */
   onRegenerateSwipe?: () => void;
+  /**
+   * Label of the DELIVERED opening (page 0) — e.g. "Opening 3 · Fourth Year".
+   * Marks which authored opening is live in the transcript (audit row 7);
+   * `null` when the delivered text matches no authored opening (an
+   * LLM-generated greeting), so no wrong marker is shown.
+   */
+  activeLabel?: string | null;
+  /**
+   * `false` once the conversation has started: render the delivered opening as
+   * one STATIC bubble — no pager, no chevrons, no regenerate slot. The pager is
+   * preview-only, so it must stop looking interactive when it cannot apply
+   * anything (audit row 6). Default `true` (fresh chat / greeting-only).
+   */
+  interactive?: boolean;
 }
 
 /**
@@ -88,6 +102,8 @@ export const AlternateGreetingSwiper: React.FC<AlternateGreetingSwiperProps> = (
   userName,
   theme,
   onRegenerateSwipe,
+  activeLabel,
+  interactive = true,
 }) => {
   const reduceMotion = useReducedMotion();
   const { t } = useTranslation('scenario');
@@ -162,6 +178,25 @@ export const AlternateGreetingSwiper: React.FC<AlternateGreetingSwiperProps> = (
     return null;
   }
 
+  // A conversation has started → the delivered opening is just a message now.
+  // Render it statically (with its active-opening marker) instead of a pager
+  // whose chevrons cannot apply anything (audit row 6).
+  if (!interactive) {
+    return (
+      <View style={styles.container} testID="greeting-swiper-static">
+        <View style={styles.page} testID="greeting-swiper-page-0">
+          <GreetingBubble
+            text={greetings[0] ?? ''}
+            charName={charName}
+            userName={userName}
+            theme={theme}
+            label={activeLabel}
+          />
+        </View>
+      </View>
+    );
+  }
+
   return (
     <View style={styles.container}>
       {reduceMotion ? (
@@ -175,6 +210,7 @@ export const AlternateGreetingSwiper: React.FC<AlternateGreetingSwiperProps> = (
               charName={charName}
               userName={userName}
               theme={theme}
+              label={clampedIndex === 0 ? activeLabel : null}
             />
           )}
         </View>
@@ -199,6 +235,7 @@ export const AlternateGreetingSwiper: React.FC<AlternateGreetingSwiperProps> = (
                 charName={charName}
                 userName={userName}
                 theme={theme}
+                label={i === 0 ? activeLabel : null}
               />
             </View>
           ))}

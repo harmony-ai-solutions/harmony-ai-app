@@ -21,6 +21,12 @@ export interface GreetingBubbleProps {
    *              instant, so only `arrived` is exercised in Phase 1).
    */
   state?: 'preparing' | 'arrived';
+  /**
+   * Optional marker above the text naming the ACTIVE authored opening
+   * ("Opening 3 · Fifth Year"). `null`/absent → no marker (an LLM-generated
+   * greeting matches no authored opening).
+   */
+  label?: string | null;
 }
 
 /**
@@ -35,6 +41,7 @@ export const GreetingBubble: React.FC<GreetingBubbleProps> = ({
   userName,
   theme,
   state = 'arrived',
+  label,
 }) => {
   const resolved = useMemo(
     () => resolveMacros(text, charName, userName),
@@ -56,6 +63,17 @@ export const GreetingBubble: React.FC<GreetingBubbleProps> = ({
 
   return (
     <ThemedCard elevated accentTint style={styles.card}>
+      {label ? (
+        <ThemedText
+          variant="muted"
+          size={11}
+          weight="medium"
+          style={styles.label}
+          testID="greeting-bubble-label"
+        >
+          {label}
+        </ThemedText>
+      ) : null}
       <ThemedText
         variant="secondary"
         style={styles.text}
@@ -77,6 +95,10 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-start',
     maxWidth: '88%',
     paddingVertical: 4,
+  },
+  label: {
+    marginBottom: 2,
+    letterSpacing: 0.3,
   },
   text: {
     fontSize: 16,

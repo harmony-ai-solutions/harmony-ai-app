@@ -19,5 +19,20 @@
   "whoStarts": "Who starts",
   "premise": "Premise",
   "surpriseMe": "Surprise me",
-  "comingSoon": "Scenario generation is coming soon."
+  "comingSoon": "Scenario generation is coming soon.",
+  "openingDefault": "Default opening",
+  "openingIndexed": "Opening {{n}}",
+  "openingNone": "Start without an opening",
+  "openingPickerTitle": "How should this one start?",
+  "openingPickerSubtitle": "{{name}} carries several authored openings — pick the one this chat opens on. You can change it later from the menu.",
+  "openingPickerScenarioLabel": "THE CARD'S SCENARIO",
+  "openingPickerKeepDefault": "Keep the default opening",
+  "openingPickerBusy": "Applying the opening…",
+  "openingRestartTitle": "Restart from opening…",
+  "openingRestartSubtitle": "This starts a new chat; the current one stays in the list.",
+  "openingRestartConfirmTitle": "Restart from this opening?",
+  "openingRestartConfirmBody": "This starts a new chat; the current one stays in the list.",
+  "openingRestartConfirm": "Restart",
+  "openingDismissRestart": "Cancel",
+  "openingApplyFailed": "Couldn't switch the opening right now. Please try again."
 }

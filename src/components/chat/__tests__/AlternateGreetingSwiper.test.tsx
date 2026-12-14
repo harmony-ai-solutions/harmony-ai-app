@@ -175,6 +175,49 @@ describe('AlternateGreetingSwiper', () => {
     expect(queryByTestId('greeting-swiper-pager')).toBeNull();
     expect(queryByTestId('greeting-swiper-page')).toBeNull();
   });
+
+  it('marks the delivered opening with the active-opening label (audit row 7)', async () => {
+    const { getByTestId, getAllByTestId, getByText } = await render(
+      <AlternateGreetingSwiper
+        greetings={GREETINGS}
+        charName="Aria"
+        userName="Alex"
+        theme={theme}
+        activeLabel="Opening 3 · Fourth Year"
+      />,
+    );
+    // Only the delivered (first) page carries the marker.
+    expect(getAllByTestId('greeting-bubble-label')).toHaveLength(1);
+    expect(getByTestId('greeting-bubble-label').props.children).toBe(
+      'Opening 3 · Fourth Year',
+    );
+    expect(getByText('First hello')).toBeTruthy();
+  });
+
+  it('renders ONE static, labelled bubble once the conversation has started (audit row 6)', async () => {
+    const { getByTestId, queryByTestId, queryByText } = await render(
+      <AlternateGreetingSwiper
+        greetings={GREETINGS}
+        charName="Aria"
+        userName="Alex"
+        theme={theme}
+        activeLabel="Opening 2 · Yule Ball"
+        interactive={false}
+      />,
+    );
+    // No pager, no chevrons, no regenerate slot — nothing that looks tappable.
+    expect(queryByTestId('greeting-swiper-pager')).toBeNull();
+    expect(queryByTestId('greeting-swiper-prev')).toBeNull();
+    expect(queryByTestId('greeting-swiper-next')).toBeNull();
+    expect(queryByTestId('greeting-swiper-regenerate')).toBeNull();
+    // The live opening (page 0 = the delivered text) is still shown, marked.
+    expect(getByTestId('greeting-swiper-static')).toBeTruthy();
+    expect(getByTestId('greeting-bubble-label').props.children).toBe(
+      'Opening 2 · Yule Ball',
+    );
+    expect(getByTestId('greeting-bubble-text').props.children).toBe('First hello');
+    expect(queryByText('Second hello')).toBeNull();
+  });
 });
 
 describe('chevron accessibility (icon-only controls)', () => {

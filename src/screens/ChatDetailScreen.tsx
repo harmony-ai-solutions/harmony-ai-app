@@ -55,6 +55,14 @@ import { AlternateGreetingSwiper, parseAlternateGreetings } from '../components/
 import { EmptyChatCTA } from '../components/chat/EmptyChatCTA';
 import { GreetingBubble } from '../components/chat/GreetingBubble';
 import { ScenarioGeneratorSheet, ScenarioGuidedInputs } from '../components/chat/ScenarioGeneratorSheet';
+import { GreetingPickerSheet } from '../components/chat/GreetingPickerSheet';
+import {
+  NO_OPENING_INDEX,
+  buildOpeningOptions,
+  isSelectableGreetingIndex,
+  openingLabelParts,
+  resolveActiveOpening,
+} from '../components/chat/greetingPicker';
 import { CharacterStateSheet } from '../components/chat/CharacterStateSheet';
 import { ChatSettingsSheet } from '../components/chat/ChatSettingsSheet';
 import { getEmotionDisplay } from '../components/chat/EmotionBars';
@@ -507,6 +515,21 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
   const [scenarioSheetOpen, setScenarioSheetOpen] = useState(false);
   const [greetingPreparing, setGreetingPreparing] = useState(false);
   const lastGuidedRef = useRef<ScenarioGuidedInputs | null>(null);
+
+  // Authored-opening picker (contract 1.15.0, SELECT_GREETING):
+  // - openingPickerMode: `first` = the chat-start picker (a genuinely new
+  //   conversation whose default opening was just auto-delivered), `restart` =
+  //   the menu action. `null` = closed.
+  // - openingApplying: a SELECT_GREETING dispatch is in flight (rows inert).
+  // - greetingAutoDeliveredRef: the interaction for which INIT_ENTITY reported
+  //   `has_first_mes=true` — the ONLY trigger for the automatic picker (so a
+  //   scenario restart / a picked opening never re-opens it).
+  // - openingPickerShownRef: interactions the picker has already been shown
+  //   for — "once per new conversation", including after a dismiss.
+  const [openingPickerMode, setOpeningPickerMode] = useState<'first' | 'restart' | null>(null);
+  const [openingApplying, setOpeningApplying] = useState(false);
+  const greetingAutoDeliveredRef = useRef<string | null>(null);
+  const openingPickerShownRef = useRef<Set<string>>(new Set());
 
   // Resolve participant info for header
   const [participantIds, setParticipantIds] = useState<string[]>(
@@ -1095,6 +1118,11 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
           // screen can branch synchronously (GreetingBubble vs EmptyChatCTA).
           if (session.hasFirstMes !== undefined) {
             setHasFirstMes(session.hasFirstMes);
+            // `true` = the engine just auto-delivered this card's `first_mes`
+            // for a NEW interaction — the moment the authored-opening picker is
+            // offered (it opens once, only for this interaction).
+            greetingAutoDeliveredRef.current =
+              session.hasFirstMes === true ? interactionId : null;
           }
           // 4-3 (D36): the session started — clear any terminal-failure state
           // (a retry succeeded; the error card must make way for the chat).
@@ -2855,6 +2883,200 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
   // {{user}} → own entity alias.
   const charName = partnerProfile?.nickname || partnerProfile?.name || partnerName;
 
+  // ── Authored-opening picker (contract 1.15.0, SELECT_GREETING) ─────────────
+  // Rows are built in ENGINE-INDEX order: 0 = "Default opening", n = the card's
+  // nth alternate ("Opening n"), -1 = "Start without an opening" (always last).
+  // Blank alternates keep their positional slot but are not offered — see
+  // src/components/chat/greetingPicker.ts (pure + unit tested).
+  const openingOptions = useMemo(
+    () => buildOpeningOptions(partnerProfile),
+    [partnerProfile],
+  );
+
+  // Which AUTHORED opening is live in the transcript? Identity is by text; an
+  // LLM-generated greeting matches none → `null` (no marker, never a wrong one).
+  const activeOpening = useMemo(
+    () =>
+      resolveActiveOpening({
+        greetingText: greetingMessage?.content,
+        profile: partnerProfile,
+        charName,
+        userName: ownEntityName,
+      }),
+    [greetingMessage?.content, partnerProfile, charName, ownEntityName],
+  );
+
+  /** Marker text above the greeting bubble ("Opening 3 · Fifth Year"). */
+  const activeOpeningLabel = useMemo(() => {
+    if (!activeOpening) return null;
+    const parts = openingLabelParts(activeOpening);
+    // Explicit literals per the repo i18n convention (no dynamic key strings).
+    const base =
+      parts.key === 'openingDefault'
+        ? t('scenario:openingDefault')
+        : parts.key === 'openingIndexed'
+          ? t('scenario:openingIndexed', {
+              n: activeOpening.position ?? activeOpening.index,
+            })
+          : t('scenario:openingNone');
+    return activeOpening.tag ? `${base} · ${activeOpening.tag}` : base;
+  }, [activeOpening, t]);
+
+  /**
+   * Chat-start picker (audit F1): offer the authored openings ONCE for a
+   * genuinely NEW conversation — the interaction INIT_ENTITY just auto-delivered
+   * `first_mes` for — when the card carries at least one alternate. A returning
+   * conversation (`has_first_mes=false`) never auto-opens it; the menu action
+   * ("Restart from opening…") is the path there.
+   */
+  useEffect(() => {
+    if (openingPickerMode !== null) return;
+    // The default opening actually arrived as a message (the auto-delivery the
+    // picker offers alternatives to).
+    if (!greetingMessage) return;
+    if (hasFirstMes !== true) return;
+    const interactionId = currentInteractionIdRef.current;
+    if (!interactionId) return;
+    if (greetingAutoDeliveredRef.current !== interactionId) return;
+    // "Default opening" + at least one authored alternate.
+    if (openingOptions.filter(option => option.kind !== 'none').length < 2) {
+      return;
+    }
+    if (openingPickerShownRef.current.has(interactionId)) return;
+    openingPickerShownRef.current.add(interactionId);
+    setOpeningPickerMode('first');
+  }, [openingPickerMode, greetingMessage, hasFirstMes, openingOptions]);
+
+  const showOpeningApplyFailed = useCallback(() => {
+    if (Platform.OS === 'android') {
+      ToastAndroid.show(t('scenario:openingApplyFailed'), ToastAndroid.LONG);
+    } else {
+      showAlert(
+        t('scenario:openingRestartTitle'),
+        t('scenario:openingApplyFailed'),
+        [{ text: t('common:ok') }],
+      );
+    }
+  }, [t, showAlert]);
+
+  /**
+   * Dispatch SELECT_GREETING and reconcile from the response (engine record
+   * 2-2b §8.3):
+   *  - `replaced_in_place: true`  → same interaction; the engine tombstoned the
+   *    old greeting row and emitted a fresh one, so the reload below is the
+   *    reconciliation (the local cache must not keep both).
+   *  - `replaced_in_place: false` → the engine forced a NEW interaction; the
+   *    service re-keyed the session, the screen swaps its ref and reloads.
+   *  - `-1` → no event is emitted for a removal, so the greeting bubble is
+   *    dropped locally (and filtered out of the reload, defensively).
+   */
+  const performSelectGreeting = useCallback(
+    async (index: number) => {
+      const partnerEntityId = participantIds.find(id => id !== ownEntityId);
+      if (!partnerEntityId) return;
+      // Never send an index the picker did not present (the engine does not
+      // clamp; a mismatch would be a client bug).
+      if (!isSelectableGreetingIndex(openingOptions, index)) {
+        log.warn(`Refusing to send opening index ${index}: not offered by the picker`);
+        return;
+      }
+
+      setOpeningApplying(true);
+      try {
+        const result = await EntitySessionService.selectGreeting({
+          entityId: partnerEntityId,
+          targetEntityId: ownEntityId,
+          greetingIndex: index,
+        });
+
+        if (
+          !result.replacedInPlace &&
+          result.interactionId &&
+          result.interactionId !== currentInteractionIdRef.current
+        ) {
+          log.info(
+            `Opening restart: swapping interaction ${currentInteractionIdRef.current} → ${result.interactionId}`,
+          );
+          currentInteractionIdRef.current = result.interactionId;
+        }
+
+        if (index === NO_OPENING_INDEX) {
+          setHasFirstMes(false);
+          setMessages(prev => prev.filter(m => m.message_type !== 'greeting'));
+        } else {
+          setHasFirstMes(true);
+        }
+
+        if (participantKey) {
+          const updatedMessages = await getRecentConversationMessages(
+            ownEntityId,
+            participantKey,
+            MESSAGES_PAGE_SIZE,
+          );
+          const reconciled =
+            index === NO_OPENING_INDEX
+              ? updatedMessages.filter(m => m.message_type !== 'greeting')
+              : updatedMessages;
+          setMessages(reconciled);
+          loadedMessagesRef.current = reconciled;
+        }
+
+        setOpeningPickerMode(null);
+      } catch (error) {
+        log.error('Opening selection failed:', error);
+        // Non-blocking; the sheet stays open so the user can pick again.
+        showOpeningApplyFailed();
+      } finally {
+        setOpeningApplying(false);
+      }
+    },
+    [
+      participantIds,
+      ownEntityId,
+      openingOptions,
+      participantKey,
+      showOpeningApplyFailed,
+    ],
+  );
+
+  /** Row tap: the chat-start picker applies immediately; a restart confirms. */
+  const handleOpeningPick = useCallback(
+    (index: number) => {
+      if (openingApplying) return;
+      if (openingPickerMode !== 'restart') {
+        void performSelectGreeting(index);
+        return;
+      }
+      showAlert(
+        t('scenario:openingRestartConfirmTitle'),
+        t('scenario:openingRestartConfirmBody'),
+        [
+          { text: t('common:cancel'), style: 'cancel' },
+          {
+            text: t('scenario:openingRestartConfirm'),
+            style: 'destructive',
+            onPress: () => {
+              void performSelectGreeting(index);
+            },
+          },
+        ],
+        { icon: 'restart' },
+      );
+    },
+    [openingApplying, openingPickerMode, performSelectGreeting, showAlert, t],
+  );
+
+  const dismissOpeningPicker = useCallback(() => {
+    if (openingApplying) return;
+    // First mode: dismissing KEEPS the auto-delivered default opening.
+    setOpeningPickerMode(null);
+  }, [openingApplying]);
+
+  const openOpeningPickerFromMenu = useCallback(() => {
+    setMenuVisible(false);
+    setOpeningPickerMode('restart');
+  }, []);
+
   const renderMessage = useCallback(
     ({ item }: { item: any }) => {
       if (item.type === 'divider') {
@@ -2885,6 +3107,10 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
               charName={charName}
               userName={ownEntityName}
               theme={theme!}
+              activeLabel={activeOpeningLabel}
+              // Once a turn exists the pager can no longer apply anything: show
+              // the live opening as one static, marked bubble (audit rows 6-7).
+              interactive={canRegenerateGreeting}
               onRegenerateSwipe={
                 canRegenerateGreeting ? handleRegenerateGreeting : undefined
               }
@@ -2940,6 +3166,7 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
       greetingMessage,
       isGreetingOpening,
       greetingSwipes,
+      activeOpeningLabel,
       charName,
       ownEntityName,
       openScenarioSheet,
@@ -3289,6 +3516,44 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
                     </ThemedText>
                     <ThemedText variant="muted" size={11}>
                       {t('chatSettingsCaption', { name: headerName })}
+                    </ThemedText>
+                  </View>
+                  <Icon name="chevron-right" size={18} color={theme!.colors.text.muted} />
+                </TouchableOpacity>
+                <View
+                  style={[
+                    styles.menuItemSeparator,
+                    { backgroundColor: theme!.colors.border.default + '44' },
+                  ]}
+                />
+                {/* Authored-opening restart (contract 1.15.0, SELECT_GREETING):
+                    re-opens the conversation on one of the card's openings —
+                    the only path for a RETURNING conversation (has_first_mes
+                    false) to get an opening at all. */}
+                <TouchableOpacity
+                  style={styles.menuItem}
+                  onPress={openOpeningPickerFromMenu}
+                  activeOpacity={0.65}
+                  testID="chat-restart-from-opening"
+                >
+                  <View
+                    style={[
+                      styles.menuIconBadge,
+                      { backgroundColor: (theme!.colors.accent.secondary ?? theme!.colors.accent.primaryHover) + '1A' },
+                    ]}
+                  >
+                    <Icon
+                      name="restart"
+                      size={18}
+                      color={theme!.colors.accent.secondary ?? theme!.colors.accent.primaryHover}
+                    />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <ThemedText size={15} weight="medium">
+                      {t('restartFromOpening')}
+                    </ThemedText>
+                    <ThemedText variant="muted" size={11}>
+                      {t('restartFromOpeningCaption', { name: headerName })}
                     </ThemedText>
                   </View>
                   <Icon name="chevron-right" size={18} color={theme!.colors.text.muted} />
@@ -3874,6 +4139,28 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
         open={scenarioSheetOpen}
         onClose={closeScenarioSheet}
         onGenerate={handleScenarioGenerate}
+      />
+
+      {/* Authored-opening picker (contract 1.15.0, SELECT_GREETING). `first` is
+          offered once for a genuinely new conversation; `restart` is the menu
+          action. Selecting dispatches SELECT_GREETING and reconciles from the
+          response (replace-in-place or new interaction). */}
+      <GreetingPickerSheet
+        open={openingPickerMode !== null}
+        mode={openingPickerMode ?? 'first'}
+        characterName={charName}
+        scenario={partnerProfile?.scenario}
+        options={openingOptions}
+        selectedIndex={
+          openingPickerMode === 'restart'
+            ? activeOpening?.index ?? null
+            : openingPickerMode === 'first'
+              ? 0
+              : null
+        }
+        busy={openingApplying}
+        onSelect={handleOpeningPick}
+        onDismiss={dismissOpeningPicker}
       />
       </View>
     </ThemedView>
