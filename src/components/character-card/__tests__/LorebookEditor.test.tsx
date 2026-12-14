@@ -15,9 +15,9 @@
  */
 
 import React from 'react';
-import { act, fireEvent, render } from '@testing-library/react-native';
+import { act, fireEvent, render, within } from '@testing-library/react-native';
 import { LorebookViewerSheet } from '../LorebookViewerSheet';
-import { parseLorebook } from '../lorebook';
+import { lorebookEntryTitle, parseLorebook } from '../lorebook';
 
 // Controllable reduced-motion flag.
 let mockReduceMotionFlag = false;
@@ -137,6 +137,44 @@ describe('parseLorebook', () => {
   });
 });
 
+describe('lorebookEntryTitle', () => {
+  it('prefers a non-blank name, then a non-blank comment', () => {
+    expect(
+      lorebookEntryTitle({ name: 'The Librarian', comment: 'core', content: 'x' }, 'Untitled'),
+    ).toBe('The Librarian');
+    expect(
+      lorebookEntryTitle({ name: '   ', comment: 'core entry', content: 'x' }, 'Untitled'),
+    ).toBe('core entry');
+  });
+
+  it('derives a title from the content when name AND comment are empty', () => {
+    expect(
+      lorebookEntryTitle(
+        {
+          name: '',
+          comment: '',
+          content:
+            'Draconia is eleven and newly sorted into Slytherin, where she meets the others.',
+        },
+        'Untitled',
+      ),
+    ).toBe('Draconia is eleven and newly sorted…');
+  });
+
+  it('does not ellipsise content that fits in the word budget', () => {
+    expect(
+      lorebookEntryTitle({ name: '', comment: '', content: 'Draconia is eleven.' }, 'Untitled'),
+    ).toBe('Draconia is eleven.');
+  });
+
+  it('falls back to the caller label when there is nothing to show', () => {
+    expect(lorebookEntryTitle({ name: '', comment: '', content: '   ' }, 'Untitled')).toBe(
+      'Untitled',
+    );
+    expect(lorebookEntryTitle(null, 'Untitled')).toBe('Untitled');
+  });
+});
+
 describe('LorebookViewerSheet', () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -145,6 +183,37 @@ describe('LorebookViewerSheet', () => {
 
   const onChange = jest.fn();
   const onClose = jest.fn();
+
+  // Card style: constant STATE entries carry name:"" and comment:"" (the
+  // Draconia card's 8 year entries). A `name ?? comment ?? fallback` chain kept
+  // the empty string, so those rows rendered without any title.
+  const STATE_ENTRY = {
+    keys: [],
+    content:
+      'Draconia is eleven and newly sorted into Slytherin, where she meets the others.',
+    extensions: {},
+    enabled: true,
+    insertion_order: 11,
+    constant: true,
+    name: '',
+    comment: '',
+    position: 'after_char',
+  };
+
+  it('gives a blank-name constant entry a derived title and keeps its badge', async () => {
+    const book = JSON.stringify({ extensions: {}, entries: [STATE_ENTRY] });
+    const { getByTestId } = await render(
+      <LorebookViewerSheet open characterBook={book} onChange={onChange} onClose={onClose} />,
+    );
+
+    expect(getByTestId('lorebook-entry-title-0').props.children).toBe(
+      'Draconia is eleven and newly sorted…',
+    );
+    // The CONSTANT badge stays visible on the row.
+    expect(
+      within(getByTestId('lorebook-entry-0')).getByText('lorebookConstant'),
+    ).toBeTruthy();
+  });
 
   it('shows the header summary (entries · constant · scan depth)', async () => {
     const { getByText, getByTestId } = await render(

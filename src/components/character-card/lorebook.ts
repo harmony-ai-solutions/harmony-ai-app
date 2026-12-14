@@ -69,3 +69,35 @@ export function createDefaultLorebookEntry(): CharacterBookEntry {
 export function countConstantEntries(book: CharacterBook | null): number {
   return (book?.entries ?? []).filter(e => e.constant).length;
 }
+
+/**
+ * Display title for a lorebook entry row.
+ *
+ * `name ?? comment ?? fallback` is NOT enough: a card may carry entries with
+ * `name: ""` AND `comment: ""` (the Draconia card's 8 `constant` state entries
+ * do), and an empty string is not nullish — the rows rendered with no title at
+ * all, so "Year 6" and "post-war" were indistinguishable. Falls back to the
+ * first `maxWords` words of the entry content (ellipsised when truncated), and
+ * only then to the caller's fallback label.
+ */
+export function lorebookEntryTitle(
+  entry:
+    | Pick<CharacterBookEntry, 'name' | 'comment' | 'content'>
+    | null
+    | undefined,
+  fallback: string,
+  maxWords = 6,
+): string {
+  const name = (entry?.name ?? '').trim();
+  if (name.length > 0) return name;
+
+  const comment = (entry?.comment ?? '').trim();
+  if (comment.length > 0) return comment;
+
+  const content = (entry?.content ?? '').trim();
+  if (content.length === 0) return fallback;
+
+  const words = content.split(/\s+/).filter(Boolean);
+  const head = words.slice(0, Math.max(1, maxWords)).join(' ');
+  return words.length > maxWords ? `${head}…` : head;
+}

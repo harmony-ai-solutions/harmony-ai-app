@@ -4,10 +4,11 @@
  * Reads/writes the `character_book` JSON string on the profile. Header shows
  * "Lorebook · N entries · C constant · scan depth S" (parsed from the top-level
  * `character_book` keys). Each row: enabled/disabled toggle, key preview,
- * `constant` badge, entry name/comment. Tap a row → `LorebookEntryEditor`;
- * "Add entry" starts a new entry. Every edit calls `onChange` with the updated
- * JSON immediately — the embedding happens on profile save (optimistic local
- * update, §3-4).
+ * `constant` badge, entry title (name → comment → the first words of the
+ * content, since cards may leave both blank on their state entries). Tap a row
+ * → `LorebookEntryEditor`; "Add entry" starts a new entry. Every edit calls
+ * `onChange` with the updated JSON immediately — the embedding happens on
+ * profile save (optimistic local update, §3-4).
  */
 
 import React, { useEffect, useMemo, useState } from 'react';
@@ -28,6 +29,7 @@ import { LorebookEntryEditor } from './LorebookEntryEditor';
 import {
   createEmptyLorebook,
   countConstantEntries,
+  lorebookEntryTitle,
   parseLorebook,
 } from './lorebook';
 import type { CharacterBook, CharacterBookEntry } from '../../utils/charactercard/types';
@@ -152,8 +154,13 @@ export const LorebookViewerSheet: React.FC<LorebookViewerSheetProps> = ({
                   testID={`lorebook-toggle-${index}`}
                 />
                 <View style={styles.entryTitleBlock}>
-                  <ThemedText size={14} weight="bold" numberOfLines={1}>
-                    {entry.name ?? entry.comment ?? t('lorebookUntitledEntry')}
+                  <ThemedText
+                    size={14}
+                    weight="bold"
+                    numberOfLines={1}
+                    testID={`lorebook-entry-title-${index}`}
+                  >
+                    {lorebookEntryTitle(entry, t('lorebookUntitledEntry'))}
                   </ThemedText>
                   <ThemedText variant="muted" size={12} numberOfLines={1}>
                     {(entry.keys ?? []).join(', ') || t('lorebookNoKeys')}
