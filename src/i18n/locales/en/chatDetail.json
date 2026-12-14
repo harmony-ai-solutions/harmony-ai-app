@@ -49,7 +49,7 @@
   "partnerSettings": "Partner / Character Settings",
   "partnerSettingsCaption": "Edit {{name}}'s settings and modules",
   "restartFromOpening": "Restart from opening…",
-  "restartFromOpeningCaption": "Start a new conversation from one of {{name}}'s authored openings",
+  "restartFromOpeningCaption": "Choose one of {{name}}'s authored openings for this chat",
   "greeting": "Greeting",
   "greetingHint": "The opening message this character sends when a chat starts.",
   "alternateGreetings": "Alternate Greetings",

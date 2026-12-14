@@ -94,14 +94,15 @@ jest.mock('react-native-paper', () => {
 });
 
 const OPTIONS = [
-  { index: 0, kind: 'default', text: 'First opening', position: null },
+  { index: 0, kind: 'default', text: 'First opening', position: null, tag: null },
   ...[1, 2, 3, 4, 5, 6, 7].map(n => ({
     index: n,
     kind: 'alternate',
     text: `Alternate ${n}`,
     position: n,
+    tag: n === 7 ? 'After the Battle' : null,
   })),
-  { index: -1, kind: 'none', text: '', position: null },
+  { index: -1, kind: 'none', text: '', position: null, tag: null },
 ] as any[];
 
 const baseProps = {
@@ -112,6 +113,8 @@ const baseProps = {
   options: OPTIONS,
   selectedIndex: 0,
   busy: false,
+  used: false,
+  userName: 'Alex',
   onSelect: jest.fn(),
   onDismiss: jest.fn(),
 };
@@ -188,18 +191,147 @@ describe('GreetingPickerSheet — scrollable list + pinned footer', () => {
     expect(scrollStyle.flexShrink).toBe(1);
   });
 
-  it('forwards row selection and dismissal (busy disables the footer)', async () => {
+  it('row tap previews (no dispatch yet), confirm dispatches, dismiss forwards', async () => {
     const { getByTestId, rerender } = await render(<GreetingPickerSheet {...baseProps} />);
     await fireEvent.press(getByTestId('opening-option-7'));
+    expect(baseProps.onSelect).not.toHaveBeenCalled();
+    expect(getByTestId('opening-picker-preview')).toBeTruthy();
+    await fireEvent.press(getByTestId('opening-picker-confirm'));
     expect(baseProps.onSelect).toHaveBeenCalledWith(7);
-    await fireEvent.press(getByTestId('opening-picker-dismiss'));
+
+    await rerender(<GreetingPickerSheet {...baseProps} selectedIndex={0} />);
+    const fresh = await render(<GreetingPickerSheet {...baseProps} />);
+    await fireEvent.press(fresh.getByTestId('opening-picker-dismiss'));
     expect(baseProps.onDismiss).toHaveBeenCalledTimes(1);
 
-    await rerender(<GreetingPickerSheet {...baseProps} busy />);
+    await fresh.rerender(<GreetingPickerSheet {...baseProps} busy />);
     expect(
-      getByTestId('opening-picker-dismiss').props.accessibilityState.disabled,
+      fresh.getByTestId('opening-picker-dismiss').props.accessibilityState.disabled,
     ).toBe(true);
-    expect(getByTestId('opening-picker-busy')).toBeTruthy();
+    expect(fresh.getByTestId('opening-picker-busy')).toBeTruthy();
+  });
+});
+
+describe('GreetingPickerSheet — D25 preview panel (replaces native confirm)', () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  it('tapping a row switches to the preview panel with label, tag and full text', async () => {
+    const { getByTestId, queryByTestId } = await render(
+      <GreetingPickerSheet {...baseProps} mode="first" />,
+    );
+    await fireEvent.press(getByTestId('opening-option-7'));
+
+    expect(getByTestId('opening-picker-preview')).toBeTruthy();
+    expect(queryByTestId('opening-picker-scroll')).toBeNull();
+    expect(getByTestId('opening-picker-preview-label').props.children).toBe(
+      'openingIndexed',
+    );
+    expect(getByTestId('opening-picker-preview-tag').props.children).toBe(
+      'After the Battle',
+    );
+    expect(getByTestId('opening-picker-preview-text').props.children).toBe(
+      'Alternate 7',
+    );
+    expect(baseProps.onSelect).not.toHaveBeenCalled();
+  });
+
+  it('Back returns to the list with the selection preserved', async () => {
+    const { getByTestId, queryByTestId } = await render(
+      <GreetingPickerSheet {...baseProps} />,
+    );
+    await fireEvent.press(getByTestId('opening-option-7'));
+    await fireEvent.press(getByTestId('opening-picker-preview-back'));
+
+    expect(queryByTestId('opening-picker-preview')).toBeNull();
+    expect(getByTestId('opening-picker-scroll')).toBeTruthy();
+    // The previewed row stays selected in the list.
+    expect(getByTestId('opening-option-7').props.accessibilityState.selected).toBe(true);
+    expect(getByTestId('opening-option-7-selected')).toBeTruthy();
+    expect(baseProps.onSelect).not.toHaveBeenCalled();
+  });
+
+  it('unused chat: opening → "Replace opening" + replace explanation (D19)', async () => {
+    const { getByTestId } = await render(
+      <GreetingPickerSheet {...baseProps} used={false} />,
+    );
+    await fireEvent.press(getByTestId('opening-option-7'));
+
+    expect(getByTestId('opening-picker-preview-title').props.children).toBe(
+      'openingConfirmReplaceTitle',
+    );
+    expect(getByTestId('opening-picker-preview-explanation').props.children).toBe(
+      'openingConfirmReplaceBody',
+    );
+    expect(getByTestId('opening-picker-confirm-label').props.children).toBe(
+      'openingConfirmReplaceAction',
+    );
+  });
+
+  it('unused chat + no opening → "Start without an opening" + remove explanation (D19)', async () => {
+    const { getByTestId, queryByTestId } = await render(
+      <GreetingPickerSheet {...baseProps} used={false} />,
+    );
+    await fireEvent.press(getByTestId('opening-option--1'));
+
+    expect(getByTestId('opening-picker-preview-label').props.children).toBe(
+      'openingNone',
+    );
+    expect(queryByTestId('opening-picker-preview-text')).toBeNull();
+    expect(getByTestId('opening-picker-preview-title').props.children).toBe(
+      'openingConfirmRemoveTitle',
+    );
+    expect(getByTestId('opening-picker-preview-explanation').props.children).toBe(
+      'openingConfirmRemoveBody',
+    );
+    expect(getByTestId('opening-picker-confirm-label').props.children).toBe(
+      'openingConfirmStartNoOpeningAction',
+    );
+  });
+
+  it('used chat: opening → "Start from this opening" + restart explanation (D19)', async () => {
+    const { getByTestId } = await render(
+      <GreetingPickerSheet {...baseProps} used />,
+    );
+    await fireEvent.press(getByTestId('opening-option-7'));
+
+    expect(getByTestId('opening-picker-preview-title').props.children).toBe(
+      'openingConfirmRestartTitle',
+    );
+    expect(getByTestId('opening-picker-preview-explanation').props.children).toBe(
+      'openingConfirmRestartBody',
+    );
+    expect(getByTestId('opening-picker-confirm-label').props.children).toBe(
+      'openingConfirmStartAction',
+    );
+  });
+
+  it('used chat + no opening → "Start without an opening" + no-opening restart explanation (D19)', async () => {
+    const { getByTestId } = await render(
+      <GreetingPickerSheet {...baseProps} used />,
+    );
+    await fireEvent.press(getByTestId('opening-option--1'));
+
+    expect(getByTestId('opening-picker-preview-explanation').props.children).toBe(
+      'openingConfirmRestartNoOpeningBody',
+    );
+    expect(getByTestId('opening-picker-confirm-label').props.children).toBe(
+      'openingConfirmStartNoOpeningAction',
+    );
+  });
+
+  it('also previews + confirms in the chat-start picker (first mode)', async () => {
+    const { getByTestId } = await render(
+      <GreetingPickerSheet {...baseProps} mode="first" used={false} />,
+    );
+    await fireEvent.press(getByTestId('opening-option-1'));
+    expect(getByTestId('opening-picker-preview-label').props.children).toBe(
+      'openingIndexed',
+    );
+    expect(getByTestId('opening-picker-confirm-label').props.children).toBe(
+      'openingConfirmReplaceAction',
+    );
+    await fireEvent.press(getByTestId('opening-picker-confirm'));
+    expect(baseProps.onSelect).toHaveBeenCalledWith(1);
   });
 });
 

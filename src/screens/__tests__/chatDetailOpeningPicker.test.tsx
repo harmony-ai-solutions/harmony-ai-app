@@ -318,6 +318,8 @@ jest.mock('../../components/chat/GreetingPickerSheet', () => {
         onSelect: props.onSelect,
         onDismiss: props.onDismiss,
         scenario: props.scenario,
+        used: props.used,
+        userName: props.userName,
       }),
   };
 });
@@ -531,7 +533,7 @@ describe('ChatDetailScreen — authored-opening picker (SELECT_GREETING)', () =>
     );
   });
 
-  it('menu "Restart from opening…" opens the list and confirms before dispatching', async () => {
+  it('menu "Restart from opening…" opens the list, passes used/userName and dispatches on confirm', async () => {
     // A started conversation: greeting + one user turn.
     getRecentConversationMessages.mockResolvedValue([
       makeGreetingMsg(),
@@ -562,24 +564,17 @@ describe('ChatDetailScreen — authored-opening picker (SELECT_GREETING)', () =>
     expect(sheet.props.mode).toBe('restart');
     // The live opening (the delivered default) is preselected.
     expect(sheet.props.selectedIndex).toBe(0);
+    // D25: the sheet owns the preview + D19 copy; the screen tells it whether
+    // the chat is used and the {{user}} display name for macro resolution.
+    expect(sheet.props.used).toBe(true);
+    expect(sheet.props.userName).toBe('You');
 
+    // The preview panel's confirm calls onSelect → SELECT_GREETING dispatch;
+    // no native alert is raised any more.
     await act(async () => {
       sheet.props.onSelect(7);
     });
-
-    // Confirmation first — nothing dispatched yet.
-    expect((EntitySessionService as any).selectGreeting).not.toHaveBeenCalled();
-    expect(mockShowAlert).toHaveBeenCalledTimes(1);
-    const [title, body, buttons] = mockShowAlert.mock.calls[0];
-    expect(title).toBe('scenario:openingConfirmRestartTitle');
-    expect(body).toBe('scenario:openingConfirmRestartBody');
-
-    const confirm = buttons.find((b: any) => b.style !== 'cancel');
-    expect(confirm.text).toBe('scenario:openingConfirmStartAction');
-
-    await act(async () => {
-      confirm.onPress();
-    });
+    expect(mockShowAlert).not.toHaveBeenCalled();
     expect((EntitySessionService as any).selectGreeting).toHaveBeenCalledWith({
       entityId: partnerEntityId,
       targetEntityId: ownEntityId,
@@ -587,7 +582,7 @@ describe('ChatDetailScreen — authored-opening picker (SELECT_GREETING)', () =>
     });
   });
 
-  it('unused chat (greeting only) restart copy: "Replace the opening?" / "Replace opening"', async () => {
+  it('unused chat (greeting only) passes used=false so the preview shows the replace copy', async () => {
     getRecentConversationMessages.mockResolvedValue([makeGreetingMsg()]);
     const utils = await renderScreen();
     await emitSessionStarted(true);
@@ -600,18 +595,19 @@ describe('ChatDetailScreen — authored-opening picker (SELECT_GREETING)', () =>
       fireEvent.press(utils.getByTestId('chat-restart-from-opening'));
     });
     const sheet = utils.getByTestId('greeting-picker-sheet');
+    expect(sheet.props.used).toBe(false);
     await act(async () => {
       sheet.props.onSelect(7);
     });
-
-    const [title, body, buttons] = mockShowAlert.mock.calls[0];
-    expect(title).toBe('scenario:openingConfirmReplaceTitle');
-    expect(body).toBe('scenario:openingConfirmReplaceBody');
-    const confirm = buttons.find((b: any) => b.style !== 'cancel');
-    expect(confirm.text).toBe('scenario:openingConfirmReplaceAction');
+    expect(mockShowAlert).not.toHaveBeenCalled();
+    expect((EntitySessionService as any).selectGreeting).toHaveBeenCalledWith({
+      entityId: partnerEntityId,
+      targetEntityId: ownEntityId,
+      greetingIndex: 7,
+    });
   });
 
-  it('unused chat + no opening copy: "Remove the opening?" / "Start without an opening"', async () => {
+  it('unused chat + no opening dispatches greeting_index -1 on confirm', async () => {
     getRecentConversationMessages.mockResolvedValue([makeGreetingMsg()]);
     const utils = await renderScreen();
     await emitSessionStarted(true);
@@ -624,15 +620,16 @@ describe('ChatDetailScreen — authored-opening picker (SELECT_GREETING)', () =>
       fireEvent.press(utils.getByTestId('chat-restart-from-opening'));
     });
     const sheet = utils.getByTestId('greeting-picker-sheet');
+    expect(sheet.props.used).toBe(false);
     await act(async () => {
       sheet.props.onSelect(-1);
     });
-
-    const [title, body, buttons] = mockShowAlert.mock.calls[0];
-    expect(title).toBe('scenario:openingConfirmRemoveTitle');
-    expect(body).toBe('scenario:openingConfirmRemoveBody');
-    const confirm = buttons.find((b: any) => b.style !== 'cancel');
-    expect(confirm.text).toBe('scenario:openingConfirmStartNoOpeningAction');
+    expect(mockShowAlert).not.toHaveBeenCalled();
+    expect((EntitySessionService as any).selectGreeting).toHaveBeenCalledWith({
+      entityId: partnerEntityId,
+      targetEntityId: ownEntityId,
+      greetingIndex: -1,
+    });
   });
 
   it('used chat restart keeps earlier messages and appends the new opening (D19/D20)', async () => {
@@ -659,15 +656,7 @@ describe('ChatDetailScreen — authored-opening picker (SELECT_GREETING)', () =>
     });
     const sheet = utils.getByTestId('greeting-picker-sheet');
     expect(sheet.props.selectedIndex).toBe(0);
-    await act(async () => {
-      sheet.props.onSelect(7);
-    });
-
-    const [title, body, buttons] = mockShowAlert.mock.calls[0];
-    expect(title).toBe('scenario:openingConfirmRestartTitle');
-    expect(body).toBe('scenario:openingConfirmRestartBody');
-    const confirm = buttons.find((b: any) => b.style !== 'cancel');
-    expect(confirm.text).toBe('scenario:openingConfirmStartAction');
+    expect(sheet.props.used).toBe(true);
 
     // Engine Behaviour B: new interaction seeded with the opening; earlier
     // rows stay in the transcript above the appended greeting row.
@@ -688,7 +677,7 @@ describe('ChatDetailScreen — authored-opening picker (SELECT_GREETING)', () =>
     ]);
 
     await act(async () => {
-      confirm.onPress();
+      sheet.props.onSelect(7);
     });
     await act(async () => {});
 
@@ -730,15 +719,7 @@ describe('ChatDetailScreen — authored-opening picker (SELECT_GREETING)', () =>
       fireEvent.press(utils.getByTestId('chat-restart-from-opening'));
     });
     const sheet = utils.getByTestId('greeting-picker-sheet');
-    await act(async () => {
-      sheet.props.onSelect(-1);
-    });
-
-    const [title, body, buttons] = mockShowAlert.mock.calls[0];
-    expect(title).toBe('scenario:openingConfirmRestartTitle');
-    expect(body).toBe('scenario:openingConfirmRestartNoOpeningBody');
-    const confirm = buttons.find((b: any) => b.style !== 'cancel');
-    expect(confirm.text).toBe('scenario:openingConfirmStartNoOpeningAction');
+    expect(sheet.props.used).toBe(true);
 
     (EntitySessionService as any).selectGreeting.mockResolvedValue({
       greeting: '',
@@ -750,7 +731,7 @@ describe('ChatDetailScreen — authored-opening picker (SELECT_GREETING)', () =>
     getRecentConversationMessages.mockResolvedValue(earlier);
 
     await act(async () => {
-      confirm.onPress();
+      sheet.props.onSelect(-1);
     });
     await act(async () => {});
 
@@ -773,11 +754,7 @@ describe('ChatDetailScreen — authored-opening picker (SELECT_GREETING)', () =>
       fireEvent.press(utils.getByTestId('chat-restart-from-opening'));
     });
     const sheet = utils.getByTestId('greeting-picker-sheet');
-    await act(async () => {
-      sheet.props.onSelect(7);
-    });
-    const buttons = mockShowAlert.mock.calls[0][2];
-    const confirm = buttons.find((b: any) => b.style !== 'cancel');
+    expect(sheet.props.used).toBe(false);
 
     (EntitySessionService as any).selectGreeting.mockResolvedValue({
       greeting: ALTERNATES[6],
@@ -790,7 +767,7 @@ describe('ChatDetailScreen — authored-opening picker (SELECT_GREETING)', () =>
     ]);
 
     await act(async () => {
-      confirm.onPress();
+      sheet.props.onSelect(7);
     });
     await act(async () => {});
     expect(mockLogWarn).toHaveBeenCalledWith(

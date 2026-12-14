@@ -3176,63 +3176,17 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
     ],
   );
 
-  /** Row tap: the chat-start picker applies immediately; a restart confirms. */
+  /**
+   * Confirmation from the picker's preview panel (D25 — replaces the native
+   * alert): the preview panel owns the D19 copy and calls this only when the
+   * user confirms, so dispatch SELECT_GREETING directly.
+   */
   const handleOpeningPick = useCallback(
     (index: number) => {
       if (openingApplying) return;
-      if (openingPickerMode !== 'restart') {
-        void performSelectGreeting(index);
-        return;
-      }
-      const noOpening = index === NO_OPENING_INDEX;
-      const used = isTranscriptUsed(messages);
-      // D19: exact owner-approved copy — say what will actually happen.
-      // The chat list is keyed by character (one thread per pair), so the old
-      // "current one stays in the list" claim was wrong.
-      const title = !used
-        ? noOpening
-          ? t('scenario:openingConfirmRemoveTitle')
-          : t('scenario:openingConfirmReplaceTitle')
-        : t('scenario:openingConfirmRestartTitle');
-      const body = !used
-        ? noOpening
-          ? t('scenario:openingConfirmRemoveBody')
-          : t('scenario:openingConfirmReplaceBody')
-        : noOpening
-          ? t('scenario:openingConfirmRestartNoOpeningBody', { name: charName })
-          : t('scenario:openingConfirmRestartBody', { name: charName });
-      const confirmAction = !used
-        ? noOpening
-          ? t('scenario:openingConfirmStartNoOpeningAction')
-          : t('scenario:openingConfirmReplaceAction')
-        : noOpening
-          ? t('scenario:openingConfirmStartNoOpeningAction')
-          : t('scenario:openingConfirmStartAction');
-      showAlert(
-        title,
-        body,
-        [
-          { text: t('common:cancel'), style: 'cancel' },
-          {
-            text: confirmAction,
-            style: 'default',
-            onPress: () => {
-              void performSelectGreeting(index);
-            },
-          },
-        ],
-        { icon: 'restart' },
-      );
+      void performSelectGreeting(index);
     },
-    [
-      openingApplying,
-      openingPickerMode,
-      performSelectGreeting,
-      showAlert,
-      t,
-      messages,
-      charName,
-    ],
+    [openingApplying, performSelectGreeting],
   );
 
   const dismissOpeningPicker = useCallback(() => {
@@ -4328,6 +4282,8 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
               : null
         }
         busy={openingApplying}
+        used={isTranscriptUsed(messages)}
+        userName={ownEntityName}
         onSelect={handleOpeningPick}
         onDismiss={dismissOpeningPicker}
       />

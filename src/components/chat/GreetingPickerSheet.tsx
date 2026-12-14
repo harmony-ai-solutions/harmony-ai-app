@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ScrollView,
   StyleSheet,
@@ -14,7 +14,12 @@ import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useAppTheme } from '../../contexts/ThemeContext';
 import { ThemedText } from '../themed/ThemedText';
 import { ThemedButton } from '../themed/ThemedButton';
-import { OpeningOption, openingLabelParts } from './greetingPicker';
+import { resolveMacros } from '../../utils/macros';
+import {
+  NO_OPENING_INDEX,
+  OpeningOption,
+  openingLabelParts,
+} from './greetingPicker';
 
 export interface GreetingPickerSheetProps {
   open: boolean;
@@ -34,7 +39,17 @@ export interface GreetingPickerSheetProps {
   selectedIndex: number | null;
   /** A dispatch is in flight — rows are inert. */
   busy?: boolean;
-  /** The user picked a row (the caller confirms restart-mode selections). */
+  /**
+   * True when the loaded transcript has messages beyond the opening (D19).
+   * Drives the preview panel's confirmation copy (replace vs restart).
+   */
+  used?: boolean;
+  /** User/own display name ({{user}} macro substitution in the preview). */
+  userName?: string;
+  /**
+   * The preview panel's confirmation button was pressed for `index`
+   * (D25 — the row tap previews; the caller dispatches only on confirm).
+   */
   onSelect: (index: number) => void;
   /** Backdrop / button dismissal. First mode = keep the delivered default. */
   onDismiss: () => void;
@@ -58,6 +73,8 @@ export const GreetingPickerSheet: React.FC<GreetingPickerSheetProps> = ({
   options,
   selectedIndex,
   busy = false,
+  used = false,
+  userName = '',
   onSelect,
   onDismiss,
 }) => {
@@ -71,6 +88,15 @@ export const GreetingPickerSheet: React.FC<GreetingPickerSheetProps> = ({
   // safe area on both normal and compact screens.
   const sheetMaxHeight = Math.max(240, Math.round(windowHeight * 0.86));
 
+  // D25: tapping a row switches to a SECOND (preview) panel. `pendingIndex`
+  // keeps the chosen row highlighted when Back returns to the list.
+  const [previewIndex, setPreviewIndex] = useState<number | null>(null);
+  const [pendingIndex, setPendingIndex] = useState<number | null>(selectedIndex);
+  useEffect(() => {
+    setPendingIndex(selectedIndex);
+    setPreviewIndex(null);
+  }, [selectedIndex, open, mode]);
+
   if (!theme) return null;
   // Render nothing (and mount no paper Portal/Modal) while closed — screens
   // that never open the picker keep their render tree untouched.
@@ -80,16 +106,25 @@ export const GreetingPickerSheet: React.FC<GreetingPickerSheetProps> = ({
   const accentSecondary =
     theme.colors.accent.secondary ?? theme.colors.accent.primaryHover;
 
-  const renderRow = (option: OpeningOption) => {
-    const selected = option.index === selectedIndex;
+  const highlightedIndex = pendingIndex ?? selectedIndex;
+  const previewOption =
+    previewIndex !== null
+      ? options.find(option => option.index === previewIndex) ?? null
+      : null;
+
+  const optionTitle = (option: OpeningOption): string => {
     const label = openingLabelParts(option);
     // Explicit literals per the repo i18n convention (no dynamic key strings).
-    const title =
-      label.key === 'openingDefault'
-        ? t('openingDefault')
-        : label.key === 'openingIndexed'
-          ? t('openingIndexed', { n: option.position ?? option.index })
-          : t('openingNone');
+    return label.key === 'openingDefault'
+      ? t('openingDefault')
+      : label.key === 'openingIndexed'
+        ? t('openingIndexed', { n: option.position ?? option.index })
+        : t('openingNone');
+  };
+
+  const renderRow = (option: OpeningOption) => {
+    const selected = option.index === highlightedIndex;
+    const title = optionTitle(option);
     return (
       <TouchableOpacity
         key={option.index}
@@ -98,7 +133,11 @@ export const GreetingPickerSheet: React.FC<GreetingPickerSheetProps> = ({
         accessibilityState={{ selected, disabled: busy }}
         disabled={busy}
         activeOpacity={0.7}
-        onPress={() => onSelect(option.index)}
+        onPress={() => {
+          if (busy) return;
+          setPendingIndex(option.index);
+          setPreviewIndex(option.index);
+        }}
         style={[
           styles.row,
           {
@@ -151,6 +190,35 @@ export const GreetingPickerSheet: React.FC<GreetingPickerSheetProps> = ({
     );
   };
 
+  // D19/D25 preview-panel copy: the confirmation label + one explanatory line
+  // reflect what will actually happen (unused chat = swap in place; used chat
+  // = new conversation; -1 = no opening).
+  const previewNoOpening = previewOption?.index === NO_OPENING_INDEX;
+  const previewTitle = previewOption ? optionTitle(previewOption) : '';
+  const previewText =
+    previewOption && !previewNoOpening
+      ? resolveMacros(previewOption.text, characterName, userName)
+      : '';
+  const confirmTitle = !used
+    ? previewNoOpening
+      ? t('openingConfirmRemoveTitle')
+      : t('openingConfirmReplaceTitle')
+    : t('openingConfirmRestartTitle');
+  const confirmBody = !used
+    ? previewNoOpening
+      ? t('openingConfirmRemoveBody')
+      : t('openingConfirmReplaceBody')
+    : previewNoOpening
+      ? t('openingConfirmRestartNoOpeningBody', { name: characterName })
+      : t('openingConfirmRestartBody', { name: characterName });
+  const confirmLabel = !used
+    ? previewNoOpening
+      ? t('openingConfirmStartNoOpeningAction')
+      : t('openingConfirmReplaceAction')
+    : previewNoOpening
+      ? t('openingConfirmStartNoOpeningAction')
+      : t('openingConfirmStartAction');
+
   return (
     <Portal>
       <Modal
@@ -186,81 +254,180 @@ export const GreetingPickerSheet: React.FC<GreetingPickerSheetProps> = ({
 
           <View style={styles.grabber} />
 
-          <View style={styles.header}>
-            <ThemedText
-              size={18}
-              weight="bold"
-              style={styles.title}
-              testID="opening-picker-title"
-            >
-              {mode === 'first'
-                ? t('openingPickerTitle')
-                : t('openingRestartTitle')}
-            </ThemedText>
-            <ThemedText variant="muted" size={12} style={styles.subtitle}>
-              {mode === 'first'
-                ? t('openingPickerSubtitle', { name: characterName })
-                : t('openingRestartSubtitle')}
-            </ThemedText>
-          </View>
-
-          <ScrollView
-            style={styles.scroll}
-            contentContainerStyle={styles.scrollContent}
-            keyboardShouldPersistTaps="handled"
-            testID="opening-picker-scroll"
-          >
-            {options.map(renderRow)}
-
-            {scenario && scenario.trim().length > 0 ? (
-              <View
-                style={[
-                  styles.scenarioBlock,
-                  { borderColor: theme.colors.border.default },
-                ]}
-                testID="opening-picker-scenario"
+          {previewOption ? (
+            // ── SECOND panel (D25): full opening preview + Back + Confirm ──
+            <View style={styles.panel} testID="opening-picker-preview">
+              <TouchableOpacity
+                onPress={() => {
+                  if (busy) return;
+                  setPreviewIndex(null);
+                }}
+                disabled={busy}
+                activeOpacity={0.7}
+                accessibilityRole="button"
+                accessibilityLabel={t('common:back')}
+                style={styles.previewBack}
+                testID="opening-picker-preview-back"
               >
-                <ThemedText variant="muted" size={11} weight="medium">
-                  {t('openingPickerScenarioLabel')}
+                <Icon name="chevron-left" size={22} color={theme.colors.text.primary} />
+                <ThemedText size={14} weight="medium">
+                  {t('common:back')}
+                </ThemedText>
+              </TouchableOpacity>
+
+              <ScrollView
+                style={styles.scroll}
+                contentContainerStyle={styles.scrollContent}
+                testID="opening-picker-preview-scroll"
+              >
+                <View style={styles.previewHeaderRow}>
+                  <ThemedText
+                    size={16}
+                    weight="bold"
+                    variant="accent"
+                    testID="opening-picker-preview-label"
+                  >
+                    {previewTitle}
+                  </ThemedText>
+                  {previewOption.tag ? (
+                    <ThemedText
+                      variant="muted"
+                      size={12}
+                      style={styles.tag}
+                      testID="opening-picker-preview-tag"
+                    >
+                      {previewOption.tag}
+                    </ThemedText>
+                  ) : null}
+                </View>
+                {previewText.trim().length > 0 ? (
+                  <ThemedText
+                    size={14}
+                    style={styles.previewBodyText}
+                    testID="opening-picker-preview-text"
+                  >
+                    {previewText}
+                  </ThemedText>
+                ) : null}
+              </ScrollView>
+
+              <View
+                style={[styles.footer, { paddingBottom: bottom + 12 }]}
+                testID="opening-picker-footer"
+              >
+                {busy ? (
+                  <ThemedText
+                    variant="muted"
+                    size={12}
+                    testID="opening-picker-busy"
+                    style={styles.busy}
+                  >
+                    {t('openingPickerBusy')}
+                  </ThemedText>
+                ) : null}
+                <ThemedText
+                  size={14}
+                  weight="medium"
+                  testID="opening-picker-preview-title"
+                >
+                  {confirmTitle}
                 </ThemedText>
                 <ThemedText
                   variant="secondary"
                   size={12}
-                  numberOfLines={6}
-                  style={styles.scenarioText}
+                  style={styles.previewExplanation}
+                  testID="opening-picker-preview-explanation"
                 >
-                  {scenario}
+                  {confirmBody}
+                </ThemedText>
+                <ThemedButton
+                  variant="primary"
+                  label={confirmLabel}
+                  onPress={() => onSelect(previewOption.index)}
+                  disabled={busy}
+                  testID="opening-picker-confirm"
+                />
+              </View>
+            </View>
+          ) : (
+            <>
+              <View style={styles.header}>
+                <ThemedText
+                  size={18}
+                  weight="bold"
+                  style={styles.title}
+                  testID="opening-picker-title"
+                >
+                  {mode === 'first'
+                    ? t('openingPickerTitle')
+                    : t('openingRestartTitle')}
+                </ThemedText>
+                <ThemedText variant="muted" size={12} style={styles.subtitle}>
+                  {mode === 'first'
+                    ? t('openingPickerSubtitle', { name: characterName })
+                    : t('openingRestartSubtitle')}
                 </ThemedText>
               </View>
-            ) : null}
-          </ScrollView>
 
-          <View
-            style={[styles.footer, { paddingBottom: bottom + 12 }]}
-            testID="opening-picker-footer"
-          >
-            {busy ? (
-              <ThemedText
-                variant="muted"
-                size={12}
-                testID="opening-picker-busy"
-                style={styles.busy}
+              <ScrollView
+                style={styles.scroll}
+                contentContainerStyle={styles.scrollContent}
+                keyboardShouldPersistTaps="handled"
+                testID="opening-picker-scroll"
               >
-                {t('openingPickerBusy')}
-              </ThemedText>
-            ) : null}
-            <ThemedButton
-              variant="ghost"
-              label={
-                mode === 'first'
-                  ? t('openingPickerKeepDefault')
-                  : t('common:cancel')
-              }
-              onPress={onDismiss}
-              disabled={busy}
-              testID="opening-picker-dismiss"
-            />
-          </View>
+                {options.map(renderRow)}
+
+                {scenario && scenario.trim().length > 0 ? (
+                  <View
+                    style={[
+                      styles.scenarioBlock,
+                      { borderColor: theme.colors.border.default },
+                    ]}
+                    testID="opening-picker-scenario"
+                  >
+                    <ThemedText variant="muted" size={11} weight="medium">
+                      {t('openingPickerScenarioLabel')}
+                    </ThemedText>
+                    <ThemedText
+                      variant="secondary"
+                      size={12}
+                      numberOfLines={6}
+                      style={styles.scenarioText}
+                    >
+                      {scenario}
+                    </ThemedText>
+                  </View>
+                ) : null}
+              </ScrollView>
+
+              <View
+                style={[styles.footer, { paddingBottom: bottom + 12 }]}
+                testID="opening-picker-footer"
+              >
+                {busy ? (
+                  <ThemedText
+                    variant="muted"
+                    size={12}
+                    testID="opening-picker-busy"
+                    style={styles.busy}
+                  >
+                    {t('openingPickerBusy')}
+                  </ThemedText>
+                ) : null}
+                <ThemedButton
+                  variant="ghost"
+                  label={
+                    mode === 'first'
+                      ? t('openingPickerKeepDefault')
+                      : t('common:cancel')
+                  }
+                  onPress={onDismiss}
+                  disabled={busy}
+                  testID="opening-picker-dismiss"
+                />
+              </View>
+            </>
+          )}
         </View>
       </Modal>
     </Portal>
@@ -357,5 +524,32 @@ const styles = StyleSheet.create({
   busy: {
     textAlign: 'center',
     marginBottom: 6,
+  },
+  panel: {
+    // Constrain the preview panel inside the shell maxHeight so its ScrollView
+    // shrinks and the Back/Confirm footer stays pinned inside the safe area.
+    flexShrink: 1,
+  },
+  previewBack: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    minHeight: 44,
+    paddingLeft: 10,
+    paddingRight: 16,
+    marginTop: 4,
+  },
+  previewHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 8,
+  },
+  previewBodyText: {
+    lineHeight: 20,
+  },
+  previewExplanation: {
+    marginTop: 2,
+    marginBottom: 10,
+    lineHeight: 16,
   },
 });
