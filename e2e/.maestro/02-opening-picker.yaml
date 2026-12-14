@@ -1,0 +1,114 @@
+# e2e/.maestro/02-opening-picker.yaml
+# Authored-opening picker (engine contract 1.15.0, SELECT_GREETING).
+#
+# WHAT IT ASSERTS
+#   1. A genuinely NEW conversation with a card that carries alternate openings
+#      raises the chat-start picker once (the default opening was just
+#      auto-delivered by INIT_ENTITY).
+#   2. Picking the 8th opening ("After the Battle", engine greeting_index 7 —
+#      the card's 7th alternate) applies it: the transcript's greeting bubble is
+#      that opening and is marked "Opening 7 · After the Battle".
+#
+# PRECONDITIONS (the flow does NOT create them)
+#   - The dev APK is installed (`adb install -r e2e/app-debug.apk`).
+#   - `draconia_malfoy_postwar.png` (or the base card) is imported and the
+#     character is named "Draconia Malfoy" — import it through the ENGINE API
+#     (runbook §9b), not the app UI.
+#   - NO prior conversation for the (character, persona) pair: this is the
+#     first-ever chat, which is the only case that auto-delivers the default
+#     opening and therefore the only case that auto-opens the picker.
+#     `launchApp: clearState: true` would wipe the imported cards, so this flow
+#     deliberately does NOT clear state. To re-run it from a wiped device:
+#       adb shell pm clear ai.soulbits.chat.dev
+#       <re-import both cards via the engine API — runbook §9b>
+#   - Device: the AVD is 1080x2400 (Medium_Phone_2).
+#
+# STATUS: committed, NOT yet executed. The emulator is owned by agent STG-1;
+# this flow may run only after
+#   .current_work/avatar-feature/draconia-pilot/3-1-StageBringUp.md exists.
+
+appId: ai.soulbits.chat.dev
+
+---
+# Start WITHOUT clearState so the imported card survives (see PRECONDITIONS).
+- launchApp
+
+# Race the async self-update dialog against the app shell (see 01-smoke-boot).
+- extendedWaitUntil:
+    label: "App shell or self-update dialog appears"
+    visible: "My Profile|Update available"
+    timeout: 90000
+
+- runFlow:
+    when:
+      visible: "Update available"
+    commands:
+      - pressKey: Back
+
+- extendedWaitUntil:
+    label: "App shell renders (tab bar visible)"
+    visible: "My Profile"
+    timeout: 30000
+
+- waitForAnimationToEnd:
+    timeout: 5000
+- runFlow:
+    when:
+      visible: "Update available"
+    commands:
+      - pressKey: Back
+
+# ── Characters → the Draconia card → AI profile → Chat ──────────────────────
+- tapOn:
+    id: "tab-characters"
+
+- extendedWaitUntil:
+    label: "Character list shows Draconia"
+    visible: "Draconia Malfoy"
+    timeout: 20000
+
+- tapOn: "Draconia Malfoy"
+
+- extendedWaitUntil:
+    label: "AI profile opened"
+    visible:
+      id: "ai-profile-chat-button"
+    timeout: 20000
+
+- tapOn:
+    id: "ai-profile-chat-button"
+
+# ── The picker (first-ever chat with authored alternates) ───────────────────
+- extendedWaitUntil:
+    label: "Authored-opening picker is offered"
+    visible:
+      id: "opening-option-7"
+    timeout: 45000
+
+- takeScreenshot: opening-picker-visible
+
+# Pick the 8th authored opening (index 7 = alternate_greetings[6]).
+# scrollUntilVisible: the sheet's row list scrolls on small viewports.
+- scrollUntilVisible:
+    element:
+      id: "opening-option-7"
+    direction: DOWN
+    timeout: 10000
+
+- tapOn:
+    id: "opening-option-7"
+
+# ── The transcript now opens on the chosen opening ──────────────────────────
+- extendedWaitUntil:
+    label: "Chosen opening is the greeting bubble"
+    visible: "May 1998.*"
+    timeout: 20000
+
+# The active-opening marker above the bubble (audit rows 6-7).
+- assertVisible: "Opening 7.*After the Battle"
+
+# The picker is gone (a pick closes it).
+- assertNotVisible:
+    id: "opening-option-7"
+
+- takeScreenshot: opening-picker-applied
