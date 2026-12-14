@@ -51,8 +51,6 @@ import {
   getDistinctTags,
   deleteCharacterProfile,
   deleteCharacterProfileCascade,
-  createCharacterProfile,
-  createCharacterImage,
   getFavoriteCharacterProfileIds,
   toggleCharacterFavorite,
 } from '../database/repositories';
@@ -92,7 +90,10 @@ import {
 import { filterBlockedCharacterProfiles } from '../utils/blockedContentFilters';
 import * as SocialService from '../services/social/SocialService';
 import { CharacterProfile } from '../database/models';
-import { CharacterCardImportError } from '../services/CharacterCardImportService';
+import {
+  CharacterCardImportError,
+  persistMappedCharacterCard,
+} from '../services/CharacterCardImportService';
 import { openCharacterChat } from '../services/CharacterChatService';
 
 function importMessageKey(code?: string): string {
@@ -713,12 +714,19 @@ export const CharactersScreen: React.FC = () => {
     }
   };
 
-/** Persist the already-mapped profile + optional embedded image (3-5). */
-  const persistImported = async (mapped: ReturnType<typeof mapCardToProfile>) => {
-    await createCharacterProfile(mapped.profile);
-    if (mapped.image) {
-      await createCharacterImage(mapped.image);
-    }
+  /**
+   * Persist the already-mapped profile + optional embedded portrait (3-5).
+   *
+   * Returns the ENGINE-minted profile id — the mapper's `profile.id` /
+   * `image.character_profile_id` are client-side placeholders and do not exist
+   * engine-side, so the id from the create response is the only one that can be
+   * used for the image upload, the reload or the editor deep-link (O-2).
+   */
+  const persistImported = async (
+    mapped: ReturnType<typeof mapCardToProfile>,
+  ): Promise<string> => {
+    const { profileId } = await persistMappedCharacterCard(mapped);
+    return profileId;
   };
 
   const closeReviewAndRefresh = async () => {
@@ -726,9 +734,19 @@ export const CharactersScreen: React.FC = () => {
     await loadProfiles();
   };
 
+  /**
+   * Import failure surface. A `CharacterCardImportError` means the CARD could
+   * not be read (parse/type/name) and its own copy is accurate; anything else
+   * is a persistence failure and must NOT be reported as "could not read this
+   * character card" (O-2: a persist failure was shown as a parse failure).
+   */
   const handleImportError = (err: unknown) => {
     log.error('Failed to persist imported card:', err);
-    showAlert(t('importFailed'), t('importParseFailed'));
+    const messageKey =
+      err instanceof CharacterCardImportError
+        ? importMessageKey(err.code)
+        : 'importSaveFailed';
+    showAlert(t('importFailed'), t(messageKey));
     setPendingImport(null);
   };
 
@@ -747,8 +765,7 @@ export const CharactersScreen: React.FC = () => {
   const handleImportReviewAndEdit = async () => {
     if (!pendingImport) return;
     try {
-      await persistImported(pendingImport.mapped);
-      const profileId = pendingImport.mapped.profile.id;
+      const profileId = await persistImported(pendingImport.mapped);
       await closeReviewAndRefresh();
       navigation.navigate('CreateAI', { editProfileId: profileId });
     } catch (e) {
@@ -760,8 +777,7 @@ export const CharactersScreen: React.FC = () => {
   const handleImportGenerateGreeting = async () => {
     if (!pendingImport) return;
     try {
-      await persistImported(pendingImport.mapped);
-      const profileId = pendingImport.mapped.profile.id;
+      const profileId = await persistImported(pendingImport.mapped);
       await closeReviewAndRefresh();
       navigation.navigate('CreateAI', { editProfileId: profileId });
     } catch (e) {

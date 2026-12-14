@@ -17,6 +17,7 @@ import {
 import {
   createCharacterProfile,
   createCharacterImage,
+  deleteCharacterProfile,
 } from '../database/repositories';
 import { setCharacterCreator } from './social/SocialService';
 import { base64ToUint8Array } from '../database/base64';
@@ -50,6 +51,16 @@ export interface ImportResult {
   /** Non-spec card keys detected and dropped on import (empty when the card
    *  was fully spec-conformant). Callers can surface this as a user warning. */
   droppedFields: string[];
+}
+
+/** A mapped card: the row payloads `mapCardToProfile` produced. */
+export type MappedCharacterCard = ReturnType<typeof mapCardToProfile>;
+
+export interface PersistMappedCardResult {
+  /** The ENGINE-minted profile id (never the mapper's client-side id). */
+  profileId: string;
+  name: string;
+  hadImage: boolean;
 }
 
 // ============================================================================
@@ -115,6 +126,74 @@ const log = createLogger('[CharacterCardImportService]');
 // ============================================================================
 // Main API
 // ============================================================================
+
+/**
+ * Persist an already-mapped card: create the profile, then upload its embedded
+ * portrait.
+ *
+ * The ENGINE mints the profile id (`POST /api/character-profiles` overrides any
+ * client id), so the mapper's own `image.character_profile_id` is stale the
+ * moment the create returns — it must be replaced with the ENGINE's id before
+ * the upload or the engine rejects the nested image route (404/FK) and the user
+ * loses the portrait. This is the single seam for that rule (O-2): the review
+ * sheet's Save/Edit/Generate actions and `importCharacterCardFromFile` all go
+ * through it.
+ *
+ * If the portrait upload fails, the just-created profile is deleted again so a
+ * failed import never leaves a half-imported, portrait-less card behind.
+ *
+ * @throws CharacterCardImportError when the card cannot be mapped (propagated
+ *         from the caller's map step); persistence errors propagate unchanged
+ *         for the caller to report truthfully (persist ≠ parse).
+ */
+export async function persistMappedCharacterCard(
+  mapped: MappedCharacterCard,
+  creator?: {
+    creatorUserId: string;
+    creatorDisplayName: string;
+    creatorAvatarUrl: string | null;
+  },
+): Promise<PersistMappedCardResult> {
+  const created = await createCharacterProfile(mapped.profile);
+  const profileId = created.id;
+
+  try {
+    if (creator) {
+      try {
+        await setCharacterCreator({
+          profileId,
+          userId: creator.creatorUserId,
+        });
+      } catch (err) {
+        log.warn('Failed to record character creator:', err);
+      }
+    }
+    if (mapped.image) {
+      await createCharacterImage({
+        ...mapped.image,
+        character_profile_id: profileId,
+      });
+    }
+  } catch (e) {
+    // Compensating delete: the profile row was created seconds ago and nothing
+    // references it yet, so removing it keeps a failed import atomic.
+    try {
+      await deleteCharacterProfile(profileId);
+    } catch (cleanupError) {
+      log.warn(
+        `Failed to roll back profile ${profileId} after a failed import:`,
+        cleanupError,
+      );
+    }
+    throw e;
+  }
+
+  return {
+    profileId,
+    name: created.name ?? mapped.profile.name,
+    hadImage: !!mapped.image,
+  };
+}
 
 /**
  * Import a character card from a local file URI.
@@ -209,32 +288,18 @@ export async function importCharacterCardFromFile(
     throw new CharacterCardImportError('parse_failed');
   }
 
-  // Step 5: Persist. The ENGINE mints the profile id (`POST
-  // /api/character-profiles` ignores a client id) — create-then-use-response:
+  // Step 5: Persist. The ENGINE mints the profile id — create-then-use-response:
   // the returned id drives the creator record, the image upload and the result
-  // (owner ruling 1).
+  // (owner ruling 1). `persistMappedCharacterCard` owns that rule so the review
+  // sheet's path cannot drift from this one.
   try {
-    const created = await createCharacterProfile(mapped.profile);
-    const profileId = created.id;
-    if (creator) {
-      try {
-        await setCharacterCreator({
-          profileId,
-          userId: creator.creatorUserId,
-        });
-      } catch (err) {
-        log.warn('Failed to record character creator:', err);
-      }
-    }
-    if (mapped.image) {
-      await createCharacterImage({ ...mapped.image, character_profile_id: profileId });
-    }
+    const persisted = await persistMappedCharacterCard(mapped, creator);
 
     // Step 6: Return result
     return {
-      profileId,
-      name: created.name ?? mapped.profile.name,
-      hadImage: !!mapped.image,
+      profileId: persisted.profileId,
+      name: persisted.name,
+      hadImage: persisted.hadImage,
       droppedFields,
     };
   } catch (e) {

@@ -53,6 +53,7 @@
   "importParseFailed": "Could not read this character card",
   "importNameRequired": "The card must have a name",
   "importReadFailed": "Could not read the file",
+  "importSaveFailed": "The card was read, but saving it failed. Nothing was imported — please try again.",
   "chatOpenFailed": "Could not open chat with this character.",
   "chatOpenReservedName": "This character's name is reserved — rename the card and retry.",
   "chatOpenSyncConflict": "Couldn't set up the AI (sync conflict). Please try again.",

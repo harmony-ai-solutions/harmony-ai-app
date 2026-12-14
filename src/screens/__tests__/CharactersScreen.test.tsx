@@ -209,6 +209,7 @@ jest.mock('../../services/CharacterCardImportService', () => ({
   CharacterCardImportError: class CharacterCardImportError extends Error {
     code?: string;
   },
+  persistMappedCharacterCard: jest.fn(),
 }));
 
 jest.mock('../../components/character-card/editor-sections/ImportReviewSheet', () => ({
