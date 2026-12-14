@@ -17,6 +17,7 @@
  */
 
 import React from 'react';
+import { StyleSheet } from 'react-native';
 import { act, cleanup, fireEvent, render } from '@testing-library/react-native';
 import {
   CreateAIScreen,
@@ -729,6 +730,43 @@ describe('CreateAIScreen — module wiring (4-3)', () => {
     await flush();
 
     expect(utils.getByTestId('module-option-backend-b2')).toBeTruthy();
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Edit AI Partner — bounded multiline inputs (owner device defect)
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('CreateAIScreen — bounded multiline fields', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockRouteParams = { editProfileId: 'profile-1' };
+    mockGetCharacterProfile.mockResolvedValue({
+      id: 'profile-1',
+      name: 'Draconia Malfoy',
+      description: 'Long imported description. '.repeat(80),
+    });
+    mockGetEntityByProfile.mockResolvedValue(null);
+    mockGetMapping.mockResolvedValue(null);
+    mockGetBackendConfigs.mockResolvedValue([]);
+  });
+
+  it('caps the Description field with internal scroll instead of expanding over the viewport', async () => {
+    const utils = await renderScreen();
+    await flush();
+
+    const description = utils.getByTestId('create-ai-description-input');
+    expect(description.props.multiline).toBe(true);
+    expect(description.props.scrollEnabled).toBe(true);
+    const style = StyleSheet.flatten(description.props.style);
+    expect(typeof style.maxHeight).toBe('number');
+    expect(style.maxHeight).toBeGreaterThan(0);
+    expect(style.maxHeight).toBeLessThanOrEqual(200);
+
+    // Sections below the Description (Persona & Prompts, Lorebook…) stay in
+    // the scroll content and remain toggleable.
+    expect(utils.getByTestId('details-section-toggle')).toBeTruthy();
+    expect(utils.getByTestId('lorebook-section-toggle')).toBeTruthy();
   });
 });
 

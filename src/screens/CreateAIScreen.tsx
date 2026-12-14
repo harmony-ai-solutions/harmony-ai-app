@@ -1589,9 +1589,13 @@ export const CreateAIScreen: React.FC<Props> = ({ route, navigation }) => {
             placeholder={t(placeholderKey)}
             placeholderTextColor={theme.colors.text.muted}
             multiline={multiline}
-            scrollEnabled={multiline ? false : undefined}
+            // Bound multiline fields (style maxHeight) with INTERNAL scroll:
+            // an unbounded multiline TextInput grows to the whole viewport and
+            // swallows the page scroll, hiding every section below it.
+            scrollEnabled={multiline ? true : undefined}
             textAlignVertical={multiline ? 'top' : undefined}
             autoCorrect={false}
+            testID={field ? `create-ai-${field}-input` : undefined}
           />
         </View>
       </View>
@@ -2048,6 +2052,7 @@ export const CreateAIScreen: React.FC<Props> = ({ route, navigation }) => {
                         placeholder={t('characters:postHistoryHint', 'Injected after the conversation history')}
                         placeholderTextColor={theme.colors.text.muted}
                         multiline
+                        scrollEnabled
                         numberOfLines={3}
                         textAlignVertical="top"
                         testID="post-history-input"
@@ -2504,6 +2509,9 @@ const styles = StyleSheet.create({
   },
   multilineInput: {
     minHeight: 54,
+    // Bounded prose box (~7 lines): long cards grow internally instead of
+    // pushing the rest of the editor off-screen and trapping page scrolls.
+    maxHeight: 160,
     paddingVertical: 0,
     textAlignVertical: 'top',
     lineHeight: 20,
