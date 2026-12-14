@@ -3,6 +3,7 @@
   "ctaScenario": "Scenario",
   "preparingOpening": "Preparing the opening…",
   "noGreetingHint": "This character has no greeting yet — start the conversation your way.",
+  "greetingAlreadyShownHint": "This opening already played in an earlier conversation with this character — start this one your way.",
   "swipeIndicator": "{{n}}/{{total}}",
   "scenarioRestart": "Restart scenario",
   "generate": "Generate",

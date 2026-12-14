@@ -7,6 +7,8 @@
  */
 import {
   buildGreetingSwipes,
+  hasAuthoredGreeting,
+  resolveEmptyChatHintKey,
   shouldRevealEmptyChat,
   shouldShowEmptyChatHint,
 } from '../ChatDetailScreen';
@@ -47,6 +49,55 @@ describe('shouldRevealEmptyChat (empty-chat splash reveal gate)', () => {
   it('never fires for non-empty chats (the content reveal owns those)', () => {
     expect(shouldRevealEmptyChat(false, false, 1)).toBe(false);
     expect(shouldRevealEmptyChat(false, true, 3)).toBe(false);
+  });
+});
+
+describe('hasAuthoredGreeting (F4: does the card carry an opening at all?)', () => {
+  it('detects an authored first_mes', () => {
+    expect(hasAuthoredGreeting({ first_mes: 'September 1991 — the train' })).toBe(true);
+  });
+
+  it('detects authored alternates without a first_mes', () => {
+    expect(
+      hasAuthoredGreeting({ first_mes: '   ', alternate_greetings: '["Alt one"]' }),
+    ).toBe(true);
+  });
+
+  it('is false for a card with neither (or no profile yet)', () => {
+    expect(hasAuthoredGreeting({ first_mes: '', alternate_greetings: '[]' })).toBe(false);
+    expect(hasAuthoredGreeting({ first_mes: '   ', alternate_greetings: '{not json' })).toBe(false);
+    expect(hasAuthoredGreeting(null)).toBe(false);
+  });
+});
+
+describe('resolveEmptyChatHintKey (F4: truthful empty-chat copy)', () => {
+  const base = { hasFirstMes: false, messageCount: 0 };
+
+  it('says "no greeting" when the card has no authored opening', () => {
+    expect(resolveEmptyChatHintKey({ ...base, authoredGreeting: false })).toBe(
+      'noGreetingHint',
+    );
+  });
+
+  it('says "already shown" for a returning conversation whose opening was gated', () => {
+    // F4: the greeting gate delivers the authored opening at most once per
+    // (character, persona) pair, so a later conversation opens empty with
+    // has_first_mes=false even though the card HAS 8 openings.
+    expect(resolveEmptyChatHintKey({ ...base, authoredGreeting: true })).toBe(
+      'greetingAlreadyShownHint',
+    );
+  });
+
+  it('shows nothing outside the empty-chat gate', () => {
+    expect(
+      resolveEmptyChatHintKey({ hasFirstMes: true, messageCount: 0, authoredGreeting: true }),
+    ).toBeNull();
+    expect(
+      resolveEmptyChatHintKey({ hasFirstMes: null, messageCount: 0, authoredGreeting: true }),
+    ).toBeNull();
+    expect(
+      resolveEmptyChatHintKey({ hasFirstMes: false, messageCount: 3, authoredGreeting: true }),
+    ).toBeNull();
   });
 });
 

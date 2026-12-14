@@ -225,6 +225,46 @@ export function buildGreetingSwipes(
 }
 
 /**
+ * Does the partner carry an AUTHORED opening? (F4) The engine's greeting gate
+ * delivers the authored greeting at most once per (character, persona) pair and
+ * rolls interactions over after a 60-minute gap, so a RETURNING conversation
+ * legitimately opens with zero messages and `has_first_mes=false` — even though
+ * the card has an opening. The empty-chat copy must not claim "this character
+ * has no greeting" in that case.
+ */
+export function hasAuthoredGreeting(
+  profile: { first_mes?: string | null; alternate_greetings?: string | null } | null,
+): boolean {
+  if (!profile) return false;
+  if ((profile.first_mes ?? '').trim().length > 0) return true;
+  return parseAlternateGreetings(profile.alternate_greetings).length > 0;
+}
+
+export type EmptyChatHintKey = 'noGreetingHint' | 'greetingAlreadyShownHint';
+
+/**
+ * Which empty-chat hint to show (F4). `null` = no hint at all (not an empty
+ * chat, or the INIT signal is still unknown). Two truthful states:
+ *
+ *  - `noGreetingHint` — the card really has no authored opening.
+ *  - `greetingAlreadyShownHint` — an authored opening exists but this
+ *    conversation is a later one for the same (character, persona) pair, so the
+ *    gate already spent it.
+ */
+export function resolveEmptyChatHintKey({
+  hasFirstMes,
+  messageCount,
+  authoredGreeting,
+}: {
+  hasFirstMes: boolean | null;
+  messageCount: number;
+  authoredGreeting: boolean;
+}): EmptyChatHintKey | null {
+  if (!shouldShowEmptyChatHint(hasFirstMes, messageCount)) return null;
+  return authoredGreeting ? 'greetingAlreadyShownHint' : 'noGreetingHint';
+}
+
+/**
  * Session-INIT gate (Q8 / review). The screen must NEVER send INIT for a
  * disabled partner (the engine would reject with ErrEntityDisabled and the user
  * would see an error toast) and must never INIT before the partner's disabled
@@ -2798,6 +2838,18 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
     [greetingMessage, partnerProfile],
   );
 
+  // Empty-chat copy (F4): "no greeting at all" vs "the authored opening was
+  // already delivered in an earlier conversation for this character × persona".
+  const emptyChatHintKey = useMemo(
+    () =>
+      resolveEmptyChatHintKey({
+        hasFirstMes,
+        messageCount: messagesWithDivider.length,
+        authoredGreeting: hasAuthoredGreeting(partnerProfile),
+      }),
+    [hasFirstMes, messagesWithDivider.length, partnerProfile],
+  );
+
   // {{char}} → profile nickname || profile name || entity alias (D21-8: the
   // alias fallback rides partnerName, set by the header resolution);
   // {{user}} → own entity alias.
@@ -3529,11 +3581,15 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
             ) : // No first_mes → empty chat + the generate-greeting hint (enabled
             // in P2 — tapping opens the ScenarioGeneratorSheet). has_first_mes=false
             // is known only once the session surfaces it; before that we show
-            // nothing (still loading).
-            shouldShowEmptyChatHint(hasFirstMes, messagesWithDivider.length) ? (
+            // nothing (still loading). The copy differentiates a card with NO
+            // authored opening from one whose opening was already delivered in
+            // an earlier conversation for this character × persona (F4).
+            emptyChatHintKey !== null ? (
               <View style={styles.emptyChat}>
                 <ThemedText variant="muted" size={13} style={styles.emptyChatHint}>
-                  {t('scenario:noGreetingHint')}
+                  {emptyChatHintKey === 'greetingAlreadyShownHint'
+                    ? t('scenario:greetingAlreadyShownHint')
+                    : t('scenario:noGreetingHint')}
                 </ThemedText>
                 <EmptyChatCTA
                   variant="pill"
