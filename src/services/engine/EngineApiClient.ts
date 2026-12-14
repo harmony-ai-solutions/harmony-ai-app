@@ -2109,18 +2109,32 @@ export class EngineApiClient {
    * `description`). The engine always stores the image with `is_primary=false`;
    * callers that need a primary image follow up with
    * {@link setCharacterImagePrimary}.
+   *
+   * React Native transport: a JS `Blob` built from an ArrayBuffer/typed array
+   * throws in RN's XHR (`Creating blobs from 'ArrayBuffer' and
+   * 'ArrayBufferView' are not supported`). The working RN shape — the same one
+   * `buildAvatarFormData` (services/avatar/avatarClient.ts) uses — is the
+   * native file descriptor `{ uri, name, type }`, which the platform multipart
+   * layer streams from the local `file://` URI. Callers therefore write the
+   * bytes to a cache file and pass its URI (`createCharacterImage` owns that
+   * temp-file lifecycle).
    */
   async uploadCharacterImage(
     profileId: string,
-    image: { bytes: Uint8Array; mimeType: string; description?: string },
+    image: {
+      /** Local `file://` URI of the image bytes (RN file descriptor part). */
+      fileUri: string;
+      mimeType: string;
+      description?: string;
+      fileName?: string;
+    },
   ): Promise<{ id: string }> {
-    // RN's FormData/Blob typings are narrower than the DOM lib's; the runtime
-    // (RN fetch polyfill / node) accepts the Blob + filename form.
     const form: any = new FormData();
-    const blob = new Blob([image.bytes as any], {
+    form.append('file', {
+      uri: image.fileUri,
+      name: image.fileName ?? 'image',
       type: image.mimeType || 'application/octet-stream',
-    } as any);
-    form.append('file', blob, 'image');
+    });
     if (image.description) form.append('description', image.description);
     const response = await this.request(
       `/api/character-profiles/${encodeURIComponent(profileId)}/images`,

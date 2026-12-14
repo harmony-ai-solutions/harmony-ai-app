@@ -6,6 +6,7 @@ jest.mock('../../../../utils/logger', () => ({
   createLogger: () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }),
 }));
 
+import RNFS from 'react-native-fs';
 import { engineApiClient, EngineApiUnsupportedError } from '../../EngineApiClient';
 import { resetEngineServiceForTests, setEngineConnection } from '../../EngineService';
 import { createMockManagementServer } from '../../__tests__/mockManagementServer';
@@ -602,6 +603,101 @@ describe('characters adapter', () => {
     expect(server.lastCall('PUT', '/api/character-profiles/p1/favorite')!.body).toEqual({
       is_favorite: true,
     });
+  });
+
+  it('uploads an image by writing base64 to a cache file and sending its file:// URI (RN multipart)', async () => {
+    const server = createMockManagementServer([
+      {
+        method: 'POST',
+        path: '/api/character-profiles/p1/images',
+        status: 201,
+        json: { id: 'i1' },
+      },
+      {
+        method: 'PUT',
+        path: '/api/character-profiles/p1/images/i1/set-primary',
+        json: { status: 'ok' },
+      },
+    ]);
+    install(server);
+    const writeSpy = jest.spyOn(RNFS, 'writeFile');
+    const unlinkSpy = jest.spyOn(RNFS, 'unlink');
+    const append = jest.spyOn(
+      FormData.prototype as unknown as { append: () => void },
+      'append',
+    );
+
+    try {
+      const id = await charactersRepo.createCharacterImage({
+        character_profile_id: 'p1',
+        image_data: 'AQID',
+        mime_type: 'image/png',
+        description: 'portrait',
+        is_primary: true,
+        display_order: 0,
+        vl_model_interpretation: '',
+        vl_model: '',
+        updated_at: new Date(0),
+      } as any);
+
+      expect(id).toBe('i1');
+      expect(writeSpy).toHaveBeenCalledWith(
+        expect.stringMatching(/character-image-.*\.png$/),
+        'AQID',
+        'base64',
+      );
+      const path = (writeSpy.mock.calls[0] as unknown[])[0] as string;
+      const calls = append.mock.calls as unknown as Array<unknown[]>;
+      expect(calls[0]).toEqual([
+        'file',
+        { uri: `file://${path}`, name: 'image.png', type: 'image/png' },
+      ]);
+      expect(calls[1]).toEqual(['description', 'portrait']);
+      expect(unlinkSpy).toHaveBeenCalledWith(path);
+      expect(
+        server.lastCall('PUT', '/api/character-profiles/p1/images/i1/set-primary'),
+      ).toBeTruthy();
+    } finally {
+      append.mockRestore();
+      writeSpy.mockRestore();
+      unlinkSpy.mockRestore();
+    }
+  });
+
+  it('cleans up the temp image file even when the upload fails', async () => {
+    const server = createMockManagementServer([
+      {
+        method: 'POST',
+        path: '/api/character-profiles/p1/images',
+        status: 500,
+        json: { error: 'boom' },
+      },
+    ]);
+    install(server);
+    const writeSpy = jest.spyOn(RNFS, 'writeFile');
+    const unlinkSpy = jest.spyOn(RNFS, 'unlink');
+
+    try {
+      await expect(
+        charactersRepo.createCharacterImage({
+          character_profile_id: 'p1',
+          image_data: 'AQID',
+          mime_type: 'image/jpeg',
+          description: '',
+          is_primary: false,
+          display_order: 0,
+          vl_model_interpretation: '',
+          vl_model: '',
+          updated_at: new Date(0),
+        } as any),
+      ).rejects.toThrow(/boom/);
+      const path = (writeSpy.mock.calls[0] as unknown[])[0] as string;
+      expect(path).toMatch(/character-image-.*\.jpg$/);
+      expect(unlinkSpy).toHaveBeenCalledWith(path);
+    } finally {
+      writeSpy.mockRestore();
+      unlinkSpy.mockRestore();
+    }
   });
 
   it('composes images + bytes into data URLs (3-4 step 1c)', async () => {

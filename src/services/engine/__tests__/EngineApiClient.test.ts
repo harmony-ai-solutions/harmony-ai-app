@@ -127,6 +127,62 @@ describe('EngineApiClient', () => {
     await expect(client.listEntities()).rejects.toThrow(/not connected/);
   });
 
+  describe('uploadCharacterImage (React Native multipart transport)', () => {
+    it('appends an RN file descriptor {uri,name,type} — never a Blob built from bytes', async () => {
+      const server = createMockManagementServer([
+        {
+          method: 'POST',
+          path: '/api/character-profiles/p1/images',
+          status: 201,
+          json: { id: 'img-1' },
+        },
+      ]);
+      const append = jest.spyOn(
+        FormData.prototype as unknown as { append: () => void },
+        'append',
+      );
+
+      try {
+        const client = clientWith(server);
+        let sentBody: unknown;
+        client.setFetchImpl(async (url, init) => {
+          sentBody = init?.body;
+          return server.fetch(url, init);
+        });
+        const res = await client.uploadCharacterImage('p1', {
+          fileUri: 'file:///mock/caches/character-image-1.png',
+          fileName: 'image.png',
+          mimeType: 'image/png',
+          description: 'portrait',
+        });
+
+        expect(res).toEqual({ id: 'img-1' });
+
+        const calls = append.mock.calls as unknown as Array<unknown[]>;
+        expect(calls[0]).toEqual([
+          'file',
+          {
+            uri: 'file:///mock/caches/character-image-1.png',
+            name: 'image.png',
+            type: 'image/png',
+          },
+        ]);
+        // RN's XHR rejects Blobs created from ArrayBuffer/ArrayBufferView, so
+        // the multipart part must be the plain URI descriptor.
+        if (typeof Blob !== 'undefined') {
+          expect(calls[0][1]).not.toBeInstanceOf(Blob);
+        }
+        expect(calls[1]).toEqual(['description', 'portrait']);
+        expect(sentBody).toBeInstanceOf(FormData);
+        expect(
+          server.lastCall('POST', '/api/character-profiles/p1/images'),
+        ).toBeTruthy();
+      } finally {
+        append.mockRestore();
+      }
+    });
+  });
+
   it('reads the emotion envelope (state + derived) in ONE GET', async () => {
     const server = createMockManagementServer([
       {

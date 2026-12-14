@@ -24,13 +24,14 @@
  * `getChatPickerRows`) are computed client-side from the profile list.
  */
 
+import RNFS from 'react-native-fs';
 import type {
   CharacterImage,
   CharacterImageInfo,
   CharacterProfile,
   Entity,
 } from '../../../database/models';
-import { createDataURL, base64ToUint8Array } from '../../../database/base64';
+import { createDataURL } from '../../../database/base64';
 import { engineApiClient } from '../EngineApiClient';
 import { EngineApiError } from '../EngineApiClient';
 import type { CharacterImageInfoDto } from '../EngineApiClient';
@@ -657,16 +658,38 @@ export function characterImageSource(
  * Upload a character image as multipart. Returns the new image id. When
  * `is_primary` is set, a follow-up set-primary call promotes it (the engine
  * always creates images non-primary).
+ *
+ * The engine's upload route only accepts `multipart/form-data` (field `file`),
+ * and React Native's multipart layer needs a local file URI part — not a JS
+ * Blob built from an ArrayBuffer (`Creating blobs from 'ArrayBuffer' and
+ * 'ArrayBufferView' are not supported`). Write the stored base64 to a cache
+ * file, hand its `file://` URI to the client, and remove it afterwards.
  */
 export async function createCharacterImage(
   image: Omit<CharacterImage, 'id' | 'created_at' | 'deleted_at'>,
 ): Promise<string> {
-  const bytes = base64ToUint8Array(image.image_data);
-  const res = await engineApiClient.uploadCharacterImage(image.character_profile_id, {
-    bytes,
-    mimeType: image.mime_type,
-    description: image.description,
-  });
+  const mimeType = image.mime_type || 'image/png';
+  const subtype = mimeType.split('/')[1]?.split('+')[0] || 'bin';
+  const ext = subtype === 'jpeg' ? 'jpg' : subtype.replace(/[^a-z0-9]/gi, '') || 'bin';
+  const path = `${RNFS.CachesDirectoryPath}/character-image-${Date.now()}-${Math.random()
+    .toString(36)
+    .slice(2, 8)}.${ext}`;
+  await RNFS.writeFile(path, image.image_data, 'base64');
+  let res: { id: string };
+  try {
+    res = await engineApiClient.uploadCharacterImage(image.character_profile_id, {
+      fileUri: `file://${path}`,
+      fileName: `image.${ext}`,
+      mimeType,
+      description: image.description,
+    });
+  } finally {
+    try {
+      await RNFS.unlink(path);
+    } catch {
+      // Best-effort cache cleanup — a leftover temp file must not fail the upload.
+    }
+  }
   const id = res.id;
   if (image.is_primary && id) {
     await engineApiClient.setCharacterImagePrimary(image.character_profile_id, id);
