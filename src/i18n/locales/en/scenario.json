@@ -5,6 +5,8 @@
   "noGreetingHint": "This character has no greeting yet — start the conversation your way.",
   "greetingAlreadyShownHint": "This opening already played in an earlier conversation with this character — start this one your way.",
   "swipeIndicator": "{{n}}/{{total}}",
+  "previousOpening": "Previous opening",
+  "nextOpening": "Next opening",
   "scenarioRestart": "Restart scenario",
   "generate": "Generate",
   "generating": "Generating…",

@@ -177,8 +177,36 @@ describe('AlternateGreetingSwiper', () => {
   });
 });
 
-describe('pager geometry (F5: measured width, not window width)', () => {
-  it('maps an index to a scroll offset at the measured page width', () => {
+describe('chevron accessibility (icon-only controls)', () => {
+  it('names both chevrons for screen readers and keeps a ≥48 dp touch box', async () => {
+    const { getByTestId } = await render(
+      <AlternateGreetingSwiper
+        greetings={GREETINGS}
+        charName="Aria"
+        userName="Alex"
+        theme={theme}
+      />,
+    );
+
+    // i18n is stubbed to the key, so the label IS the key.
+    const prev = getByTestId('greeting-swiper-prev');
+    const next = getByTestId('greeting-swiper-next');
+    expect(prev.props.accessibilityLabel).toBe('previousOpening');
+    expect(next.props.accessibilityLabel).toBe('nextOpening');
+    expect(prev.props.accessibilityRole).toBe('button');
+    expect(next.props.accessibilityRole).toBe('button');
+
+    // Android asks for ≥48 dp: the styled box is the touchable.
+    for (const chevron of [prev, next]) {
+      const style = [].concat(chevron.props.style).filter(Boolean);
+      const merged = Object.assign({}, ...style.map((s: any) => s));
+      expect(merged.height).toBeGreaterThanOrEqual(48);
+      expect(merged.width).toBeGreaterThanOrEqual(48);
+    }
+  });
+});
+
+describe('pager geometry (F5: measured width, not window width)', () => {  it('maps an index to a scroll offset at the measured page width', () => {
     // The chat renders the pager inside a 12 pt padded wrapper, so the page is
     // 24 px narrower than the window. Offsets must use the measured width.
     expect(pageOffsetForIndex(0, 336)).toBe(0);

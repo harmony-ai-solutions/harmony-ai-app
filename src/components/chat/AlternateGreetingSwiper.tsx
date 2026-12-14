@@ -222,6 +222,9 @@ export const AlternateGreetingSwiper: React.FC<AlternateGreetingSwiperProps> = (
           onPress={() => goTo(index - 1)}
           disabled={clampedIndex <= 0}
           testID="greeting-swiper-prev"
+          // Icon-only control: a screen reader needs a real name, and Maestro
+          // can then target it by label instead of by testID.
+          accessibilityLabel={t('previousOpening')}
           style={styles.chevron}
         />
         <ThemedText
@@ -238,6 +241,7 @@ export const AlternateGreetingSwiper: React.FC<AlternateGreetingSwiperProps> = (
           onPress={() => goTo(index + 1)}
           disabled={clampedIndex >= pageCount - 1}
           testID="greeting-swiper-next"
+          accessibilityLabel={t('nextOpening')}
           style={styles.chevron}
         />
       </View>
@@ -259,8 +263,10 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   chevron: {
-    height: 32,
-    width: 44,
+    // ≥48 dp touch target (Android accessibility minimum). The icon stays 18 px
+    // inside the box; the box IS the touchable, so no hitSlop is needed.
+    height: 48,
+    width: 48,
     alignSelf: 'center',
     paddingHorizontal: 0,
   },
