@@ -8,6 +8,7 @@
  */
 import {
   NO_OPENING_INDEX,
+  buildOpeningCarousel,
   buildOpeningOptions,
   hasAuthoredOpenings,
   isSelectableGreetingIndex,
@@ -156,6 +157,101 @@ describe('openingLabelParts', () => {
       params: { n: 2 },
     });
     expect(openingLabelParts(options[3])).toEqual({ key: 'openingNone' });
+  });
+});
+
+describe('buildOpeningCarousel (every authored opening once, live at its natural position)', () => {
+  const ALT_SIXTH =
+    'February 1997 — Sixth Year, Outside the Room of Requirement\nSnow in the corridor.';
+  const prof = profile([ALT_FOURTH, ALT_FIFTH, ALT_SIXTH]);
+
+  it('lists default + alternates in card order with the default live at page 0', () => {
+    const carousel = buildOpeningCarousel({ greetingText: FIRST_MES, profile: prof });
+    expect(carousel.greetings).toEqual([FIRST_MES, ALT_FOURTH, ALT_FIFTH, ALT_SIXTH]);
+    expect(carousel.liveIndex).toBe(0);
+  });
+
+  it('after a swap to Opening 2 keeps the default and shows Opening 2 ONCE at its natural position (index 2)', () => {
+    const carousel = buildOpeningCarousel({ greetingText: ALT_FIFTH, profile: prof });
+    // The old model was [delivered, ...alternates] → duplicated Opening 2 and
+    // dropped the default. Now: 4 authored openings, Opening 2 → 3/4.
+    expect(carousel.greetings).toEqual([FIRST_MES, ALT_FOURTH, ALT_FIFTH, ALT_SIXTH]);
+    expect(carousel.greetings.filter(g => g === ALT_FIFTH)).toHaveLength(1);
+    expect(carousel.greetings).toContain(FIRST_MES);
+    expect(carousel.liveIndex).toBe(2);
+    expect(carousel.greetings[carousel.liveIndex as number]).toBe(ALT_FIFTH);
+  });
+
+  it('matches a macro-resolved authored opening at its natural position', () => {
+    const macroProfile = profile(['{{char}} waits by the lake.']);
+    const carousel = buildOpeningCarousel({
+      greetingText: 'Draconia waits by the lake.',
+      profile: macroProfile,
+      charName: 'Draconia',
+    });
+    expect(carousel.greetings).toEqual([FIRST_MES, '{{char}} waits by the lake.']);
+    expect(carousel.liveIndex).toBe(1);
+  });
+
+  it('no live greeting (start without an opening, D21): authored pages in order, liveIndex null', () => {
+    const carousel = buildOpeningCarousel({ greetingText: null, profile: prof });
+    expect(carousel.greetings).toEqual([FIRST_MES, ALT_FOURTH, ALT_FIFTH, ALT_SIXTH]);
+    expect(carousel.liveIndex).toBeNull();
+    expect(buildOpeningCarousel({ greetingText: '   ', profile: prof }).liveIndex).toBeNull();
+  });
+
+  it('skips blank alternates (same truth as the picker) without duplicates', () => {
+    const carousel = buildOpeningCarousel({
+      greetingText: ALT_FIFTH,
+      profile: profile([ALT_FOURTH, '', ALT_FIFTH]),
+    });
+    expect(carousel.greetings).toEqual([FIRST_MES, ALT_FOURTH, ALT_FIFTH]);
+    expect(carousel.liveIndex).toBe(2);
+  });
+
+  it('a generated greeting matching no authored opening stays live as its own first page', () => {
+    const carousel = buildOpeningCarousel({
+      greetingText: 'A brand-new LLM opening',
+      profile: prof,
+    });
+    expect(carousel.greetings).toEqual([
+      'A brand-new LLM opening',
+      FIRST_MES,
+      ALT_FOURTH,
+      ALT_FIFTH,
+      ALT_SIXTH,
+    ]);
+    expect(carousel.liveIndex).toBe(0);
+  });
+
+  it('degrades to the delivered greeting when the profile is missing/empty', () => {
+    expect(buildOpeningCarousel({ greetingText: 'Hello!', profile: null })).toEqual({
+      greetings: ['Hello!'],
+      liveIndex: 0,
+    });
+    expect(buildOpeningCarousel({ greetingText: 'Hello!', profile: {} })).toEqual({
+      greetings: ['Hello!'],
+      liveIndex: 0,
+    });
+    expect(buildOpeningCarousel({ greetingText: '', profile: null })).toEqual({
+      greetings: [],
+      liveIndex: null,
+    });
+  });
+
+  it('degrades to the delivered greeting for malformed JSON columns', () => {
+    expect(
+      buildOpeningCarousel({
+        greetingText: 'Hello!',
+        profile: { alternate_greetings: '{not json' },
+      }),
+    ).toEqual({ greetings: ['Hello!'], liveIndex: 0 });
+    expect(
+      buildOpeningCarousel({
+        greetingText: 'Hello!',
+        profile: { alternate_greetings: '"just a string"' },
+      }),
+    ).toEqual({ greetings: ['Hello!'], liveIndex: 0 });
   });
 });
 

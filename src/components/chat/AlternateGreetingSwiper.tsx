@@ -1,4 +1,4 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Dimensions,
   LayoutChangeEvent,
@@ -38,7 +38,11 @@ export function pageIndexFromOffset(offsetX: number, pageWidth: number): number 
 }
 
 export interface AlternateGreetingSwiperProps {
-  /** Authored greetings: `[first_mes, ...alternate_greetings]`. Raw text — macros resolved at render. */
+  /**
+   * Authored openings in card order (`first_mes` + non-blank
+   * `alternate_greetings`), each EXACTLY ONCE. Raw text — macros resolved at
+   * render. Built by `buildOpeningCarousel` (greetingPicker.ts).
+   */
   greetings: string[];
   /** Character display name — substitutes {{char}}. */
   charName: string;
@@ -48,10 +52,17 @@ export interface AlternateGreetingSwiperProps {
   /** P2: regenerate-swipe callback. Undefined/disabled in P1 (authored only). */
   onRegenerateSwipe?: () => void;
   /**
-   * Label of the DELIVERED opening (page 0) — e.g. "Opening 3 · Fourth Year".
-   * Marks which authored opening is live in the transcript (audit row 7);
-   * `null` when the delivered text matches no authored opening (an
-   * LLM-generated greeting), so no wrong marker is shown.
+   * Card-order page index of the LIVE opening — highlighted (bright label +
+   * body) and marked with `activeLabel`. `null` = the chat has no live
+   * greeting ("start without an opening", D21): every page stays muted and
+   * the pager opens on the first page. Omitted → legacy page 0 is live.
+   */
+  liveIndex?: number | null;
+  /**
+   * Label of the LIVE opening — e.g. "Opening 3 · Fourth Year". Marks which
+   * authored opening is live in the transcript (audit row 7); `null` when the
+   * delivered text matches no authored opening (an LLM-generated greeting),
+   * so no wrong marker is shown.
    */
   activeLabel?: string | null;
   /**
@@ -102,29 +113,65 @@ export const AlternateGreetingSwiper: React.FC<AlternateGreetingSwiperProps> = (
   userName,
   theme,
   onRegenerateSwipe,
+  liveIndex,
   activeLabel,
   interactive = true,
 }) => {
   const reduceMotion = useReducedMotion();
   const { t } = useTranslation('scenario');
   const scrollRef = useRef<ScrollView>(null);
-  const [index, setIndex] = useState(0);
+  const total = greetings.length;
+  // Omitted `liveIndex` keeps the legacy page-0-is-live behavior; an explicit
+  // `null` means "no live opening" (D21) — none highlighted, start at 1/total.
+  const resolvedLiveIndex = liveIndex === undefined ? 0 : liveIndex;
+  const livePage =
+    resolvedLiveIndex !== null &&
+    resolvedLiveIndex >= 0 &&
+    resolvedLiveIndex < total
+      ? resolvedLiveIndex
+      : null;
+  // Open on the LIVE opening at its natural card position (after a swap the
+  // live opening is e.g. Opening 2 → page index 2 = 3/8). With no live opening
+  // start on the first authored opening (1/total).
+  const [index, setIndex] = useState(() =>
+    Math.max(0, Math.min(livePage ?? 0, Math.max(0, total - 1))),
+  );
   // Measured pager width (see WINDOW_WIDTH_FALLBACK) — the layout width, not
   // the window width, is what a page must be and what a swipe offset means.
   const [pageWidth, setPageWidth] = useState(WINDOW_WIDTH_FALLBACK);
+  const [pagerMeasured, setPagerMeasured] = useState(false);
 
   const handlePagerLayout = useCallback((e: LayoutChangeEvent) => {
     const width = e.nativeEvent.layout.width;
     if (!(width > 0)) return;
     setPageWidth(prev => (Math.abs(prev - width) < 0.5 ? prev : width));
+    setPagerMeasured(true);
   }, []);
 
-  const total = greetings.length;
   const hasRegenerateSlot = !!onRegenerateSwipe;
   const pageCount = total + (hasRegenerateSlot ? 1 : 0);
   const clampedIndex = pageCount === 0 ? 0 : Math.min(index, pageCount - 1);
   const isRegeneratePage = hasRegenerateSlot && clampedIndex === total;
   const current = isRegeneratePage ? '' : (greetings[clampedIndex] ?? '');
+  // The static (non-interactive) bubble always shows the LIVE opening — not
+  // blindly page 0 (after a swap the live opening is a later authored page).
+  const liveGreeting =
+    livePage !== null ? (greetings[livePage] ?? '') : (greetings[0] ?? '');
+
+  // Land on the live opening once the pager has a measured width, and follow
+  // it whenever the live opening changes (profile load / SELECT_GREETING swap
+  // in place). The index sync runs in reduced-motion mode too (single static
+  // page, no ScrollView) — only the scrollTo is pager-only.
+  useEffect(() => {
+    const target = Math.max(0, Math.min(livePage ?? 0, pageCount - 1));
+    setIndex(target);
+    if (!reduceMotion && pagerMeasured) {
+      scrollRef.current?.scrollTo({
+        x: pageOffsetForIndex(target, pageWidth),
+        animated: false,
+      });
+    }
+  }, [pagerMeasured, livePage, pageCount, pageWidth, reduceMotion]);
 
   const goTo = useCallback(
     (next: number) => {
@@ -186,7 +233,7 @@ export const AlternateGreetingSwiper: React.FC<AlternateGreetingSwiperProps> = (
       <View style={styles.container} testID="greeting-swiper-static">
         <View style={styles.page} testID="greeting-swiper-page-0">
           <GreetingBubble
-            text={greetings[0] ?? ''}
+            text={liveGreeting}
             charName={charName}
             userName={userName}
             theme={theme}
@@ -246,8 +293,8 @@ export const AlternateGreetingSwiper: React.FC<AlternateGreetingSwiperProps> = (
               charName={charName}
               userName={userName}
               theme={theme}
-              label={clampedIndex === 0 ? activeLabel : null}
-              live={clampedIndex === 0}
+              label={clampedIndex === livePage ? activeLabel : null}
+              live={clampedIndex === livePage}
             />
           )}
         </View>
@@ -272,8 +319,8 @@ export const AlternateGreetingSwiper: React.FC<AlternateGreetingSwiperProps> = (
                 charName={charName}
                 userName={userName}
                 theme={theme}
-                label={i === 0 ? activeLabel : null}
-                live={i === 0}
+                label={i === livePage ? activeLabel : null}
+                live={i === livePage}
               />
             </View>
           ))}

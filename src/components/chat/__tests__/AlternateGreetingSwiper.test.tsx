@@ -249,6 +249,133 @@ describe('chevron accessibility (icon-only controls)', () => {
   });
 });
 
+describe('live opening at its natural position (carousel de-duplication)', () => {
+  beforeEach(() => {
+    mockUseReducedMotion.mockReset();
+    mockUseReducedMotion.mockReturnValue(false);
+  });
+
+  it('opens on the live page (index 2 → 3/3) and highlights ONLY that page', async () => {
+    const { getByTestId, getAllByTestId } = await render(
+      <AlternateGreetingSwiper
+        greetings={GREETINGS}
+        liveIndex={2}
+        charName="Aria"
+        userName="Alex"
+        theme={theme}
+        activeLabel="Opening 2 · Third Year"
+      />,
+    );
+    expect(getByTestId('greeting-swiper-indicator').props.children).toBe('3/3');
+    expect(getByTestId('greeting-swiper-prev').props.accessibilityState.disabled).toBe(false);
+    expect(getByTestId('greeting-swiper-next').props.accessibilityState.disabled).toBe(true);
+    expect(
+      getAllByTestId('greeting-bubble-text').map(node => node.props.variant),
+    ).toEqual(['secondary', 'secondary', 'primary']);
+    // The marker appears once, on the live page.
+    expect(getAllByTestId('greeting-bubble-label')).toHaveLength(1);
+    expect(getAllByTestId('greeting-bubble-label')[0].props.children).toBe(
+      'Opening 2 · Third Year',
+    );
+  });
+
+  it('no live greeting (D21 start without an opening): starts at 1/3, none highlighted, no marker', async () => {
+    const { getByTestId, getAllByTestId, queryAllByTestId } = await render(
+      <AlternateGreetingSwiper
+        greetings={GREETINGS}
+        liveIndex={null}
+        charName="Aria"
+        userName="Alex"
+        theme={theme}
+        activeLabel="Opening 3 · Fourth Year"
+      />,
+    );
+    expect(getByTestId('greeting-swiper-indicator').props.children).toBe('1/3');
+    expect(
+      getAllByTestId('greeting-bubble-text').map(node => node.props.variant),
+    ).toEqual(['secondary', 'secondary', 'secondary']);
+    expect(queryAllByTestId('greeting-bubble-label')).toHaveLength(0);
+  });
+
+  it('follows a changed liveIndex after layout (swap in place)', async () => {
+    const { getByTestId, rerender } = await render(
+      <AlternateGreetingSwiper
+        greetings={GREETINGS}
+        liveIndex={0}
+        charName="Aria"
+        userName="Alex"
+        theme={theme}
+      />,
+    );
+    const pager = getByTestId('greeting-swiper-pager');
+    await act(async () => {
+      fireEvent(pager, 'layout', {
+        nativeEvent: { layout: { x: 0, y: 0, width: 336, height: 200 } },
+      });
+    });
+    expect(getByTestId('greeting-swiper-indicator').props.children).toBe('1/3');
+
+    await rerender(
+      <AlternateGreetingSwiper
+        greetings={GREETINGS}
+        liveIndex={2}
+        charName="Aria"
+        userName="Alex"
+        theme={theme}
+      />,
+    );
+    expect(getByTestId('greeting-swiper-indicator').props.children).toBe('3/3');
+  });
+
+  it('reduced motion: follows a changed liveIndex (profile loads after greeting) without a pager', async () => {
+    mockUseReducedMotion.mockReturnValue(true);
+    const { getByTestId, rerender, getByText } = await render(
+      <AlternateGreetingSwiper
+        greetings={GREETINGS}
+        liveIndex={0}
+        charName="Aria"
+        userName="Alex"
+        theme={theme}
+      />,
+    );
+    expect(getByTestId('greeting-swiper-indicator').props.children).toBe('1/3');
+    expect(getByText('First hello')).toBeTruthy();
+
+    await rerender(
+      <AlternateGreetingSwiper
+        greetings={GREETINGS}
+        liveIndex={2}
+        charName="Aria"
+        userName="Alex"
+        theme={theme}
+      />,
+    );
+    expect(getByTestId('greeting-swiper-indicator').props.children).toBe('3/3');
+    expect(getByText('Third hello')).toBeTruthy();
+  });
+
+  it('static bubble shows the LIVE opening (not page 0) after a swap', async () => {
+    const { getByTestId } = await render(
+      <AlternateGreetingSwiper
+        greetings={GREETINGS}
+        liveIndex={2}
+        charName="Aria"
+        userName="Alex"
+        theme={theme}
+        activeLabel="Opening 3 · Fourth Year"
+        interactive={false}
+      />,
+    );
+    expect(getByTestId('greeting-swiper-static')).toBeTruthy();
+    expect(getByTestId('greeting-bubble-text').props.children).toBe(
+      'Third hello',
+    );
+    expect(getByTestId('greeting-bubble-label').props.children).toBe(
+      'Opening 3 · Fourth Year',
+    );
+  });
+});
+
 describe('D24 — fixed chevron header above the greeting bubble', () => {
   it('renders the chevrons + indicator in a header row BEFORE the pager', async () => {
     const { getByTestId, getAllByTestId } = await render(

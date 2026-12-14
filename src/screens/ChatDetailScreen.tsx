@@ -58,6 +58,7 @@ import { ScenarioGeneratorSheet, ScenarioGuidedInputs } from '../components/chat
 import { GreetingPickerSheet } from '../components/chat/GreetingPickerSheet';
 import {
   NO_OPENING_INDEX,
+  buildOpeningCarousel,
   buildOpeningOptions,
   isSelectableGreetingIndex,
   openingLabelParts,
@@ -260,22 +261,6 @@ export function shouldUseGenerateGreeting(
   return (
     messages.length === 0 ||
     (messages.length === 1 && messages[0].message_type === 'greeting')
-  );
-}
-
-/**
- * Authored greeting swipes (§1-10): the delivered first_mes followed by the
- * partner profile's `alternate_greetings` (JSON text column). Malformed or
- * empty entries degrade silently; a missing profile leaves just the delivered
- * greeting. Each swipe is macro-resolved for display inside GreetingBubble.
- */
-export function buildGreetingSwipes(
-  greetingContent: string,
-  profile: { alternate_greetings?: string | null } | null,
-): string[] {
-  const alternates = parseAlternateGreetings(profile?.alternate_greetings);
-  return [greetingContent, ...alternates].filter(
-    g => g && g.trim().length > 0,
   );
 }
 
@@ -562,6 +547,20 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
   const [scenarioSheetOpen, setScenarioSheetOpen] = useState(false);
   const [greetingPreparing, setGreetingPreparing] = useState(false);
   const lastGuidedRef = useRef<ScenarioGuidedInputs | null>(null);
+  // Reveal settle timer (started below) — cleared on unmount so a screen that
+  // unmounts mid-settle does not leave a 1.2 s interval running.
+  const revealIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  // Tracked requestAnimationFrame handles (scroll-to-end follow-ups): pending
+  // frames are cancelled on unmount so they never fire after teardown (in jest
+  // rAF is a 0 ms setTimeout — an un-cancelled frame keeps the worker alive).
+  const rafHandlesRef = useRef<Set<number>>(new Set());
+  const scheduleRaf = useCallback((callback: () => void) => {
+    const id = requestAnimationFrame(() => {
+      rafHandlesRef.current.delete(id);
+      callback();
+    });
+    rafHandlesRef.current.add(id);
+  }, []);
 
   // Authored-opening picker (contract 1.15.0, SELECT_GREETING):
   // - openingPickerMode: `first` = the chat-start picker (a genuinely new
@@ -853,10 +852,10 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
     keyboardVisibleRef.current = keyboardHeight > 0;
     // Reveal the latest message above the keyboard (show) / return to the true
     // bottom (hide).
-    requestAnimationFrame(() => {
+    scheduleRaf(() => {
       flatListRef.current?.scrollToEnd({ animated: true });
     });
-  }, [keyboardHeight]);
+  }, [keyboardHeight, scheduleRaf]);
 
   // Derive participantKey if not provided (for group chats or new)
   useEffect(() => {
@@ -2702,7 +2701,7 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
       const scroll = () => flatListRef.current?.scrollToEnd({ animated: false });
       // First snap immediately, then keep re-snapping on a few frames so rows
       // get a chance to render (images decode async → content grows).
-      requestAnimationFrame(scroll);
+      scheduleRaf(scroll);
 
       if (!isArmRevealScheduled.current) {
         isArmRevealScheduled.current = true;
@@ -2714,14 +2713,33 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
           scroll();
           if (Date.now() - begin >= INITIAL_SCROLL_SETTLE_MS) {
             clearInterval(interval);
+            revealIntervalRef.current = null;
             settleUntilRef.current = 0;
             isReadyToShowRef.current = true;
             setIsReadyToShow(true);
           }
         }, 60);
+        revealIntervalRef.current = interval;
       }
     }
-  }, [messages, messagesWithDivider, initialScrollTarget, loading, hasFirstMes, sessionFailed, isLocked]);
+  }, [messages, messagesWithDivider, initialScrollTarget, loading, hasFirstMes, sessionFailed, isLocked, scheduleRaf]);
+
+  // Unmount cleanup for the reveal settle interval (kept separate from the
+  // render-decision effect above: that effect re-runs while revealing and must
+  // not cancel its own settle window).
+  useEffect(
+    () => () => {
+      if (revealIntervalRef.current) {
+        clearInterval(revealIntervalRef.current);
+        revealIntervalRef.current = null;
+      }
+      for (const id of rafHandlesRef.current) {
+        cancelAnimationFrame(id);
+      }
+      rafHandlesRef.current.clear();
+    },
+    [],
+  );
 
   const persistMarkAsRead = useCallback(() => {
     // Derived unread (A5/A2): mark partner-sent messages in THIS conversation
@@ -2944,16 +2962,6 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
     };
   }, [messages, ownEntityId]);
 
-  // Authored swipes: [delivered first_mes, ...alternate_greetings (JSON)]
-  // (pure gate in buildGreetingSwipes — unit-testable without the RN harness).
-  const greetingSwipes = useMemo(
-    () =>
-      greetingMessage
-        ? buildGreetingSwipes(greetingMessage.content, partnerProfile)
-        : [],
-    [greetingMessage, partnerProfile],
-  );
-
   // Empty-chat copy (F4): "no greeting at all" vs "the authored opening was
   // already delivered in an earlier conversation for this character × persona".
   const emptyChatHintKey = useMemo(
@@ -2987,6 +2995,20 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
   const activeOpening = useMemo(
     () =>
       resolveActiveOpening({
+        greetingText: greetingMessage?.content,
+        profile: partnerProfile,
+        charName,
+        userName: ownEntityName,
+      }),
+    [greetingMessage?.content, partnerProfile, charName, ownEntityName],
+  );
+
+  // Carousel truth (same as the picker): every authored opening ONCE in card
+  // order, with the live opening at its natural position (`liveIndex`); `null`
+  // when the chat has no live greeting ("start without an opening", D21).
+  const openingCarousel = useMemo(
+    () =>
+      buildOpeningCarousel({
         greetingText: greetingMessage?.content,
         profile: partnerProfile,
         charName,
@@ -3145,7 +3167,7 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
           if (reconciled.length > 0) {
             isNearBottom.current = true;
             settleUntilRef.current = Date.now() + INITIAL_SCROLL_SETTLE_MS;
-            requestAnimationFrame(() => {
+            scheduleRaf(() => {
               flatListRef.current?.scrollToEnd({ animated: false });
             });
           }
@@ -3173,6 +3195,7 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
       participantKey,
       showOpeningApplyFailed,
       messages,
+      scheduleRaf,
     ],
   );
 
@@ -3226,7 +3249,8 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
           <View style={styles.greetingWrap}>
             <AlternateGreetingSwiper
               key={item.id}
-              greetings={greetingSwipes}
+              greetings={openingCarousel.greetings}
+              liveIndex={openingCarousel.liveIndex}
               charName={charName}
               userName={ownEntityName}
               theme={theme!}
@@ -3288,7 +3312,7 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
       handleRetryTranscription,
       greetingMessage,
       isGreetingOpening,
-      greetingSwipes,
+      openingCarousel,
       activeOpeningLabel,
       charName,
       ownEntityName,
@@ -3974,6 +3998,26 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
             // an earlier conversation for this character × persona (F4).
             emptyChatHintKey !== null ? (
               <View style={styles.emptyChat}>
+                {/* No live greeting (D21 "start without an opening"): every
+                    authored opening is previewable at 1/total, none live. */}
+                {openingCarousel.greetings.length > 0 ? (
+                  <View style={styles.emptyGreetingWrap}>
+                    <AlternateGreetingSwiper
+                      greetings={openingCarousel.greetings}
+                      liveIndex={openingCarousel.liveIndex}
+                      charName={charName}
+                      userName={ownEntityName}
+                      theme={theme!}
+                      activeLabel={activeOpeningLabel}
+                      interactive={canRegenerateGreeting}
+                      onRegenerateSwipe={
+                        canRegenerateGreeting
+                          ? handleRegenerateGreeting
+                          : undefined
+                      }
+                    />
+                  </View>
+                ) : null}
                 <ThemedText variant="muted" size={13} style={styles.emptyChatHint}>
                   {emptyChatHintKey === 'greetingAlreadyShownHint'
                     ? t('scenario:greetingAlreadyShownHint')
@@ -4059,8 +4103,8 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
               // Wait for the keyboard margin to apply before scrolling so the
               // new message lands above the keyboard, not behind it.
               if (keyboardVisibleRef.current) {
-                requestAnimationFrame(() => {
-                  requestAnimationFrame(() => {
+                scheduleRaf(() => {
+                  scheduleRaf(() => {
                     flatListRef.current?.scrollToEnd({ animated: true });
                   });
                 });
@@ -4342,6 +4386,10 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingHorizontal: 32,
     paddingBottom: 48,
+  },
+  emptyGreetingWrap: {
+    alignSelf: 'stretch',
+    marginBottom: 16,
   },
   emptyChatHint: {
     textAlign: 'center',

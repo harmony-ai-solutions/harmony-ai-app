@@ -491,8 +491,12 @@ describe('ChatDetailScreen — authored-opening picker (SELECT_GREETING)', () =>
       greetingIndex: -1,
     });
 
-    // A removal emits NO event — the bubble must be dropped from the response.
-    expect(utils.queryByTestId('greeting-swiper-mock')).toBeNull();
+    // A removal emits NO event — the greeting bubble is dropped, and the empty
+    // chat previews every authored opening with NO live page (D21: starts at
+    // 1/8, none highlighted).
+    const swiper = utils.getByTestId('greeting-swiper-mock');
+    expect(swiper.props.liveIndex).toBeNull();
+    expect(swiper.props.greetings).toEqual([FIRST_MES, ...ALTERNATES]);
     expect(utils.getByTestId('greeting-picker-sheet').props.open).toBe(false);
     // The truthful empty-chat hint is now the "already shown" variant.
     expect(utils.getByText('scenario:greetingAlreadyShownHint')).toBeTruthy();
@@ -528,8 +532,47 @@ describe('ChatDetailScreen — authored-opening picker (SELECT_GREETING)', () =>
       greetingIndex: 7,
     });
     // The reload renders the newly seeded opening in the transcript.
-    expect(utils.getByTestId('greeting-swiper-mock').props.activeLabel).toBe(
+    const swiper = utils.getByTestId('greeting-swiper-mock');
+    expect(swiper.props.activeLabel).toBe(
       'scenario:openingIndexed · After the Battle',
+    );
+    // Every authored opening exactly once in card order; Opening 7 is the 8th
+    // page (live at its natural position).
+    expect(swiper.props.greetings).toEqual([FIRST_MES, ...ALTERNATES]);
+    expect(swiper.props.liveIndex).toBe(7);
+  });
+
+  it('swap to Opening 2 in place: carousel lists the default once and Opening 2 once, live at index 2 (3/8)', async () => {
+    getRecentConversationMessages.mockResolvedValue([makeGreetingMsg()]);
+    (EntitySessionService as any).selectGreeting.mockResolvedValue({
+      greeting: ALTERNATES[1],
+      interactionId: 'ix-test',
+      greetingIndex: 2,
+      replacedInPlace: true,
+    });
+    const utils = await renderScreen();
+    await emitSessionStarted(true);
+    await act(async () => {});
+
+    const sheet = utils.getByTestId('greeting-picker-sheet');
+    getRecentConversationMessages.mockResolvedValue([
+      makeGreetingMsg(ALTERNATES[1]),
+    ]);
+    await act(async () => {
+      sheet.props.onSelect(2);
+    });
+    await act(async () => {});
+
+    const swiper = utils.getByTestId('greeting-swiper-mock');
+    // All 8 authored openings, each once (default included, Opening 2 once).
+    expect(swiper.props.greetings).toEqual([FIRST_MES, ...ALTERNATES]);
+    expect(swiper.props.greetings).toHaveLength(8);
+    expect(new Set(swiper.props.greetings).size).toBe(8);
+    // Opening 2 is the third page (index 2 → 3/8) and is the live one.
+    expect(swiper.props.liveIndex).toBe(2);
+    expect(swiper.props.greetings[swiper.props.liveIndex]).toBe(ALTERNATES[1]);
+    expect(swiper.props.activeLabel).toBe(
+      'scenario:openingIndexed · Third Year',
     );
   });
 

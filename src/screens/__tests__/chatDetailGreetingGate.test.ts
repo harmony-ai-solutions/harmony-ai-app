@@ -6,7 +6,6 @@
  * reported `has_first_mes === false` AND the conversation has zero messages.
  */
 import {
-  buildGreetingSwipes,
   hasAuthoredGreeting,
   isTranscriptUsed,
   resolveEmptyChatHintKey,
@@ -181,33 +180,5 @@ describe('resolveEmptyChatHintKey (F4: truthful empty-chat copy)', () => {
     expect(
       resolveEmptyChatHintKey({ hasFirstMes: false, messageCount: 3, authoredGreeting: true }),
     ).toBeNull();
-  });
-});
-
-describe('buildGreetingSwipes (authored swipes: first_mes + alternate_greetings)', () => {
-  it('prepends the delivered greeting to the parsed alternate_greetings', () => {
-    expect(
-      buildGreetingSwipes('Hello!', { alternate_greetings: '["Alt one","Alt two"]' }),
-    ).toEqual(['Hello!', 'Alt one', 'Alt two']);
-  });
-
-  it('degrades to just the delivered greeting when the profile is missing', () => {
-    expect(buildGreetingSwipes('Hello!', null)).toEqual(['Hello!']);
-    expect(buildGreetingSwipes('Hello!', {})).toEqual(['Hello!']);
-  });
-
-  it('degrades to just the delivered greeting for malformed JSON columns', () => {
-    expect(buildGreetingSwipes('Hello!', { alternate_greetings: '{not json' })).toEqual([
-      'Hello!',
-    ]);
-    expect(buildGreetingSwipes('Hello!', { alternate_greetings: '"just a string"' })).toEqual([
-      'Hello!',
-    ]);
-  });
-
-  it('drops blank greetings (delivered or alternate)', () => {
-    expect(
-      buildGreetingSwipes('  ', { alternate_greetings: '["", "Real one", null]' }),
-    ).toEqual(['Real one']);
   });
 });

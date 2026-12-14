@@ -194,6 +194,81 @@ export function openingLabelParts(option: OpeningOption): {
 const normalizeText = (text: string): string =>
   text.replace(/\s+/g, ' ').trim();
 
+export interface OpeningCarousel {
+  /**
+   * Every authored opening EXACTLY ONCE, in card order: `first_mes` (when
+   * non-blank) followed by the non-blank `alternate_greetings` — the same
+   * truth the picker shows (`buildOpeningOptions` minus "none").
+   */
+  greetings: string[];
+  /**
+   * Index into `greetings` of the LIVE opening, or `null` when the delivered
+   * greeting matches no authored opening or the chat has no live greeting at
+   * all ("start without an opening", D21). A live greeting that matches no
+   * authored opening (an LLM-generated opening) is carried as its own first
+   * page so it is never dropped.
+   */
+  liveIndex: number | null;
+}
+
+/**
+ * Build the greeting carousel's pages + which page is live.
+ *
+ * The old model ("delivered greeting + all alternates") assumed the delivered
+ * greeting was always `first_mes`: after SELECT_GREETING replaced it with
+ * "Opening 2", the carousel showed Opening 2 twice and lost the default.
+ * Here the pages are the AUTHORED openings in card order and the live one is
+ * resolved by text (`resolveActiveOpening`) at its natural position.
+ */
+export function buildOpeningCarousel(params: {
+  greetingText?: string | null;
+  profile: AuthoredGreetingSource | null | undefined;
+  charName?: string;
+  userName?: string;
+}): OpeningCarousel {
+  const authored = buildOpeningOptions(params.profile).filter(
+    option => option.kind !== 'none',
+  );
+  const greetings = authored.map(option => option.text);
+  const hasLiveText = (params.greetingText ?? '').trim().length > 0;
+
+  if (greetings.length === 0) {
+    // No authored openings: still surface a delivered (e.g. generated) opening.
+    return hasLiveText
+      ? { greetings: [params.greetingText as string], liveIndex: 0 }
+      : { greetings: [], liveIndex: null };
+  }
+
+  const active = resolveActiveOpening({
+    greetingText: params.greetingText,
+    profile: params.profile,
+    charName: params.charName,
+    userName: params.userName,
+  });
+  if (active) {
+    const liveIndex = authored.findIndex(
+      option => option.index === active.index,
+    );
+    if (liveIndex >= 0) {
+      return { greetings, liveIndex };
+    }
+  }
+
+  if (hasLiveText) {
+    // Delivered text matching NO authored opening (LLM-generated greeting):
+    // keep it as its own live page rather than dropping it or duplicating an
+    // authored one.
+    return {
+      greetings: [params.greetingText as string, ...greetings],
+      liveIndex: 0,
+    };
+  }
+
+  // No live greeting (D21 "start without an opening"): every authored opening
+  // is previewable, none highlighted, starting on the first page (1/total).
+  return { greetings, liveIndex: null };
+}
+
 /**
  * Which AUTHORED opening is the greeting bubble currently showing?
  *
