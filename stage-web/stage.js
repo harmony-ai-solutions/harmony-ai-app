@@ -226,6 +226,59 @@ function hidePoster() {
   if (poster) poster.style.display = 'none';
 }
 
+/**
+ * Fullscreen paint (host side): the shared Rive adapter sizes its canvas
+ * backing store only at mount and observes no resize, so a layout change
+ * (side-by-side → fullscreen, rotation, window resize) leaves a stale bitmap
+ * under the new box (letterboxed canvas / blank bars / stretched paint).
+ * Mirror the desktop host's `syncCanvasBackingStore`: keep the direct-child
+ * canvas backing store matched to `#stage-root` CSS size × devicePixelRatio.
+ * The sheet adapter's canvases live inside its own layer and are untouched
+ * (`#stage-root > canvas` only selects the Rive adapter's canvas).
+ */
+function syncStageCanvasBackingStore() {
+  const root = document.getElementById('stage-root');
+  if (!root) return false;
+  const canvas = root.querySelector(':scope > canvas');
+  if (!canvas) return false;
+  const width = Math.max(1, Math.round(root.clientWidth || 0));
+  const height = Math.max(1, Math.round(root.clientHeight || 0));
+  const dpr =
+    typeof window.devicePixelRatio === 'number' && window.devicePixelRatio > 0
+      ? window.devicePixelRatio
+      : 1;
+  const backingWidth = Math.max(1, Math.floor(width * dpr));
+  const backingHeight = Math.max(1, Math.floor(height * dpr));
+  let changed = false;
+  if (canvas.width !== backingWidth) {
+    canvas.width = backingWidth;
+    changed = true;
+  }
+  if (canvas.height !== backingHeight) {
+    canvas.height = backingHeight;
+    changed = true;
+  }
+  return changed;
+}
+
+let canvasSyncObserver = null;
+function observeStageCanvas() {
+  syncStageCanvasBackingStore();
+  const root = document.getElementById('stage-root');
+  if (!root) return;
+  if (typeof ResizeObserver === 'function' && !canvasSyncObserver) {
+    canvasSyncObserver = new ResizeObserver(() => {
+      syncStageCanvasBackingStore();
+    });
+    canvasSyncObserver.observe(root);
+  }
+  if (!window.__avatarStageCanvasResizeBound) {
+    window.__avatarStageCanvasResizeBound = true;
+    window.addEventListener('resize', () => syncStageCanvasBackingStore());
+    window.addEventListener('orientationchange', () => syncStageCanvasBackingStore());
+  }
+}
+
 function sendReady() {
   if (readySent || !stage) return;
   readySent = true;
@@ -348,6 +401,10 @@ async function boot() {
       },
     });
     stage = created;
+    // The adapter mounted its canvas (Rive) or layer (sheet): align the Rive
+    // canvas backing store with the current container box and keep it aligned
+    // across layout changes (fullscreen / rotation / resize).
+    observeStageCanvas();
     if (init.snapshot && typeof init.snapshot === 'object') {
       stage.applySnapshot(init.snapshot);
     }
@@ -355,6 +412,7 @@ async function boot() {
     // A stage with no state change still counts as mounted: post ready on the
     // first tick so the host can drop the poster even for a neutral pose.
     setTimeout(() => {
+      syncStageCanvasBackingStore();
       hidePoster();
       sendReady();
     }, 0);
