@@ -226,6 +226,40 @@ describe('EntitySessionService — generateGreeting (§2-4)', () => {
   });
 });
 
+describe('EntitySessionService — scenario error deferral (§2-4)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    resetSingleton();
+  });
+
+  it('a GENERATE_GREETING app-level ERROR event does not tear the session down or emit session:error', async () => {
+    const svc = EntitySessionService.getInstance();
+    const session = makeSession();
+    (svc as any).sessions.set(session.interactionId, session);
+    const errors: string[] = [];
+    svc.on('session:error', (_id: string, err: string) => errors.push(err));
+
+    // BaseWebSocketConnection emits the ERROR event BOTH as 'event' and as a
+    // transport 'error' carrying `error.event`. The transport path must defer
+    // to the event path (waiter rejection), not fail the whole interaction.
+    await (svc as any).handleEntityConnectionError('char-entity', {
+      message: 'greeting generation failed',
+      event: { event_type: 'GENERATE_GREETING', status: 'ERROR' },
+    });
+
+    expect(errors).toHaveLength(0);
+    expect(session.failed).toBeUndefined();
+    expect((svc as any).sessions.has(session.interactionId)).toBe(true);
+
+    // A genuine transport error (no attached event) is still fatal → banner.
+    await (svc as any).handleEntityConnectionError('char-entity', {
+      message: 'Connection reset by peer',
+    });
+    expect(errors).toHaveLength(1);
+    expect(session.failed).toMatchObject({ error: 'Connection reset by peer' });
+  });
+});
+
 describe('EntitySessionService — startNewScenario (§2-4)', () => {
   beforeEach(() => {
     jest.clearAllMocks();

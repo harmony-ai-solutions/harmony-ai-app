@@ -65,14 +65,7 @@ jest.mock('../../themed/ThemedButton', () => {
   };
 });
 
-jest.mock('../GreetingShimmer', () => {
-  const React = require('react');
-  const { View } = require('react-native');
-  return {
-    __esModule: true,
-    GreetingShimmer: () => React.createElement(View, { testID: 'greeting-shimmer-mock' }),
-  };
-});
+
 
 jest.mock('../TypingIndicator', () => {
   const React = require('react');
@@ -92,9 +85,9 @@ describe('AlternateGreetingSwiper — regenerate slot (§2-4)', () => {
     mockUseReducedMotion.mockReturnValue(false);
   });
 
-  it('renders the regenerate slot after the last authored greeting when onRegenerateSwipe is provided', async () => {
+  it('renders the regenerate action OUTSIDE the pager when onRegenerateSwipe is provided', async () => {
     const onRegenerate = jest.fn();
-    const { getByTestId } = await render(
+    const { getByTestId, getAllByTestId } = await render(
       <AlternateGreetingSwiper
         greetings={GREETINGS}
         charName="Aria"
@@ -103,13 +96,16 @@ describe('AlternateGreetingSwiper — regenerate slot (§2-4)', () => {
         onRegenerateSwipe={onRegenerate}
       />,
     );
-    // The slot is rendered as an extra page in the pager.
+    // The regenerate affordance exists but is not an out-of-range pager page.
     expect(getByTestId('greeting-swiper-regenerate')).toBeTruthy();
     expect(getByTestId('greeting-swiper-regenerate-button')).toBeTruthy();
-    expect(getByTestId('greeting-shimmer-mock')).toBeTruthy();
+    expect(getAllByTestId(/^greeting-swiper-page-\d+$/)).toHaveLength(3);
+    expect(getByTestId('greeting-swiper-regenerate').props.testID).not.toBe(
+      'greeting-swiper-page-3',
+    );
   });
 
-  it('chevron past the last authored greeting lands on the regenerate slot and dispatches', async () => {
+  it('chevron at the last authored greeting is a no-op and never dispatches', async () => {
     const onRegenerate = jest.fn();
     const { getByTestId } = await render(
       <AlternateGreetingSwiper
@@ -120,7 +116,7 @@ describe('AlternateGreetingSwiper — regenerate slot (§2-4)', () => {
         onRegenerateSwipe={onRegenerate}
       />,
     );
-    // 1/3 → 2/3 → 3/3 (last authored) — next then steps onto the slot (4/3).
+    // 1/3 → 2/3 → 3/3 (last authored) — next stays at 3/3, disabled.
     await act(async () => {
       getByTestId('greeting-swiper-next').props.onPress();
     });
@@ -128,11 +124,40 @@ describe('AlternateGreetingSwiper — regenerate slot (§2-4)', () => {
       getByTestId('greeting-swiper-next').props.onPress();
     });
     expect(getByTestId('greeting-swiper-indicator').props.children).toBe('3/3');
+    expect(
+      getByTestId('greeting-swiper-next').props.accessibilityState.disabled,
+    ).toBe(true);
     await act(async () => {
       getByTestId('greeting-swiper-next').props.onPress();
     });
-    expect(getByTestId('greeting-swiper-indicator').props.children).toBe('4/3');
-    expect(onRegenerate).toHaveBeenCalledTimes(1);
+    expect(getByTestId('greeting-swiper-indicator').props.children).toBe('3/3');
+    expect(onRegenerate).not.toHaveBeenCalled();
+  });
+
+  it('animated pager: an out-of-range swipe offset clamps to the last authored page and never dispatches', async () => {
+    const onRegenerate = jest.fn();
+    const { getByTestId } = await render(
+      <AlternateGreetingSwiper
+        greetings={GREETINGS}
+        charName="Aria"
+        userName="Alex"
+        theme={theme}
+        onRegenerateSwipe={onRegenerate}
+      />,
+    );
+    const pager = getByTestId('greeting-swiper-pager');
+    await act(async () => {
+      fireEvent(pager, 'layout', {
+        nativeEvent: { layout: { x: 0, y: 0, width: 336, height: 200 } },
+      });
+    });
+    await act(async () => {
+      fireEvent(pager, 'momentumScrollEnd', {
+        nativeEvent: { contentOffset: { x: 336 * 3, y: 0 } },
+      });
+    });
+    expect(getByTestId('greeting-swiper-indicator').props.children).toBe('3/3');
+    expect(onRegenerate).not.toHaveBeenCalled();
   });
 
   it('tapping the ⟳ Generate-another button dispatches', async () => {
@@ -165,10 +190,10 @@ describe('AlternateGreetingSwiper — regenerate slot (§2-4)', () => {
     expect(queryByTestId('greeting-swiper-regenerate')).toBeNull();
   });
 
-  it('reduced-motion: chevrons navigate onto the regenerate slot and dispatch', async () => {
+  it('reduced-motion: chevrons clamp at the last authored page and never dispatch', async () => {
     mockUseReducedMotion.mockReturnValue(true);
     const onRegenerate = jest.fn();
-    const { getByTestId, getByText } = await render(
+    const { getByTestId, getByText, queryByTestId } = await render(
       <AlternateGreetingSwiper
         greetings={GREETINGS}
         charName="Aria"
@@ -177,7 +202,7 @@ describe('AlternateGreetingSwiper — regenerate slot (§2-4)', () => {
         onRegenerateSwipe={onRegenerate}
       />,
     );
-    // Static single page: step through 1/3 → 2/3 → 3/3 → regenerate slot.
+    // Static single page: step through 1/3 → 2/3 → 3/3, then stays clamped.
     await act(async () => {
       getByTestId('greeting-swiper-next').props.onPress();
     });
@@ -185,11 +210,33 @@ describe('AlternateGreetingSwiper — regenerate slot (§2-4)', () => {
       getByTestId('greeting-swiper-next').props.onPress();
     });
     expect(getByText('Third hello')).toBeTruthy();
+    expect(getByTestId('greeting-swiper-indicator').props.children).toBe('3/3');
+    expect(
+      getByTestId('greeting-swiper-next').props.accessibilityState.disabled,
+    ).toBe(true);
     await act(async () => {
       getByTestId('greeting-swiper-next').props.onPress();
     });
-    expect(getByTestId('greeting-swiper-regenerate')).toBeTruthy();
-    expect(getByTestId('greeting-swiper-indicator').props.children).toBe('4/3');
-    expect(onRegenerate).toHaveBeenCalledTimes(1);
+    expect(getByTestId('greeting-swiper-indicator').props.children).toBe('3/3');
+    expect(getByText('Third hello')).toBeTruthy();
+    expect(queryByTestId('greeting-swiper-pager')).toBeNull();
+    expect(onRegenerate).not.toHaveBeenCalled();
+  });
+
+  it('an out-of-range liveIndex is clamped (never treated as "no live opening")', async () => {
+    const { getByTestId, getAllByTestId } = await render(
+      <AlternateGreetingSwiper
+        greetings={GREETINGS}
+        liveIndex={99}
+        charName="Aria"
+        userName="Alex"
+        theme={theme}
+      />,
+    );
+    // Clamped to the last authored page and still highlighted as live.
+    expect(getByTestId('greeting-swiper-indicator').props.children).toBe('3/3');
+    expect(
+      getAllByTestId('greeting-bubble-text').map(node => node.props.variant),
+    ).toEqual(['secondary', 'secondary', 'primary']);
   });
 });

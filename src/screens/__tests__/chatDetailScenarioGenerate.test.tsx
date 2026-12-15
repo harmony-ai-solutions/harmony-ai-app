@@ -473,7 +473,7 @@ describe('ChatDetailScreen — scenario generation (§2-4)', () => {
     expect(swiper.props.greetings).toContain('Fresh opener');
   });
 
-  it('failure → non-blocking toast; chat stays as-is', async () => {
+  it('failure → honest generation message (no connection banner); chat stays as-is', async () => {
     (EntitySessionService as any).generateGreeting.mockRejectedValue(
       new Error('backend down'),
     );
@@ -481,13 +481,15 @@ describe('ChatDetailScreen — scenario generation (§2-4)', () => {
     const utils = await renderScreen();
     await openSheetAndGenerate(utils, null, false);
 
-    // Platform is 'ios' in tests → showAlert (non-blocking).
+    // Platform is 'ios' in tests → showAlert (non-blocking). A failed greeting
+    // generation has its own honest message — never the connection-failure banner.
     expect(mockShowAlert).toHaveBeenCalledTimes(1);
     expect(mockShowAlert).toHaveBeenCalledWith(
       'scenario:title',
-      'scenario:generateFailedBackend',
+      'scenario:greetingGenerateFailed',
       [{ text: 'common:ok' }],
     );
+    expect(utils.queryByText('sessionErrorBanner')).toBeNull();
 
     // No fabrication — the chat stays as-is (empty-chat pill still present).
     expect(utils.queryByTestId('scenario-preparing')).toBeNull();

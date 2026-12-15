@@ -2854,8 +2854,22 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
    * transport errors (no attached event) stay fatal.
    */
   private async handleEntityConnectionError(entityId: string, error: any): Promise<void> {
-    if (error?.event?.event_type === 'INIT_ENTITY') {
-      log.info(`Transport error for ${entityId} carries an INIT_ENTITY app event — deferring to event-path recovery`);
+    // App-level ERROR events (INIT_ENTITY, scenario generation, greeting
+    // selection) are emitted BOTH as a transport error and as a normal event by
+    // BaseWebSocketConnection. The event path owns their recovery/waiter
+    // rejection; tearing the ENTIRE interaction session down here turned a
+    // failed GENERATE_GREETING into a "Couldn't connect" banner. Genuine
+    // transport errors (no attached app event) stay fatal.
+    const attachedEventType = error?.event?.event_type;
+    if (
+      attachedEventType === 'INIT_ENTITY' ||
+      attachedEventType === 'GENERATE_GREETING' ||
+      attachedEventType === 'START_NEW_SCENARIO' ||
+      attachedEventType === 'SELECT_GREETING'
+    ) {
+      log.info(
+        `Transport error for ${entityId} carries a ${attachedEventType} app event — deferring to the event path`,
+      );
       return;
     }
 

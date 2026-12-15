@@ -12,6 +12,7 @@
   "generating": "Generating…",
   "generateAnother": "Generate another",
   "generateFailedBackend": "Couldn't generate the opening right now. Please try again.",
+  "greetingGenerateFailed": "Couldn't generate an opening. Try again.",
   "mood": "Mood",
   "setting": "Setting",
   "relationship": "Relationship",

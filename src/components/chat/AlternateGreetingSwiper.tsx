@@ -12,7 +12,6 @@ import { useTranslation } from 'react-i18next';
 import { ThemedButton } from '../themed/ThemedButton';
 import { ThemedText } from '../themed/ThemedText';
 import { GreetingBubble } from './GreetingBubble';
-import { GreetingShimmer } from './GreetingShimmer';
 import { useReducedMotion } from '../../hooks/useReducedMotion';
 import { Theme } from '../../theme/types';
 
@@ -124,12 +123,12 @@ export const AlternateGreetingSwiper: React.FC<AlternateGreetingSwiperProps> = (
   // Omitted `liveIndex` keeps the legacy page-0-is-live behavior; an explicit
   // `null` means "no live opening" (D21) — none highlighted, start at 1/total.
   const resolvedLiveIndex = liveIndex === undefined ? 0 : liveIndex;
+  // An out-of-range numeric index is CLAMPED into the authored range — it must
+  // never be read as "no live opening" (only an explicit `null` means D21).
   const livePage =
-    resolvedLiveIndex !== null &&
-    resolvedLiveIndex >= 0 &&
-    resolvedLiveIndex < total
-      ? resolvedLiveIndex
-      : null;
+    resolvedLiveIndex === null
+      ? null
+      : Math.max(0, Math.min(Math.floor(resolvedLiveIndex), Math.max(0, total - 1)));
   // Open on the LIVE opening at its natural card position (after a swap the
   // live opening is e.g. Opening 2 → page index 2 = 3/8). With no live opening
   // start on the first authored opening (1/total).
@@ -149,14 +148,19 @@ export const AlternateGreetingSwiper: React.FC<AlternateGreetingSwiperProps> = (
   }, []);
 
   const hasRegenerateSlot = !!onRegenerateSwipe;
-  const pageCount = total + (hasRegenerateSlot ? 1 : 0);
-  const clampedIndex = pageCount === 0 ? 0 : Math.min(index, pageCount - 1);
-  const isRegeneratePage = hasRegenerateSlot && clampedIndex === total;
-  const current = isRegeneratePage ? '' : (greetings[clampedIndex] ?? '');
+  // The pager covers ONLY the authored openings (0 … total-1). Never allocate
+  // an extra out-of-range page: stepping/swiping past the ends must stay on
+  // the last authored opening and never dispatch a generation.
+  const pageCount = total;
+  const clampedIndex =
+    pageCount === 0 ? 0 : Math.max(0, Math.min(index, pageCount - 1));
+  const current = greetings[clampedIndex] ?? greetings[0] ?? '';
   // The static (non-interactive) bubble always shows the LIVE opening — not
   // blindly page 0 (after a swap the live opening is a later authored page).
   const liveGreeting =
-    livePage !== null ? (greetings[livePage] ?? '') : (greetings[0] ?? '');
+    livePage !== null
+      ? (greetings[livePage] ?? greetings[0] ?? '')
+      : (greetings[0] ?? '');
 
   // Land on the live opening once the pager has a measured width, and follow
   // it whenever the live opening changes (profile load / SELECT_GREETING swap
@@ -175,51 +179,42 @@ export const AlternateGreetingSwiper: React.FC<AlternateGreetingSwiperProps> = (
 
   const goTo = useCallback(
     (next: number) => {
+      if (pageCount <= 0) return;
       const target = Math.max(0, Math.min(next, pageCount - 1));
       setIndex(target);
-      if (scrollRef.current) {
+      if (!reduceMotion && scrollRef.current) {
         scrollRef.current.scrollTo({
           x: pageOffsetForIndex(target, pageWidth),
-          animated: !reduceMotion,
+          animated: true,
         });
       }
-      // Swiping/stepping past the last authored greeting lands on the
-      // regenerate slot → dispatch (parent gates while greeting is the only
-      // message).
-      if (hasRegenerateSlot && target === total) {
-        onRegenerateSwipe?.();
-      }
     },
-    [pageCount, pageWidth, reduceMotion, hasRegenerateSlot, onRegenerateSwipe],
+    [pageCount, pageWidth, reduceMotion],
   );
 
   const onMomentumScrollEnd = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+      if (pageCount <= 0) return;
       const page = pageIndexFromOffset(e.nativeEvent.contentOffset.x, pageWidth);
       const clamped = Math.max(0, Math.min(page, pageCount - 1));
       setIndex(clamped);
-      if (hasRegenerateSlot && clamped === total) {
-        onRegenerateSwipe?.();
-      }
     },
-    [pageCount, pageWidth, hasRegenerateSlot, onRegenerateSwipe],
+    [pageCount, pageWidth],
   );
 
-  const renderRegenerateSlot = () => (
-    <View testID="greeting-swiper-regenerate">
-      {/* Shimmer skeleton — communicates the in-flight generation (no
-          streaming; this is the sole latency affordance). */}
-      <GreetingShimmer />
-      <ThemedButton
-        label={t('generateAnother')}
-        icon="refresh"
-        variant="ghost"
-        onPress={() => onRegenerateSwipe?.()}
-        testID="greeting-swiper-regenerate-button"
-        style={styles.regenerateButton}
-      />
-    </View>
-  );
+  const renderRegenerateButton = () =>
+    hasRegenerateSlot ? (
+      <View testID="greeting-swiper-regenerate" style={styles.regenerateWrap}>
+        <ThemedButton
+          label={t('generateAnother')}
+          icon="refresh"
+          variant="ghost"
+          onPress={() => onRegenerateSwipe?.()}
+          testID="greeting-swiper-regenerate-button"
+          style={styles.regenerateButton}
+        />
+      </View>
+    ) : null;
 
   if (total === 0) {
     return null;
@@ -255,7 +250,7 @@ export const AlternateGreetingSwiper: React.FC<AlternateGreetingSwiperProps> = (
           label=""
           icon="chevron-left"
           variant="ghost"
-          onPress={() => goTo(index - 1)}
+          onPress={() => goTo(clampedIndex - 1)}
           disabled={clampedIndex <= 0}
           testID="greeting-swiper-prev"
           // Icon-only control: a screen reader needs a real name, and Maestro
@@ -268,13 +263,13 @@ export const AlternateGreetingSwiper: React.FC<AlternateGreetingSwiperProps> = (
           size={12}
           testID="greeting-swiper-indicator"
         >
-          {t('swipeIndicator', { n: clampedIndex + 1, total })}
+          {t('swipeIndicator', { n: clampedIndex + 1, total: pageCount })}
         </ThemedText>
         <ThemedButton
           label=""
           icon="chevron-right"
           variant="ghost"
-          onPress={() => goTo(index + 1)}
+          onPress={() => goTo(clampedIndex + 1)}
           disabled={clampedIndex >= pageCount - 1}
           testID="greeting-swiper-next"
           accessibilityLabel={t('nextOpening')}
@@ -285,18 +280,14 @@ export const AlternateGreetingSwiper: React.FC<AlternateGreetingSwiperProps> = (
       {reduceMotion ? (
         // Chevrons only — single static page, no swipe pager.
         <View testID="greeting-swiper-page" style={styles.page}>
-          {isRegeneratePage ? (
-            renderRegenerateSlot()
-          ) : (
-            <GreetingBubble
-              text={current}
-              charName={charName}
-              userName={userName}
-              theme={theme}
-              label={clampedIndex === livePage ? activeLabel : null}
-              live={clampedIndex === livePage}
-            />
-          )}
+          <GreetingBubble
+            text={current}
+            charName={charName}
+            userName={userName}
+            theme={theme}
+            label={clampedIndex === livePage ? activeLabel : null}
+            live={clampedIndex === livePage}
+          />
         </View>
       ) : (
         <ScrollView
@@ -324,17 +315,9 @@ export const AlternateGreetingSwiper: React.FC<AlternateGreetingSwiperProps> = (
               />
             </View>
           ))}
-          {hasRegenerateSlot && (
-            <View
-              key="regenerate"
-              testID={`greeting-swiper-page-${total}`}
-              style={[styles.page, { width: pageWidth }]}
-            >
-              {renderRegenerateSlot()}
-            </View>
-          )}
         </ScrollView>
       )}
+      {renderRegenerateButton()}
     </View>
   );
 };
@@ -361,10 +344,13 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
     paddingHorizontal: 0,
   },
+  regenerateWrap: {
+    marginTop: 4,
+  },
   regenerateButton: {
     height: 36,
     alignSelf: 'flex-start',
     paddingHorizontal: 12,
-    marginTop: 8,
+    marginTop: 4,
   },
 });

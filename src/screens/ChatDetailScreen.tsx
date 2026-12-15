@@ -2813,6 +2813,18 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
     }
   }, [t, showAlert]);
 
+  /** Greeting generation failure — its own honest message, never the
+   *  connection-failure banner (a real connection failure still sets that). */
+  const showGreetingGenerateFailed = useCallback(() => {
+    if (Platform.OS === 'android') {
+      ToastAndroid.show(t('scenario:greetingGenerateFailed'), ToastAndroid.LONG);
+    } else {
+      showAlert(t('scenario:title'), t('scenario:greetingGenerateFailed'), [
+        { text: t('common:ok') },
+      ]);
+    }
+  }, [t, showAlert]);
+
   /** Dispatch GENERATE_GREETING (replace path) — shared by the sheet's
    *  replace branch and the swiper's "Generate another" slot. */
   const performGenerateGreeting = useCallback(
@@ -2846,13 +2858,14 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
         }
       } catch (error) {
         log.error('Greeting generation failed:', error);
-        // Non-blocking toast/alert — chat stays as-is (no fabrication).
-        showGenerateFailed();
+        // Non-blocking toast/alert — chat stays as-is (no fabrication). This is
+        // a generation failure, not a connection failure (no session banner).
+        showGreetingGenerateFailed();
       } finally {
         setGreetingPreparing(false);
       }
     },
-    [participantIds, ownEntityId, participantKey, showGenerateFailed],
+    [participantIds, ownEntityId, participantKey, showGreetingGenerateFailed],
   );
 
   /** Restart path — START_NEW_SCENARIO with interaction-id swap + blocking sync. */
