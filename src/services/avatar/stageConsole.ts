@@ -70,107 +70,74 @@ export function stageConsoleEnabled(): boolean {
 }
 
 /**
- * The capture shim injected into the stage page before content load. Kept as
- * a self-contained function serialized with `toString()` so it runs in the
- * WebView's own JS realm.
- */
-function stageConsoleBootstrap(marker: string): void {
-  // Runs inside the WebView page: `globalThis` is the page window, typed via a
-  // local structural cast so this host module does not depend on DOM typings.
-  const w = globalThis as unknown as {
-    __avatarStageConsoleInstalled?: boolean;
-    ReactNativeWebView?: { postMessage?: (raw: string) => void };
-    parent?: { postMessage?: (raw: string, target: string) => void };
-    addEventListener?: (name: string, handler: (event: any) => void) => void;
-  };
-  if (w.__avatarStageConsoleInstalled) return;
-  w.__avatarStageConsoleInstalled = true;
-
-  const post = (level: string, args: unknown[]): void => {
-    try {
-      const parts: string[] = [];
-      for (let i = 0; i < args.length; i += 1) {
-        const value = args[i];
-        if (typeof value === 'string') {
-          parts.push(value);
-        } else if (
-          value &&
-          typeof value === 'object' &&
-          typeof (value as { message?: unknown }).message === 'string'
-        ) {
-          const error = value as { message: string; stack?: string };
-          parts.push(error.stack ? `${error.message}\n${error.stack}` : error.message);
-        } else {
-          try {
-            parts.push(JSON.stringify(value));
-          } catch {
-            parts.push(String(value));
-          }
-        }
-      }
-      const raw = marker + JSON.stringify({ level, message: parts.join(' ') });
-      if (w.ReactNativeWebView && typeof w.ReactNativeWebView.postMessage === 'function') {
-        w.ReactNativeWebView.postMessage(raw);
-      } else if (w.parent && w.parent !== (w as unknown) && typeof w.parent.postMessage === 'function') {
-        w.parent.postMessage(raw, '*');
-      }
-    } catch {
-      /* logging must never break the page */
-    }
-  };
-
-  const levels = ['log', 'info', 'warn', 'error', 'debug'];
-  for (let i = 0; i < levels.length; i += 1) {
-    const level = levels[i];
-    const consoleRecord = console as unknown as Record<string, (...args: unknown[]) => unknown>;
-    const original = consoleRecord[level];
-    consoleRecord[level] = function patchedConsole(...args: unknown[]) {
-      post(level, args);
-      if (typeof original === 'function') {
-        try {
-          return original.apply(console, args);
-        } catch {
-          /* ignore */
-        }
-      }
-      return undefined;
-    };
-  }
-
-  if (typeof w.addEventListener === 'function') {
-    w.addEventListener('error', (event: any) => {
-      const message = `uncaught error: ${event && event.message ? event.message : 'unknown'}`;
-      if (event && event.filename) {
-        post('error', [`${message} (${event.filename}:${event.lineno || 0}:${event.colno || 0})`]);
-      } else {
-        post('error', [message]);
-      }
-    });
-
-    w.addEventListener('unhandledrejection', (event: any) => {
-      const reason = event && event.reason;
-      const described =
-        reason &&
-        typeof reason === 'object' &&
-        typeof (reason as { message?: unknown }).message === 'string'
-          ? `${(reason as { message: string }).message}${
-              (reason as { stack?: string }).stack ? `\n${(reason as { stack: string }).stack}` : ''
-            }`
-          : String(reason);
-      post('error', [`unhandled rejection: ${described}`]);
-    });
-  }
-}
-
-/**
  * Build the injected console-capture script, or `''` when the seam is
  * disabled (release builds inject nothing).
+ *
+ * The script is a STATIC source string (never a function's `toString()`):
+ * release JS runs as Hermes bytecode, where `Function.prototype.toString()`
+ * does not reliably return re-evaluable source — a serialized function would
+ * break the whole injected script (including the stage init payload).
  */
 export function buildStageConsoleScript(
   enabled: boolean = stageConsoleEnabled(),
 ): string {
   if (!enabled) return '';
-  return `(${stageConsoleBootstrap.toString()})(${JSON.stringify(STAGE_CONSOLE_MARKER)});true;`;
+  const markerLiteral = JSON.stringify(STAGE_CONSOLE_MARKER);
+  return `(function () {
+  var marker = ${markerLiteral};
+  var w = globalThis;
+  if (w.__avatarStageConsoleInstalled) return;
+  w.__avatarStageConsoleInstalled = true;
+  var post = function (level, args) {
+    try {
+      var parts = [];
+      for (var i = 0; i < args.length; i += 1) {
+        var value = args[i];
+        if (typeof value === 'string') {
+          parts.push(value);
+        } else if (value && typeof value === 'object' && typeof value.message === 'string') {
+          parts.push(value.stack ? value.message + '\\n' + value.stack : value.message);
+        } else {
+          try { parts.push(JSON.stringify(value)); } catch (e) { parts.push(String(value)); }
+        }
+      }
+      var raw = marker + JSON.stringify({ level: level, message: parts.join(' ') });
+      if (w.ReactNativeWebView && typeof w.ReactNativeWebView.postMessage === 'function') {
+        w.ReactNativeWebView.postMessage(raw);
+      } else if (w.parent && w.parent !== w && typeof w.parent.postMessage === 'function') {
+        w.parent.postMessage(raw, '*');
+      }
+    } catch (e) {}
+  };
+  var levels = ['log', 'info', 'warn', 'error', 'debug'];
+  for (var i = 0; i < levels.length; i += 1) {
+    (function (level) {
+      var original = console[level];
+      console[level] = function () {
+        post(level, arguments);
+        if (typeof original === 'function') {
+          try { return original.apply(console, arguments); } catch (e) {}
+        }
+      };
+    })(levels[i]);
+  }
+  if (typeof w.addEventListener === 'function') {
+    w.addEventListener('error', function (event) {
+      var message = 'uncaught error: ' + (event && event.message ? event.message : 'unknown');
+      if (event && event.filename) {
+        message += ' (' + event.filename + ':' + (event.lineno || 0) + ':' + (event.colno || 0) + ')';
+      }
+      post('error', [message]);
+    });
+    w.addEventListener('unhandledrejection', function (event) {
+      var reason = event && event.reason;
+      var described = reason && typeof reason === 'object' && typeof reason.message === 'string'
+        ? reason.message + (reason.stack ? '\\n' + reason.stack : '')
+        : String(reason);
+      post('error', ['unhandled rejection: ' + described]);
+    });
+  }
+})();true;`;
 }
 
 function normalizeLevel(raw: unknown): StageConsoleLevel {
