@@ -1004,9 +1004,9 @@ var RiveAdapter = class {
     }
     if (kind === "bool") {
       const value = typeof mapping.value === "boolean" ? mapping.value : mapping.value !== 0;
-      input.value = value;
+      writeInputValue(input, "bool", value);
     } else {
-      input.value = typeof mapping.value === "number" ? mapping.value : 1;
+      writeInputValue(input, "number", typeof mapping.value === "number" ? mapping.value : 1);
     }
     if (channel === "expression") this.expressionWrites += 1;
     else this.stanceWrites += 1;
@@ -1026,10 +1026,10 @@ var RiveAdapter = class {
     }
     if (kind === "bool") {
       const declared = typeof mapping.value === "boolean" ? mapping.value : true;
-      input.value = declared && amplitude > 0;
+      writeInputValue(input, "bool", declared && amplitude > 0);
     } else {
       const scale = typeof mapping.value === "number" ? mapping.value : 1;
-      input.value = clamp01(amplitude * scale);
+      writeInputValue(input, "number", clamp01(amplitude * scale));
     }
     this.visemeWrites += 1;
   }
@@ -1039,16 +1039,20 @@ var RiveAdapter = class {
     const input = this.session?.inputs.get(mapping.input);
     if (!input) return;
     const kind = this.inputKind(input);
-    if (kind === "bool") input.value = false;
-    else if (kind === "number") input.value = 0;
+    if (kind === "bool") writeInputValue(input, "bool", false);
+    else if (kind === "number") writeInputValue(input, "number", 0);
   }
   inputKind(input) {
     const types = this.runtime?.SMIInput;
-    if (types) {
+    if (types && typeof types.bool === "number" && typeof types.number === "number" && typeof types.trigger === "number") {
       if (input.type === types.trigger) return "trigger";
       if (input.type === types.number) return "number";
       if (input.type === types.bool) return "bool";
     }
+    const boolPointer = typeof input.asBool === "function" ? safeCall(() => input.asBool(), null) : null;
+    if (boolPointer) return "bool";
+    const numberPointer = typeof input.asNumber === "function" ? safeCall(() => input.asNumber(), null) : null;
+    if (numberPointer) return "number";
     if (typeof input.value === "boolean") return "bool";
     if (typeof input.value === "number") return "number";
     return "trigger";
@@ -1194,6 +1198,21 @@ function fireTriggerInput(input) {
   if (typeof target.fire !== "function") return false;
   return safeCall(() => {
     target.fire();
+    return true;
+  }, false);
+}
+function writeInputValue(input, kind, value) {
+  const toPointer = kind === "bool" ? input.asBool : input.asNumber;
+  const pointer = typeof toPointer === "function" ? safeCall(() => toPointer.call(input), null) : null;
+  if (pointer) {
+    return safeCall(() => {
+      pointer.value = value;
+      return true;
+    }, false);
+  }
+  if (typeof toPointer === "function" && pointer === null) return false;
+  return safeCall(() => {
+    input.value = value;
     return true;
   }, false);
 }
