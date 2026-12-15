@@ -5,6 +5,7 @@ import {
   StyleSheet,
   Animated,
   Text,
+  PixelRatio,
 } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
@@ -19,7 +20,25 @@ import {
 } from '../../utils/descriptionFormat';
 import { CharacterProfile } from '../../database/models';
 import { CharacterPortrait } from '../character-card/CharacterPortrait';
-import { CharacterTagChips } from '../character-card/CharacterTagChips';
+import {
+  CharacterTagChips,
+  COMPACT_CHIP_MIN_HEIGHT,
+} from '../character-card/CharacterTagChips';
+
+// ── Text-metric base heights for the reserved slots (scaled by font scale) ──
+// Each grid card reserves the same rows under the portrait so the name plate,
+// tagline, chips row and creator row line up across a FlatList row even when a
+// character has no tags or no creator attribution.
+const TAGLINE_LINE_HEIGHT = 16;
+const CREATOR_LINE_HEIGHT = 14;
+/** Upper bound on the OS font scale used to grow the reserved (min) heights. */
+function cardFontScale(): number {
+  const scale =
+    typeof PixelRatio.getFontScale === 'function'
+      ? PixelRatio.getFontScale()
+      : 1;
+  return Math.max(1, scale || 1);
+}
 
 interface CharacterProfileCardProps {
   profile: CharacterProfile;
@@ -98,6 +117,11 @@ export const CharacterProfileCard: React.FC<CharacterProfileCardProps> = ({
 
   if (!theme) return null;
 
+  const fontScale = cardFontScale();
+  const taglineSlotHeight = Math.round(TAGLINE_LINE_HEIGHT * fontScale);
+  const chipsSlotHeight = Math.round(COMPACT_CHIP_MIN_HEIGHT * fontScale);
+  const creatorSlotHeight = Math.round(CREATOR_LINE_HEIGHT * fontScale);
+
   const glass = theme.colors.glass;
   const accent = theme.colors.accent;
   const accentSecondary = accent.secondary ?? accent.primaryHover;
@@ -155,8 +179,8 @@ export const CharacterProfileCard: React.FC<CharacterProfileCardProps> = ({
               { backgroundColor: theme.colors.background.surface },
             ]}
           >
-            {/* ── Image area (3:4 portrait) ── */}
-            <View style={styles.imageContainer}>
+            {/* ── Image area (3:4 portrait, fixed ratio — never stretches) ── */}
+            <View style={styles.imageContainer} testID="character-card-portrait-area">
               <CharacterPortrait
                 uri={imageUri}
                 name={copy.name}
@@ -270,59 +294,81 @@ export const CharacterProfileCard: React.FC<CharacterProfileCardProps> = ({
               </View>
             </View>
 
-            {/* ── Text area ── */}
+            {/* ── Text area ──
+                Every slot reserves its one-line height so cards in a row share
+                the same text-block height whether or not they carry a tagline,
+                tags or a creator. */}
             <View style={styles.textContainer}>
-              {copy.tagline ? (
-                <Text
-                  style={[
-                    styles.tagline,
-                    { color: theme.colors.text.secondary },
-                  ]}
-                  numberOfLines={1}
-                  testID="character-card-tagline"
-                  accessibilityLabel={t('cardTaglineA11y', { name: copy.name })}
-                >
-                  {copy.tagline}
-                </Text>
-              ) : null}
-
-              <CharacterTagChips
-                tags={tags}
-                variant="compact"
-                max={2}
-                style={styles.chips}
-                testID="character-card-chips"
-                testIDPrefix="character-card-chip"
-              />
-
-              {/* Compact creator attribution (4-3) — tappable to filter. */}
-              {profile.creator ? (
-                <TouchableOpacity
-                  onPress={() => onCreatorPress?.(profile.creator as string)}
-                  disabled={!onCreatorPress}
-                  style={styles.creatorRow}
-                  testID={`creator-attribution-${profile.id}`}
-                  accessibilityRole="button"
-                  accessibilityLabel={t('byCreator', {
-                    creator: profile.creator,
-                  })}
-                >
-                  <Icon name="account-outline" size={11} color={accent.primary} />
+              <View
+                style={[styles.taglineSlot, { minHeight: taglineSlotHeight }]}
+                testID="character-card-tagline-slot"
+              >
+                {copy.tagline ? (
                   <Text
                     style={[
-                      styles.creatorText,
-                      { color: theme.colors.text.muted },
+                      styles.tagline,
+                      { color: theme.colors.text.secondary },
                     ]}
                     numberOfLines={1}
+                    testID="character-card-tagline"
+                    accessibilityLabel={t('cardTaglineA11y', { name: copy.name })}
                   >
-                    {t('byCreator', { creator: profile.creator })}
-                    {profile.character_version
-                      ? ` · v${profile.character_version}`
-                      : ''}
+                    {copy.tagline}
                   </Text>
-                </TouchableOpacity>
-              ) : null}
+                ) : null}
+              </View>
+
+              <View
+                style={[styles.chipsSlot, { minHeight: chipsSlotHeight }]}
+                testID="character-card-chips-slot"
+              >
+                <CharacterTagChips
+                  tags={tags}
+                  variant="compact"
+                  max={2}
+                  style={styles.chips}
+                  testID="character-card-chips"
+                  testIDPrefix="character-card-chip"
+                />
+              </View>
+
+              {/* Compact creator attribution (4-3) — tappable to filter. */}
+              <View
+                style={[styles.creatorSlot, { minHeight: creatorSlotHeight }]}
+                testID="character-card-creator-slot"
+              >
+                {profile.creator ? (
+                  <TouchableOpacity
+                    onPress={() => onCreatorPress?.(profile.creator as string)}
+                    disabled={!onCreatorPress}
+                    style={styles.creatorRow}
+                    testID={`creator-attribution-${profile.id}`}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('byCreator', {
+                      creator: profile.creator,
+                    })}
+                  >
+                    <Icon name="account-outline" size={11} color={accent.primary} />
+                    <Text
+                      style={[
+                        styles.creatorText,
+                        { color: theme.colors.text.muted },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {t('byCreator', { creator: profile.creator })}
+                      {profile.character_version
+                        ? ` · v${profile.character_version}`
+                        : ''}
+                    </Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
             </View>
+
+            {/* Trailing flexible spacer — absorbs any remaining row height at
+                the bottom of the card (e.g. at large font scales). */}
+            <View style={styles.bottomSpacer} testID="character-card-spacer" />
           </View>
         </LinearGradient>
       </TouchableOpacity>
@@ -349,11 +395,13 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     flex: 1,
   },
-  // ── Image area (3:4 natural; stretches to match the taller card in a row) ──
+  // ── Image area — exact 3:4 of the card width. No flexGrow: a stretched
+  // height would make Yoga widen the box via aspectRatio, overflowing the
+  // card to the right. Row-height equalisation lives in `bottomSpacer`. ──
   imageContainer: {
     aspectRatio: 3 / 4,
     width: '100%',
-    flexGrow: 1,
+    flexShrink: 0,
     overflow: 'hidden',
   },
   image: {
@@ -475,27 +523,42 @@ const styles = StyleSheet.create({
     paddingBottom: 3,
     flexShrink: 0,
   },
+  taglineSlot: {
+    justifyContent: 'center',
+  },
   tagline: {
     fontSize: 11.5,
-    lineHeight: 16,
+    lineHeight: TAGLINE_LINE_HEIGHT,
+  },
+  chipsSlot: {
+    marginTop: 6,
+    justifyContent: 'center',
   },
   chips: {
-    marginTop: 6,
     gap: 4,
   },
   // ── Compact creator attribution row (4-3) ──
+  creatorSlot: {
+    marginTop: 6,
+    justifyContent: 'center',
+  },
   creatorRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 3,
-    marginTop: 6,
     alignSelf: 'flex-start',
     maxWidth: '100%',
   },
   creatorText: {
     fontSize: 10.5,
-    lineHeight: 14,
+    lineHeight: CREATOR_LINE_HEIGHT,
     flexShrink: 1,
+  },
+  bottomSpacer: {
+    flexGrow: 1,
+    flexBasis: 0,
+    minHeight: 0,
+    flexShrink: 0,
   },
 });
 

@@ -1,4 +1,5 @@
 import React from 'react';
+import { StyleSheet } from 'react-native';
 import { fireEvent, render } from '@testing-library/react-native';
 import { CharacterProfileCard } from '../../characters/CharacterProfileCard';
 import { CharacterListRow } from '../CharacterListRow';
@@ -167,6 +168,96 @@ describe('CharacterProfileCard (collectible mini)', () => {
     );
     expect(utils.queryByTestId('character-card-tagline')).toBeNull();
     expect(utils.getByTestId('character-card-name')).toBeTruthy();
+  });
+
+  it('keeps the portrait at a fixed 3:4 and renders empty slots + a spacer for a card without tags or creator', async () => {
+    const CLAIRE = {
+      ...PROFILE,
+      id: 'p-claire',
+      name: 'Claire',
+      description: 'An AI assistant designed for everyday conversation.',
+      tags: '[]',
+      creator: null,
+      character_version: null,
+    };
+    const utils = await render(
+      <CharacterProfileCard
+        profile={CLAIRE}
+        imageUri={null}
+        onPress={jest.fn()}
+        onLongPress={jest.fn()}
+        onChatPress={jest.fn()}
+      />,
+    );
+
+    // Portrait area: exact 3:4 of the card width, no flexGrow (a grown height
+    // would make Yoga widen the box through aspectRatio and overflow the card).
+    const portraitStyle = StyleSheet.flatten(
+      utils.getByTestId('character-card-portrait-area').props.style,
+    );
+    expect(portraitStyle.aspectRatio).toBe(3 / 4);
+    expect(portraitStyle.width).toBe('100%');
+    expect(portraitStyle.flexGrow).toBeUndefined();
+
+    // Slots stay in the tree even with nothing inside them.
+    expect(utils.getByTestId('character-card-chips-slot')).toBeTruthy();
+    expect(utils.queryByTestId('character-card-chips')).toBeNull();
+    expect(utils.getByTestId('character-card-creator-slot')).toBeTruthy();
+    expect(utils.queryByTestId('creator-attribution-p-claire')).toBeNull();
+    expect(utils.queryByText(/^by /)).toBeNull();
+
+    // Trailing flexible spacer absorbs any leftover row height.
+    const spacerStyle = StyleSheet.flatten(
+      utils.getByTestId('character-card-spacer').props.style,
+    );
+    expect(spacerStyle.flexGrow).toBe(1);
+  });
+
+  it('reserves the same slot heights whether or not a card has tags and a creator', async () => {
+    const CLAIRE = {
+      ...PROFILE,
+      id: 'p-claire',
+      name: 'Claire',
+      description: 'An AI assistant designed for everyday conversation.',
+      tags: '[]',
+      creator: null,
+      character_version: null,
+    };
+    const full = await render(
+      <CharacterProfileCard
+        profile={PROFILE}
+        imageUri={null}
+        onPress={jest.fn()}
+        onLongPress={jest.fn()}
+        onChatPress={jest.fn()}
+        onCreatorPress={jest.fn()}
+      />,
+    );
+    const bare = await render(
+      <CharacterProfileCard
+        profile={CLAIRE}
+        imageUri={null}
+        onPress={jest.fn()}
+        onLongPress={jest.fn()}
+        onChatPress={jest.fn()}
+      />,
+    );
+
+    for (const testID of [
+      'character-card-tagline-slot',
+      'character-card-chips-slot',
+      'character-card-creator-slot',
+    ]) {
+      const fullMinHeight = StyleSheet.flatten(
+        full.getByTestId(testID).props.style,
+      ).minHeight;
+      const bareMinHeight = StyleSheet.flatten(
+        bare.getByTestId(testID).props.style,
+      ).minHeight;
+      expect(typeof fullMinHeight).toBe('number');
+      expect(fullMinHeight).toBeGreaterThan(0);
+      expect(bareMinHeight).toBe(fullMinHeight);
+    }
   });
 });
 

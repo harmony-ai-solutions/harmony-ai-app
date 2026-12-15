@@ -27,6 +27,13 @@ import { hexToRgba } from '../../utils/colorUtils';
 
 export type CharacterTagChipsVariant = 'pill' | 'label' | 'compact';
 
+/**
+ * Minimum height of one `compact` chip (matches `chipCompact.minHeight`) so
+ * callers that reserve a one-chip row (grid card alignment) can derive the
+ * slot height from the same source instead of a duplicated dp literal.
+ */
+export const COMPACT_CHIP_MIN_HEIGHT = 21;
+
 export interface CharacterTagChipsProps {
   tags: string[];
   variant?: CharacterTagChipsVariant;
@@ -182,7 +189,7 @@ const styles = StyleSheet.create({
     borderRadius: 999,
   },
   chipCompact: {
-    minHeight: 21,
+    minHeight: COMPACT_CHIP_MIN_HEIGHT,
     paddingHorizontal: 6,
     paddingVertical: 2,
     borderRadius: 6,
