@@ -36,6 +36,7 @@ import {
   type BridgeTimers,
   type StageBridge,
 } from '../stageBridge';
+import { parseAvatarEngineEvent } from '../avatarStageEvents';
 
 // ── Test harness ────────────────────────────────────────────────────────────
 
@@ -292,6 +293,80 @@ describe('batching (≤60 Hz, latest-wins, viseme coalescing)', () => {
     expect(harness.bridge.sendEvent(expressionEvent)).toBe(false);
     harness.flushAll();
     expect(harness.posted).toHaveLength(0);
+  });
+});
+
+// ── Desktop-parity activity / mouth event channels ─────────────────────────
+
+describe('activity and mouth channels (map → codec → batcher)', () => {
+  const samples: Array<[string, Record<string, unknown>]> = [
+    [
+      'ENTITY_UTTERANCE',
+      {
+        entity_id: 'ent-1',
+        message_id: 'm-1',
+        type: 'UTTERANCE_VERBAL',
+        content: 'hello',
+        audio: '',
+        audio_file: '',
+        audio_type: '',
+        audio_duration: 2.5,
+      },
+    ],
+    [
+      'ENTITY_UTTERANCE_EDIT',
+      { entity_id: 'ent-1', message_id: 'm-1', type: 'UTTERANCE_VERBAL', content: 'edited' },
+    ],
+    ['STT_SPEECH_STARTED', {}],
+    ['STT_SPEECH_STOPPED', {}],
+    ['STT_START_LISTEN', {}],
+    ['STT_STOP_LISTEN', {}],
+    ['TYPING_INDICATOR', { entity_id: 'ent-1', is_typing: true }],
+    ['host/viseme', { entity_id: 'ent-1', viseme: 'aa', amplitude: 0.8 }],
+    ['host/playback', { active: false }],
+  ];
+
+  it.each(samples)('round-trips %s through the package codec and the batcher', (type, payload) => {
+    const plan = parseAvatarEngineEvent(type, payload, 1000);
+    expect(plan?.kind).toBe('stage-event');
+    if (plan?.kind !== 'stage-event') throw new Error('not a stage event');
+
+    const harness = makeHarness();
+    expect(harness.bridge.sendEvent(plan.stageEvent)).toBe(true);
+    // Queued, not posted: the batcher owns the ≤60 Hz flush.
+    expect(harness.bridge.pendingCount()).toBe(1);
+    expect(harness.posted).toHaveLength(0);
+    harness.flushAll();
+    expect(harness.posted).toHaveLength(1);
+    expect(harness.decoded).toHaveLength(1);
+
+    const envelope = harness.decoded[0] as {
+      v: number;
+      type: string;
+      event: StageEvent;
+      t: number;
+    };
+    expect(envelope.v).toBe(BRIDGE_ENVELOPE_VERSION);
+    expect(envelope.type).toBe(BRIDGE_MESSAGE_TYPE.STAGE_EVENT);
+    expect(typeof envelope.t).toBe('number');
+    expect(envelope.event).toEqual(plan.stageEvent);
+  });
+
+  it('coalesces repeated typing indicators within one window (latest wins)', () => {
+    const harness = makeHarness();
+    const on = parseAvatarEngineEvent('TYPING_INDICATOR', { entity_id: 'ent-1', is_typing: true }, 1);
+    const off = parseAvatarEngineEvent('TYPING_INDICATOR', { entity_id: 'ent-1', is_typing: false }, 2);
+    if (on?.kind !== 'stage-event' || off?.kind !== 'stage-event') throw new Error('bad map');
+    harness.bridge.sendEvent(on.stageEvent);
+    harness.bridge.sendEvent(off.stageEvent);
+    expect(harness.bridge.pendingCount()).toBe(1);
+    harness.flushAll();
+    expect(harness.posted).toHaveLength(1);
+    const event = (harness.decoded[0] as { event: StageEvent }).event;
+    expect(event).toMatchObject({
+      type: 'TYPING_INDICATOR',
+      payload: { entity_id: 'ent-1', is_typing: false },
+    });
   });
 });
 

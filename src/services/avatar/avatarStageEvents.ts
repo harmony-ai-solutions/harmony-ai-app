@@ -1,8 +1,9 @@
 /**
  * Engine-event ↔ avatar stage wiring (avatar feature 5-1, desktop 4-1 parity).
  *
- * The chat session forwards five engine event types into the stage; this module
- * owns the parsing rules so they are testable without a socket, a WebView or a
+ * The chat session forwards the same fourteen engine event types the desktop
+ * host forwards (avatar 4-1 + phase 3-3 activity channels); this module owns
+ * the parsing rules so they are testable without a socket, a WebView or a
  * store:
  *
  *   in  `AI_EXPRESSION_UPDATE`            → `StageEvent` + the store's chip feed
@@ -10,6 +11,10 @@
  *   in  `EXPRESSION_SET`                  → `StageEvent` (vocabulary preload)
  *   in  `AVATAR_V1_REQUEST_CAPABILITIES`  → the register answer (outbound)
  *   in  `AVATAR_V1_PRESENCE_REJECTED`     → `StageEvent` (diagnostic)
+ *   in  `ENTITY_UTTERANCE[_EDIT]`         → `StageEvent` (speaking window)
+ *   in  `STT_SPEECH_*` / `STT_START/STOP_LISTEN` → `StageEvent` (listening)
+ *   in  `TYPING_INDICATOR`                → `StageEvent` (thinking)
+ *   in  `host/viseme` / `host/playback`   → `StageEvent` (mouth + playback)
  *
  * Every payload tag below is copied verbatim from the Go source, snake_case:
  *
@@ -27,6 +32,7 @@
 
 import {
   ENGINE_EVENT_TYPE,
+  STAGE_LOCAL_EVENT_TYPE,
   fromEngineEvent,
   parseKeyList,
   type AppearanceUpdatePayload,
@@ -45,13 +51,22 @@ import { pickStageAppearance } from '../../store/avatarStageUtils';
  */
 export const APP_AVATAR_PLUGIN_ID = 'soulbits.app.ui';
 
-/** Engine event types the app wires into the stage. */
+/** Engine event types the app wires into the stage (desktop parity: all 14). */
 export const AVATAR_STAGE_ENGINE_EVENTS = Object.freeze({
   EXPRESSION: ENGINE_EVENT_TYPE.AI_EXPRESSION_UPDATE,
   APPEARANCE: ENGINE_EVENT_TYPE.APPEARANCE_UPDATE,
   EXPRESSION_SET: ENGINE_EVENT_TYPE.EXPRESSION_SET,
   REQUEST_CAPABILITIES: ENGINE_EVENT_TYPE.AVATAR_V1_REQUEST_CAPABILITIES,
   PRESENCE_REJECTED: ENGINE_EVENT_TYPE.AVATAR_V1_PRESENCE_REJECTED,
+  UTTERANCE: ENGINE_EVENT_TYPE.ENTITY_UTTERANCE,
+  UTTERANCE_EDIT: ENGINE_EVENT_TYPE.ENTITY_UTTERANCE_EDIT,
+  STT_SPEECH_STARTED: ENGINE_EVENT_TYPE.STT_SPEECH_STARTED,
+  STT_SPEECH_STOPPED: ENGINE_EVENT_TYPE.STT_SPEECH_STOPPED,
+  STT_START_LISTEN: ENGINE_EVENT_TYPE.STT_START_LISTEN,
+  STT_STOP_LISTEN: ENGINE_EVENT_TYPE.STT_STOP_LISTEN,
+  TYPING: ENGINE_EVENT_TYPE.TYPING_INDICATOR,
+  HOST_VISEME: STAGE_LOCAL_EVENT_TYPE.HOST_VISEME,
+  HOST_PLAYBACK: STAGE_LOCAL_EVENT_TYPE.HOST_PLAYBACK,
 });
 
 /** The wire event types the register handshake answers with (1-1 rev 9). */
@@ -260,7 +275,33 @@ export type AvatarEngineEventPlan =
   | { kind: 'appearance'; payload: AppearanceUpdatePayload; stageEvent: StageEvent }
   | { kind: 'expression-set'; stageEvent: StageEvent }
   | { kind: 'request-capabilities'; entityId: string }
-  | { kind: 'presence-rejected'; entityId: string; pluginId: string; reason: string };
+  | { kind: 'presence-rejected'; entityId: string; pluginId: string; reason: string }
+  | { kind: 'stage-event'; stageEvent: StageEvent };
+
+/**
+ * Event types forwarded straight through the shared `fromEngineEvent` helper
+ * (activity / mouth channels). The payload keeps every snake_case field; the
+ * reducer validates its own semantics (self-utterance, foreign entity, etc.).
+ */
+const DIRECT_STAGE_EVENT_TYPES: ReadonlySet<string> = new Set<string>([
+  AVATAR_STAGE_ENGINE_EVENTS.UTTERANCE,
+  AVATAR_STAGE_ENGINE_EVENTS.UTTERANCE_EDIT,
+  AVATAR_STAGE_ENGINE_EVENTS.STT_SPEECH_STARTED,
+  AVATAR_STAGE_ENGINE_EVENTS.STT_SPEECH_STOPPED,
+  AVATAR_STAGE_ENGINE_EVENTS.STT_START_LISTEN,
+  AVATAR_STAGE_ENGINE_EVENTS.STT_STOP_LISTEN,
+  AVATAR_STAGE_ENGINE_EVENTS.TYPING,
+  AVATAR_STAGE_ENGINE_EVENTS.HOST_VISEME,
+  AVATAR_STAGE_ENGINE_EVENTS.HOST_PLAYBACK,
+]);
+
+/** STT speech/recording lifecycle events carry an optional, usually empty payload. */
+const STT_EVENT_TYPES: ReadonlySet<string> = new Set<string>([
+  AVATAR_STAGE_ENGINE_EVENTS.STT_SPEECH_STARTED,
+  AVATAR_STAGE_ENGINE_EVENTS.STT_SPEECH_STOPPED,
+  AVATAR_STAGE_ENGINE_EVENTS.STT_START_LISTEN,
+  AVATAR_STAGE_ENGINE_EVENTS.STT_STOP_LISTEN,
+]);
 
 /**
  * Parse + validate one wire event into the action the session performs. `null`
@@ -318,7 +359,21 @@ export function parseAvatarEngineEvent(
         reason: typeof record.reason === 'string' ? record.reason : '',
       };
     }
-    default:
-      return null;
+    default: {
+      if (!DIRECT_STAGE_EVENT_TYPES.has(type)) return null;
+      if (payload !== undefined && payload !== null && typeof payload !== 'object') return null;
+      if (Array.isArray(payload)) return null;
+      const record =
+        payload && typeof payload === 'object'
+          ? (payload as Record<string, unknown>)
+          : {};
+      // STT lifecycle events legitimately carry an empty payload; every other
+      // direct channel needs at least one field to be meaningful (the stage
+      // reducer tolerates missing optional fields, but an empty object is not
+      // an event worth dispatching).
+      if (!STT_EVENT_TYPES.has(type) && Object.keys(record).length === 0) return null;
+      const stageEvent = toStageEvent(type, record, at);
+      return stageEvent ? { kind: 'stage-event', stageEvent } : null;
+    }
   }
 }

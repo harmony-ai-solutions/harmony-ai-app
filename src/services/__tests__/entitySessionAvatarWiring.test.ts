@@ -465,3 +465,158 @@ describe('AVATAR_V1_PRESENCE_REJECTED + EXPRESSION_SET', () => {
     expect(handle.dispatched).toHaveLength(0);
   });
 });
+
+// ── Activity / mouth channels (phase 3-3 desktop parity) ────────────────────
+
+describe('activity and mouth event forwarding', () => {
+  it('ENTITY_UTTERANCE opens the speaking window', async () => {
+    const { svc, charConn } = await startStartedSession();
+    const handle = fakeHandle();
+    avatarStageActions.registerStageHandle('claire', handle);
+
+    await (svc as any).handleEntityEvent(
+      'claire',
+      {
+        event_id: 'evt-utt',
+        event_type: 'ENTITY_UTTERANCE',
+        status: 'NEW',
+        payload: {
+          entity_id: 'claire',
+          message_id: 'm-1',
+          type: 'UTTERANCE_VERBAL',
+          content: 'hello',
+          audio: '',
+          audio_file: '',
+          audio_type: '',
+          audio_duration: 3,
+        },
+      },
+      charConn,
+    );
+
+    expect(handle.dispatched).toHaveLength(1);
+    expect(handle.dispatched[0]).toMatchObject({
+      type: 'ENTITY_UTTERANCE',
+      payload: expect.objectContaining({ entity_id: 'claire', audio_duration: 3 }),
+    });
+  });
+
+  it('ENTITY_UTTERANCE_EDIT forwards the same payload shape', async () => {
+    const { svc, charConn } = await startStartedSession();
+    const handle = fakeHandle();
+    avatarStageActions.registerStageHandle('claire', handle);
+
+    await (svc as any).handleEntityEvent(
+      'claire',
+      {
+        event_id: 'evt-utt-edit',
+        event_type: 'ENTITY_UTTERANCE_EDIT',
+        status: 'NEW',
+        payload: {
+          entity_id: 'claire',
+          message_id: 'm-1',
+          type: 'UTTERANCE_VERBAL',
+          content: 'edited',
+          audio: '',
+          audio_file: '',
+          audio_type: '',
+        },
+      },
+      charConn,
+    );
+
+    expect(handle.dispatched[0]).toMatchObject({
+      type: 'ENTITY_UTTERANCE_EDIT',
+      payload: expect.objectContaining({ content: 'edited' }),
+    });
+  });
+
+  it.each([
+    ['STT_SPEECH_STARTED', {}],
+    ['STT_SPEECH_STOPPED', {}],
+    ['STT_START_LISTEN', {}],
+    ['STT_STOP_LISTEN', {}],
+  ])('%s forwards with the session entity fallback', async (eventType, payload) => {
+    const { svc, charConn } = await startStartedSession();
+    const handle = fakeHandle();
+    avatarStageActions.registerStageHandle('claire', handle);
+
+    await (svc as any).handleEntityEvent(
+      'claire',
+      { event_id: `evt-${eventType}`, event_type: eventType, status: 'NEW', payload },
+      charConn,
+    );
+
+    expect(handle.dispatched).toHaveLength(1);
+    expect(handle.dispatched[0]).toMatchObject({ type: eventType, payload: {} });
+  });
+
+  it('TYPING_INDICATOR still emits the chat typing event and drives the stage', async () => {
+    const { svc, charConn } = await startStartedSession();
+    const handle = fakeHandle();
+    avatarStageActions.registerStageHandle('claire', handle);
+    const typingListener = jest.fn();
+    svc.on('typing:indicator', typingListener);
+
+    await (svc as any).handleEntityEvent(
+      'claire',
+      {
+        event_id: 'evt-typing',
+        event_type: 'TYPING_INDICATOR',
+        status: 'NEW',
+        payload: { entity_id: 'claire', is_typing: true },
+      },
+      charConn,
+    );
+
+    expect(typingListener).toHaveBeenCalledWith(expect.any(String), 'claire', true);
+    expect(handle.dispatched[0]).toMatchObject({
+      type: 'TYPING_INDICATOR',
+      payload: { entity_id: 'claire', is_typing: true },
+    });
+  });
+
+  it('host/viseme forwards to the stage (entity from payload)', async () => {
+    const { svc, charConn } = await startStartedSession();
+    const handle = fakeHandle();
+    avatarStageActions.registerStageHandle('claire', handle);
+
+    await (svc as any).handleEntityEvent(
+      'claire',
+      {
+        event_id: 'evt-viseme',
+        event_type: 'host/viseme',
+        status: 'NEW',
+        payload: { entity_id: 'claire', viseme: 'aa', amplitude: 0.8 },
+      },
+      charConn,
+    );
+
+    expect(handle.dispatched[0]).toMatchObject({
+      type: 'host/viseme',
+      payload: { viseme: 'aa', amplitude: 0.8 },
+    });
+  });
+
+  it('host/playback without entity_id falls back to the session entity', async () => {
+    const { svc, charConn } = await startStartedSession();
+    const handle = fakeHandle();
+    avatarStageActions.registerStageHandle('claire', handle);
+
+    await (svc as any).handleEntityEvent(
+      'claire',
+      {
+        event_id: 'evt-playback',
+        event_type: 'host/playback',
+        status: 'NEW',
+        payload: { active: false },
+      },
+      charConn,
+    );
+
+    expect(handle.dispatched[0]).toMatchObject({
+      type: 'host/playback',
+      payload: { active: false },
+    });
+  });
+});

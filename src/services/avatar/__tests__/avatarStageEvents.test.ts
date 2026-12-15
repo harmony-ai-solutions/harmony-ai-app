@@ -70,6 +70,26 @@ describe('plugin identity', () => {
     expect(AVATAR_REGISTER_EVENT_TYPES.EXPRESSIONS).toBe('AVATAR_V1_REGISTER_EXPRESSIONS');
     expect(AVATAR_REGISTER_EVENT_TYPES.STANCES).toBe('AVATAR_V1_REGISTER_STANCES');
   });
+
+  it('mirrors the desktop host event map (all fourteen forwarded types)', () => {
+    const expected = [
+      'AI_EXPRESSION_UPDATE',
+      'APPEARANCE_UPDATE',
+      'EXPRESSION_SET',
+      'AVATAR_V1_REQUEST_CAPABILITIES',
+      'AVATAR_V1_PRESENCE_REJECTED',
+      'ENTITY_UTTERANCE',
+      'ENTITY_UTTERANCE_EDIT',
+      'STT_SPEECH_STARTED',
+      'STT_SPEECH_STOPPED',
+      'STT_START_LISTEN',
+      'STT_STOP_LISTEN',
+      'TYPING_INDICATOR',
+      'host/viseme',
+      'host/playback',
+    ].sort();
+    expect(Object.values(AVATAR_STAGE_ENGINE_EVENTS).sort()).toEqual(expected);
+  });
 });
 
 describe('payload normalization', () => {
@@ -235,8 +255,46 @@ describe('parseAvatarEngineEvent', () => {
   it('returns null for malformed or non-avatar payloads (caller keeps logging)', () => {
     expect(parseAvatarEngineEvent('AI_EXPRESSION_UPDATE', {})).toBeNull();
     expect(parseAvatarEngineEvent('APPEARANCE_UPDATE', { entity_id: 'ent-1' })).toBeNull();
-    expect(parseAvatarEngineEvent('ENTITY_UTTERANCE', { content: 'hi' })).toBeNull();
+    expect(parseAvatarEngineEvent('ENTITY_UTTERANCE', 'not-an-object')).toBeNull();
+    expect(parseAvatarEngineEvent('ENTITY_UTTERANCE', [])).toBeNull();
+    expect(parseAvatarEngineEvent('TYPING_INDICATOR', {})).toBeNull();
+    expect(parseAvatarEngineEvent('host/playback', {})).toBeNull();
     expect(parseAvatarEngineEvent('', {})).toBeNull();
+    expect(parseAvatarEngineEvent('SOMETHING_ELSE', { entity_id: 'ent-1' })).toBeNull();
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    [
+      'ENTITY_UTTERANCE',
+      {
+        entity_id: 'ent-1',
+        message_id: 'm-1',
+        type: 'UTTERANCE_VERBAL',
+        content: 'hello',
+        audio: '',
+        audio_file: '',
+        audio_type: '',
+        audio_duration: 2.5,
+      },
+    ],
+    [
+      'ENTITY_UTTERANCE_EDIT',
+      { entity_id: 'ent-1', message_id: 'm-1', type: 'UTTERANCE_VERBAL', content: 'edited' },
+    ],
+    ['STT_SPEECH_STARTED', {}],
+    ['STT_SPEECH_STOPPED', {}],
+    ['STT_START_LISTEN', {}],
+    ['STT_STOP_LISTEN', {}],
+    ['TYPING_INDICATOR', { entity_id: 'ent-1', is_typing: true }],
+    ['host/viseme', { entity_id: 'ent-1', viseme: 'aa', amplitude: 0.8 }],
+    ['host/playback', { active: false }],
+  ])('wraps %s into a stage event via the shared helper', (type, payload) => {
+    const plan = parseAvatarEngineEvent(type, payload, 4242);
+    expect(plan?.kind).toBe('stage-event');
+    if (plan?.kind !== 'stage-event') throw new Error('wrong kind');
+    expect(plan.stageEvent.type).toBe(type);
+    expect(plan.stageEvent.t).toBe(4242);
+    expect(plan.stageEvent.payload).toEqual(payload);
   });
 
   it('toStageEvent mirrors the shared fromEngineEvent (unknown types ⇒ null)', () => {

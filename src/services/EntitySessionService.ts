@@ -2355,16 +2355,34 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
         // Handle incoming messages (pass the RECEIVING session's entity: the
         // relay direction is decided by which entity's session emitted this).
         await this.handleIncomingMessage(interactionSession, interactionId, event, entityId);
+        // Phase 3-3 parity: the utterance opens the stage's speaking window.
+        await this.handleAvatarEngineEvent(entityId, event, connectionId);
         break;
 
       case 'ENTITY_UTTERANCE_EDIT':
         await this.handleIncomingMessageEdit(interactionSession, interactionId, event);
+        await this.handleAvatarEngineEvent(entityId, event, connectionId);
         break;
 
       case 'TYPING_INDICATOR':
         // Handle typing indicator
         const isTyping = event.payload?.is_typing || false;
         this.emit('typing:indicator', interactionId, entityId, isTyping);
+        // Phase 3-3 parity: thinking accent on the live stage.
+        await this.handleAvatarEngineEvent(entityId, event, connectionId);
+        break;
+
+      // ── Stage activity channels (phase 3-3 desktop parity) ─────────────
+      // The engine emits these for real turns; the dev endpoint
+      // (`POST /api/development/avatar/stage-input`) emits the same shapes,
+      // which is how the pilot drives them without a provider.
+      case 'STT_SPEECH_STARTED':
+      case 'STT_SPEECH_STOPPED':
+      case 'STT_START_LISTEN':
+      case 'STT_STOP_LISTEN':
+      case 'host/viseme':
+      case 'host/playback':
+        await this.handleAvatarEngineEvent(entityId, event, connectionId);
         break;
 
       case 'RECORDING_INDICATOR':
@@ -2383,9 +2401,9 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
         break;
 
       // ── Avatar stage wiring (avatar feature 5-1) ───────────────────────
-      // Five engine event types feed the avatar stage. The parsing rules live
-      // in `services/avatar/avatarStageEvents.ts` (pure, desktop-parity), the
-      // side effects here: store cache + the dispatch-queue seam, and the
+      // The face/appearance events feed the avatar stage. The parsing rules
+      // live in `services/avatar/avatarStageEvents.ts` (pure, desktop-parity),
+      // the side effects here: store cache + the dispatch-queue seam, and the
       // register handshake answer on the delivering socket.
       case 'AI_EXPRESSION_UPDATE':
       case 'APPEARANCE_UPDATE':
@@ -2413,7 +2431,11 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
    *                          keys are not on the wire, so the presence stays
    *                          silent and the engine keeps owning the set);
    * `AVATAR_V1_PRESENCE_REJECTED` → diagnostic only (a newer session claimed
-   *                          this plugin id).
+   *                          this plugin id);
+   * `ENTITY_UTTERANCE[_EDIT]`, the four `STT_*` events, `TYPING_INDICATOR`,
+   * `host/viseme` and `host/playback` → stage activity/mouth channels (phase
+   *                          3-3 desktop parity; dispatched to the session
+   *                          entity when the payload omits `entity_id`).
    *
    * Never throws into the socket path: a malformed payload is logged and
    * dropped, exactly like the desktop host.
@@ -2506,6 +2528,10 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
           `Avatar presence ${plan.pluginId || '?'} rejected for ${plan.entityId || targetEntityId}: ` +
             `${plan.reason || 'no reason given'}`,
         );
+        break;
+
+      case 'stage-event':
+        avatarStageActions.dispatchStageEvent(targetEntityId, plan.stageEvent);
         break;
 
       default:
