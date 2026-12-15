@@ -273,13 +273,16 @@ export const TagFilterPanel: React.FC<TagFilterPanelProps> = ({
         animationType="slide"
         onRequestClose={() => setSheetVisible(false)}
       >
-        <TouchableWithoutFeedback onPress={() => setSheetVisible(false)}>
-          <View style={styles.overlay}>
-            <TouchableWithoutFeedback>
-              <View
-                style={[styles.sheet, { paddingBottom: safeBottom }]}
-                testID="tag-filter-sheet"
-              >
+        <View style={styles.overlay}>
+          {/* Sibling backdrop (not a wrapping touchable): tapping inside the
+              sheet — especially the search field — must never dismiss it. */}
+          <TouchableWithoutFeedback onPress={() => setSheetVisible(false)}>
+            <View style={StyleSheet.absoluteFill} />
+          </TouchableWithoutFeedback>
+          <View
+            style={[styles.sheet, { paddingBottom: safeBottom }]}
+            testID="tag-filter-sheet"
+          >
                 <LinearGradient
                   colors={[
                     theme.colors.background.elevated,
@@ -429,10 +432,8 @@ export const TagFilterPanel: React.FC<TagFilterPanelProps> = ({
                     );
                   }}
                 />
-              </View>
-            </TouchableWithoutFeedback>
           </View>
-        </TouchableWithoutFeedback>
+        </View>
       </Modal>
     </View>
   );
