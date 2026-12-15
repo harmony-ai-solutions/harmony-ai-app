@@ -41,6 +41,10 @@ import {
   AvatarClientError,
   createAvatarClient,
   isAvatarClientError,
+  isWireRecord,
+  mapBundleInstallResult,
+  mapImportResult,
+  mapLibraryItem,
 } from '@soulbitsai/avatar-profile-client';
 import type {
   AppearanceCreateInput,
@@ -48,10 +52,11 @@ import type {
   AssetImportInput,
   AvatarAppearance,
   AvatarClient,
-  AvatarLibraryItem,
+  AvatarClientErrorCode,
+  AvatarLibraryItem as VendorAvatarLibraryItem,
   AvatarVariant,
   AvatarVisibility,
-  BundleInstallResult,
+  BundleInstallResult as VendorBundleInstallResult,
   DeleteResult,
   ExpressionSetDoc,
   HttpErrorCode,
@@ -80,15 +85,48 @@ export type {
   AppearanceUpdateInput,
   AvatarAppearance,
   AvatarClient,
-  AvatarLibraryItem,
   AvatarVariant,
   AvatarVisibility,
-  BundleInstallResult,
   DeleteResult,
   ExpressionSetDoc,
   ImportResult,
   ResolvedManifest,
 };
+
+/**
+ * One library item, with the optional plain-text description added by engine
+ * phase 8-6. The vendored shared client predates that column and drops it in
+ * its mapper, so the app maps the library wire shapes itself (still through the
+ * SAME loopback transport) and keeps `description` as `''` when absent.
+ */
+export interface AvatarLibraryItem extends VendorAvatarLibraryItem {
+  /** Optional trimmed plain text, at most 500 runes; `''` means none. */
+  description: string;
+}
+
+/** A `.sba` install result whose `item` keeps the description. */
+export interface BundleInstallResult
+  extends Omit<VendorBundleInstallResult, 'item'> {
+  item?: AvatarLibraryItem;
+}
+
+/** Create input: the library row (description included on phase 8-6 engines). */
+export interface AvatarLibraryItemCreateInput {
+  name: string;
+  description?: string;
+  variant: AvatarVariant;
+  manifest?: Record<string, unknown>;
+  provenance?: Record<string, unknown>;
+}
+
+/** Update input: omitted fields stay untouched; `description: ''` clears it. */
+export interface AvatarLibraryItemUpdateInput {
+  name?: string;
+  description?: string;
+  variant?: AvatarVariant;
+  manifest?: Record<string, unknown>;
+  provenance?: Record<string, unknown>;
+}
 
 /** The profile-extensions namespace the engine reads (`avatar/registry.go`). */
 export const AVATAR_PROFILE_EXTENSIONS_KEY = 'character.expressions';
@@ -331,37 +369,142 @@ export function createAvatarProfileClient(transport: Transport): AvatarClient {
 
 // ── Library ────────────────────────────────────────────────────────────────
 
+const LIBRARY_PATH = '/api/avatar/library';
+
+function libraryItemPath(itemId: string): string {
+  return `${LIBRARY_PATH}/${encodeURIComponent(itemId)}`;
+}
+
+function mapLibraryItemWithDescription(
+  wire: Record<string, unknown>,
+): AvatarLibraryItem {
+  const mapped = mapLibraryItem(wire);
+  const description =
+    typeof wire.description === 'string' ? wire.description : '';
+  return { ...mapped, description };
+}
+
+function avatarErrorFromResponse(
+  response: TransportResponse,
+): AvatarClientError {
+  const body = response.body;
+  const record = isWireRecord(body) ? body : {};
+  const reason = typeof record.error === 'string' ? record.error : undefined;
+  const engineCode =
+    typeof record.code === 'string' ? record.code.trim() : '';
+  let fields: Record<string, unknown> | undefined;
+  if (Array.isArray(record.results)) {
+    const mapped = mapImportResult(record);
+    fields = {
+      results: mapped.results,
+      posterAssetId: mapped.posterAssetId,
+      thumbAssetId: mapped.thumbAssetId,
+      warnings: mapped.warnings,
+    };
+  }
+  const code = (
+    engineCode !== '' ? engineCode : httpCodeForStatus(response.status)
+  ) as AvatarClientErrorCode;
+  return new AvatarClientError({
+    code,
+    ...(reason === undefined ? {} : { reason }),
+    ...(fields === undefined ? {} : { fields }),
+    status: response.status,
+    body,
+  });
+}
+
+async function dispatchAvatarRequest(
+  request: TransportRequest,
+): Promise<TransportResponse> {
+  let response: TransportResponse;
+  try {
+    response = await getAvatarClient().transport(request);
+  } catch (error) {
+    throw new AvatarClientError({
+      code: 'network_error',
+      reason: error instanceof Error ? error.message : String(error),
+      cause: error,
+    });
+  }
+  if (response.status < 200 || response.status >= 300) {
+    throw avatarErrorFromResponse(response);
+  }
+  return response;
+}
+
+function expectRecordBody(
+  response: TransportResponse,
+  request: TransportRequest,
+): Record<string, unknown> {
+  if (!isWireRecord(response.body)) {
+    throw new AvatarClientError({
+      code: 'invalid_response',
+      reason: `${request.method} ${request.path} answered ${typeof response.body} instead of a JSON object`,
+      body: response.body,
+    });
+  }
+  return response.body;
+}
+
 /** Every live library item (soft-deleted rows are excluded engine-side). */
-export function listLibrary(): Promise<AvatarLibraryItem[]> {
-  return getAvatarClient().listLibrary();
+export async function listLibrary(): Promise<AvatarLibraryItem[]> {
+  const request: TransportRequest = { method: 'GET', path: LIBRARY_PATH };
+  const body = expectRecordBody(await dispatchAvatarRequest(request), request);
+  const items = Array.isArray(body.items) ? body.items : [];
+  return items.filter(isWireRecord).map(mapLibraryItemWithDescription);
 }
 
 /** One library item, including its asset rows. */
-export function getLibraryItem(itemId: string): Promise<AvatarLibraryItem> {
-  return getAvatarClient().getLibraryItem(itemId);
+export async function getLibraryItem(
+  itemId: string,
+): Promise<AvatarLibraryItem> {
+  const request: TransportRequest = {
+    method: 'GET',
+    path: libraryItemPath(itemId),
+  };
+  const body = expectRecordBody(await dispatchAvatarRequest(request), request);
+  return mapLibraryItemWithDescription(body);
 }
 
 /** Create a library item (the import flow creates the row BEFORE uploading). */
-export function createLibraryItem(input: {
-  name: string;
-  variant: AvatarVariant;
-  manifest?: Record<string, unknown>;
-  provenance?: Record<string, unknown>;
-}): Promise<AvatarLibraryItem> {
-  return getAvatarClient().createLibraryItem(input);
+export async function createLibraryItem(
+  input: AvatarLibraryItemCreateInput,
+): Promise<AvatarLibraryItem> {
+  const body: Record<string, unknown> = {
+    name: input.name,
+    variant: input.variant,
+  };
+  if (input.description !== undefined) body.description = input.description;
+  if (input.manifest !== undefined) body.manifest_json = input.manifest;
+  if (input.provenance !== undefined) body.provenance_json = input.provenance;
+  const request: TransportRequest = {
+    method: 'POST',
+    path: LIBRARY_PATH,
+    body,
+  };
+  const response = await dispatchAvatarRequest(request);
+  return mapLibraryItemWithDescription(expectRecordBody(response, request));
 }
 
-/** Update a library item's name/variant/manifest/provenance. */
-export function updateLibraryItem(
+/** Update a library item's name/description/variant/manifest/provenance. */
+export async function updateLibraryItem(
   itemId: string,
-  input: {
-    name?: string;
-    variant?: AvatarVariant;
-    manifest?: Record<string, unknown>;
-    provenance?: Record<string, unknown>;
-  },
+  input: AvatarLibraryItemUpdateInput,
 ): Promise<AvatarLibraryItem> {
-  return getAvatarClient().updateLibraryItem(itemId, input);
+  const body: Record<string, unknown> = {};
+  if (input.name !== undefined) body.name = input.name;
+  if (input.description !== undefined) body.description = input.description;
+  if (input.variant !== undefined) body.variant = input.variant;
+  if (input.manifest !== undefined) body.manifest_json = input.manifest;
+  if (input.provenance !== undefined) body.provenance_json = input.provenance;
+  const request: TransportRequest = {
+    method: 'PUT',
+    path: libraryItemPath(itemId),
+    body,
+  };
+  const response = await dispatchAvatarRequest(request);
+  return mapLibraryItemWithDescription(expectRecordBody(response, request));
 }
 
 /** Soft-delete one item (the engine keeps a tombstone). */
@@ -427,19 +570,43 @@ export function importLibraryAssets(
 }
 
 /** Install a `.sba` bundle (never auto-binds it to a character). */
-export function installLibraryBundle(
+export async function installLibraryBundle(
   file: AvatarUploadFile,
   { source = 'import' }: { source?: 'import' | 'marketplace' } = {},
 ): Promise<BundleInstallResult> {
   const contentType = file.type ?? DEFAULT_CONTENT_TYPE;
-  return getAvatarClient().installBundle({
-    bundle: {
-      filename: file.name || 'avatar.sba',
-      data: file as unknown as Blob,
-      contentType,
+  const data = file.uri
+    ? (file as unknown as Blob)
+    : toBlob(file.data ?? new Uint8Array());
+  const request: TransportRequest = {
+    method: 'POST',
+    path: `${LIBRARY_PATH}/install-bundle`,
+    multipart: {
+      fields: { source },
+      files: [
+        {
+          field: 'bundle',
+          filename: file.name || 'avatar.sba',
+          data,
+          contentType,
+        },
+      ],
     },
-    source,
-  });
+  };
+  const response = await dispatchAvatarRequest(request);
+  const body = expectRecordBody(response, request);
+  const mapped = mapBundleInstallResult(body);
+  const result: BundleInstallResult = {
+    alreadyInstalled: mapped.alreadyInstalled,
+    bundleSha256: mapped.bundleSha256,
+    assetsImported: mapped.assetsImported,
+    assetsReused: mapped.assetsReused,
+    warnings: mapped.warnings,
+  };
+  if (isWireRecord(body.item)) {
+    result.item = mapLibraryItemWithDescription(body.item);
+  }
+  return result;
 }
 
 // ── Appearance bindings ────────────────────────────────────────────────────

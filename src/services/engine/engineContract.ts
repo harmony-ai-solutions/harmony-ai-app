@@ -160,6 +160,12 @@
  * the canonical fixture manifest (it answers live cognition state, not a
  * stored row), so it is exercised by the avatar service tests instead.
  *
+ * Phase 8-5/8-6 host-screen additions (additive/optional, no version bump):
+ * library items/manifests gain an optional `description`; the Bond card route
+ * `GET /api/avatar/entities/:id/relationships/:partnerId` is now declared with
+ * the `avatarRelationship` fixture (unlocks, recomputed `tier_badge`, meters,
+ * optional `effective_baselines`).
+ *
  * 1.14.0 → 1.15.0 (avatar feature, authored-opening selection, 2026-12-14): the
  * eventserver accepts a new event, `SELECT_GREETING` — see the engine's
  * `docs/Events-API.md` §SELECT_GREETING and the pilot record 2-2b. It seeds an
@@ -603,6 +609,13 @@ export const REQUIRED_ENGINE_ENDPOINTS: ContractEndpoint[] = [
     path: '/api/avatar/library/:id/manifest',
     fixture: 'avatarManifest',
     note: 'resolved variant manifest + id-addressed asset URLs (stage mount)',
+  },
+  {
+    id: 'avatarRelationship.get',
+    method: 'GET',
+    path: '/api/avatar/entities/:id/relationships/:partnerId',
+    fixture: 'avatarRelationship',
+    note: 'Bond card: effective meters, tier badge and permanent unlocks (8-5)',
   },
 
   // ── Cross-entity stats (3-4 follow-up) ──────────────────────────────────

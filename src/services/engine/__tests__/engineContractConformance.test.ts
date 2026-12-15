@@ -38,6 +38,7 @@ import {
   avatarImportResultFixture,
   avatarLibraryItemFixture,
   avatarManifestFixture,
+  avatarRelationshipFixture,
   avatarStateFixture,
   characterImageInfoFixture,
   characterProfileFixture,
@@ -415,6 +416,25 @@ describe('engine contract — avatar shapes (1.14.0)', () => {
       expressions: { neutral: 'neutral.png' },
     });
     expect(CONTRACT_FIXTURES.avatarLibraryPage).toEqual({ items: [avatarLibraryItemFixture] });
+  });
+
+  it('library items and manifests carry the optional description (phase 8-6)', () => {
+    expect(avatarLibraryItemFixture.description).toBe(
+      'A warm evening look with a soft scarf.',
+    );
+    expect(avatarManifestFixture.description).toBe(avatarLibraryItemFixture.description);
+  });
+
+  it('the Bond card projection carries unlocks, a recomputed tier badge and effective baselines', () => {
+    const ids = REQUIRED_ENGINE_ENDPOINTS.map(e => e.id);
+    expect(ids).toContain('avatarRelationship.get');
+    expect(CONTRACT_FIXTURES.avatarRelationship).toBe(avatarRelationshipFixture);
+    expect(avatarRelationshipFixture.unlocks).toEqual(['avli-1']);
+    expect(avatarRelationshipFixture.tier_badge).toBe('trusted');
+    expect(avatarRelationshipFixture.baselines).toEqual({ joy: 3.0, trust: 3.25 });
+    expect(avatarRelationshipFixture.effective_baselines).toEqual({ joy: 2.4, trust: 2.75 });
+    expect(avatarRelationshipFixture.meters.trust).toBe(2.75);
+    expect(avatarRelationshipFixture.meters.affection).toBe(1.9);
   });
 
   it('an appearance may declare "null" keys (every profile key ⇒ silent register)', () => {

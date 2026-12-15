@@ -28,6 +28,7 @@ import type {
   AvatarLibraryItemDto,
   AvatarLibraryPageDto,
   AvatarManifestDto,
+  AvatarRelationshipDto,
   AvatarStateDto,
   ChatListRowDto,
   CharacterImageInfoDto,
@@ -1131,6 +1132,7 @@ export const outreachNotificationLiveEventFixture = {
 export const avatarLibraryItemFixture: AvatarLibraryItemDto = {
   id: 'avli-1',
   name: 'Mika',
+  description: 'A warm evening look with a soft scarf.',
   variant: 'sheet',
   manifest_json: '{"expressions":{"neutral":"neutral.png"}}',
   provenance_json: '{"source":"import","author":"Studio"}',
@@ -1180,6 +1182,7 @@ export const avatarAppearanceListFixture = {
 export const avatarManifestFixture: AvatarManifestDto = {
   library_item_id: 'avli-1',
   name: 'Mika',
+  description: 'A warm evening look with a soft scarf.',
   variant: 'sheet',
   manifest: { expressions: { neutral: 'neutral.png' } },
   provenance: { source: 'import', author: 'Studio' },
@@ -1291,6 +1294,40 @@ export const avatarExpressionSetFixture: AvatarExpressionSetDto = {
 };
 
 /**
+ * `GET /api/avatar/entities/:id/relationships/:partnerId` — the Bond card
+ * projection (phase 8-5). `baselines` are the raw persisted baselines and
+ * `effective_baselines` the effective (roll-up + absence-decay applied) view
+ * the meters and tier badge derive from — the fixture keeps them distinct so
+ * the host can prove it shows the effective values.
+ */
+export const avatarRelationshipFixture: AvatarRelationshipDto = {
+  entity_id: 'ent-1',
+  partner_id: 'ent-2',
+  has_history: true,
+  unlocks: ['avli-1'],
+  tier_badge: 'trusted',
+  meters: {
+    interactions_count: 24,
+    voice_minutes: 12.5,
+    active_days: 8,
+    messages_count: 180,
+    trust: 2.75,
+    affection: 1.9,
+    missing: 0.35,
+    missing_elapsed_days: 2.5,
+  },
+  achievements: {
+    appearance_unlocks: ['avli-1'],
+    milestones: ['first_step'],
+  },
+  first_interaction_at: '2026-11-22T10:00:00Z',
+  last_interaction_at: '2026-12-15T18:00:00Z',
+  live: { joy: 6.2, trust: 5.8 },
+  baselines: { joy: 3.0, trust: 3.25 },
+  effective_baselines: { joy: 2.4, trust: 2.75 },
+};
+
+/**
  * Every fixture keyed by the `fixture` field of a
  * {@link import('../engineContract').ContractEndpoint}. The loopback smoke uses
  * these as the mock server's response bodies.
@@ -1373,4 +1410,5 @@ export const CONTRACT_FIXTURES: Record<string, unknown> = {
   avatarBundleInstallResult: avatarBundleInstallResultFixture,
   avatarState: avatarStateFixture,
   avatarExpressionSet: avatarExpressionSetFixture,
+  avatarRelationship: avatarRelationshipFixture,
 };

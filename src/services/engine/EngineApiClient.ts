@@ -1481,6 +1481,8 @@ export interface AvatarStateDto {
 export interface AvatarLibraryItemDto {
   id: string;
   name: string;
+  /** Optional plain-text description (phase 8-6; omitted when empty). */
+  description?: string;
   variant: string;
   /** JSON-encoded authored manifest. */
   manifest_json: string;
@@ -1562,6 +1564,8 @@ export interface AvatarBundleInstallResultDto {
 export interface AvatarManifestDto {
   library_item_id: string;
   name?: string;
+  /** Optional plain-text description (phase 8-6; omitted when empty). */
+  description?: string;
   variant: string;
   manifest?: unknown;
   provenance?: Record<string, unknown>;
@@ -1580,6 +1584,46 @@ export interface AvatarExpressionSetDto {
     stances: Array<{ key: string; description?: string; source?: string; plugin_id?: string }>;
   };
   merge_note: string[] | null;
+}
+
+/** `emotion.RelationshipMeters` — compute-on-read bond projection. */
+export interface AvatarRelationshipMetersDto {
+  interactions_count: number;
+  voice_minutes: number;
+  active_days: number;
+  messages_count: number;
+  trust: number;
+  affection: number;
+  missing: number;
+  missing_elapsed_days: number;
+}
+
+/** `relationshipsRepo.Achievements` on the relationship wire. */
+export interface AvatarRelationshipAchievementsDto {
+  appearance_unlocks: string[];
+  milestones: string[];
+}
+
+/**
+ * `GET /api/avatar/entities/:id/relationships/:partnerId` — the Bond card
+ * projection (phase 8-5). `effective_baselines` is additive/optional: older
+ * engines omit it, in which case the meters are shown as served (raw).
+ */
+export interface AvatarRelationshipDto {
+  entity_id: string;
+  partner_id: string;
+  has_history: boolean;
+  /** Permanently unlocked design (library item) ids for THIS partner only. */
+  unlocks: string[];
+  /** Highest satisfied tier preset, or "" when none; recomputed on read. */
+  tier_badge: string;
+  meters: AvatarRelationshipMetersDto;
+  achievements: AvatarRelationshipAchievementsDto;
+  first_interaction_at?: string;
+  last_interaction_at?: string;
+  live?: Record<string, number>;
+  baselines?: Record<string, number>;
+  effective_baselines?: Record<string, number>;
 }
 
 // ── Query helpers ────────────────────────────────────────────────────────
@@ -2979,6 +3023,21 @@ export class EngineApiClient {
       `/api/avatar/entities/${encodeURIComponent(entityId)}/expression-set${buildQuery({
         presence,
       })}`,
+    );
+  }
+
+  /**
+   * The Bond card projection (`GET /api/avatar/entities/:id/relationships/:partnerId`).
+   * Compute-on-read: reading never mutates the bond.
+   */
+  getAvatarRelationship(
+    entityId: string,
+    partnerId: string,
+  ): Promise<AvatarRelationshipDto> {
+    return this.getJson<AvatarRelationshipDto>(
+      `/api/avatar/entities/${encodeURIComponent(entityId)}/relationships/${encodeURIComponent(
+        partnerId,
+      )}`,
     );
   }
 }

@@ -25,9 +25,13 @@ import {
   createAvatarTransport,
   fetchAvatarAssetBytes,
   expressionNamespaceOf,
+  createLibraryItem,
+  getLibraryItem,
   importLibraryAssets,
   installLibraryBundle,
+  listLibrary,
   loadAvatarAssetDataUrl,
+  updateLibraryItem,
   resetAvatarAssetCacheLifecycleForTests,
   saveExpressionSet,
   setAvatarClientForTests,
@@ -70,6 +74,16 @@ const CONNECTION = { baseUrl: 'http://127.0.0.1:28081', token: 'loop-token' };
 interface FetchCall {
   url: string;
   init: RequestInit & { body?: unknown };
+}
+
+interface RecordedRequest {
+  method: string;
+  path: string;
+  body?: Record<string, unknown>;
+  multipart?: {
+    fields?: Record<string, string>;
+    files: Array<Record<string, unknown>>;
+  };
 }
 
 function jsonResponse(
@@ -261,16 +275,20 @@ describe('multipart import wiring', () => {
   });
 
   it('installs a .sba bundle with its source and never auto-binds', async () => {
-    const installBundle = jest.fn().mockResolvedValue({
-      alreadyInstalled: false,
-      bundleSha256: 'abc',
-      assetsImported: 2,
-      assetsReused: 0,
-      warnings: [],
-    });
-    setAvatarClientForTests({ installBundle } as unknown as AvatarClient);
+    const transport = jest.fn(async (_request: RecordedRequest) => ({
+      status: 200,
+      body: {
+        already_installed: false,
+        bundle_sha256: 'abc',
+        assets_imported: 2,
+        assets_reused: 0,
+        warnings: [],
+        item: { ...wireItem, id: 'avli-bundle' },
+      },
+    }));
+    setAvatarClientForTests({ transport } as unknown as AvatarClient);
 
-    await installLibraryBundle(
+    const result = await installLibraryBundle(
       {
         uri: 'file:///avatar.sba',
         name: 'avatar.sba',
@@ -279,14 +297,24 @@ describe('multipart import wiring', () => {
       { source: 'import' },
     );
 
-    expect(installBundle).toHaveBeenCalledWith({
-      bundle: {
-        filename: 'avatar.sba',
-        data: expect.objectContaining({ uri: 'file:///avatar.sba' }),
-        contentType: 'application/zip',
-      },
-      source: 'import',
+    const request = transport.mock.calls[0][0];
+    expect(request.method).toBe('POST');
+    expect(request.path).toBe('/api/avatar/library/install-bundle');
+    expect(request.multipart!.fields).toEqual({ source: 'import' });
+    expect(request.multipart!.files).toHaveLength(1);
+    expect(request.multipart!.files[0]).toMatchObject({
+      field: 'bundle',
+      filename: 'avatar.sba',
+      contentType: 'application/zip',
+      data: expect.objectContaining({ uri: 'file:///avatar.sba' }),
     });
+    expect(result).toMatchObject({
+      alreadyInstalled: false,
+      bundleSha256: 'abc',
+      assetsImported: 2,
+      assetsReused: 0,
+    });
+    expect(result.item).toMatchObject({ id: 'avli-bundle', description: '' });
   });
 
   it('builds a FormData with RN file descriptors and shared fields', () => {
@@ -320,6 +348,122 @@ describe('multipart import wiring', () => {
       type: 'video/mp4',
     });
     append.mockRestore();
+  });
+});
+
+describe('library item description (engine phase 8-6)', () => {
+  function transportFake(status: number, body: unknown) {
+    const transport = jest.fn(async (_request: RecordedRequest) => ({
+      status,
+      body,
+    }));
+    setAvatarClientForTests({ transport } as unknown as AvatarClient);
+    return transport;
+  }
+
+  const describedWire = {
+    ...wireItem,
+    description: 'Silver hair, moonlit gown',
+  };
+
+  it('maps description from list and detail responses, defaulting to empty', async () => {
+    const transport = transportFake(200, {
+      items: [describedWire, wireItem],
+    });
+    const items = await listLibrary();
+    expect(items[0].description).toBe('Silver hair, moonlit gown');
+    expect(items[1].description).toBe('');
+    expect(transport.mock.calls[0][0]).toMatchObject({
+      method: 'GET',
+      path: '/api/avatar/library',
+    });
+
+    transport.mockResolvedValueOnce({ status: 200, body: describedWire });
+    const detail = await getLibraryItem('avli-1');
+    expect(detail.description).toBe('Silver hair, moonlit gown');
+  });
+
+  it('sends description on create only when provided', async () => {
+    const transport = transportFake(200, describedWire);
+    await createLibraryItem({
+      name: 'Auri',
+      description: 'Moonlight look',
+      variant: 'sheet',
+    });
+    expect(transport.mock.calls[0][0].body).toEqual({
+      name: 'Auri',
+      variant: 'sheet',
+      description: 'Moonlight look',
+    });
+
+    transport.mockResolvedValueOnce({ status: 200, body: wireItem });
+    await createLibraryItem({ name: 'No desc', variant: 'sheet' });
+    expect(transport.mock.calls[1][0].body).toEqual({
+      name: 'No desc',
+      variant: 'sheet',
+    });
+  });
+
+  it('forwards description on update, including an empty string to clear', async () => {
+    const transport = transportFake(200, {
+      ...wireItem,
+      description: '',
+    });
+    const cleared = await updateLibraryItem('avli-1', { description: '' });
+    expect(transport.mock.calls[0][0]).toMatchObject({
+      method: 'PUT',
+      path: '/api/avatar/library/avli-1',
+    });
+    expect(transport.mock.calls[0][0].body).toEqual({ description: '' });
+    expect(cleared.description).toBe('');
+
+    transport.mockResolvedValueOnce({
+      status: 200,
+      body: { ...wireItem, description: 'New look' },
+    });
+    const updated = await updateLibraryItem('avli-1', {
+      description: 'New look',
+    });
+    expect(transport.mock.calls[1][0].body).toEqual({
+      description: 'New look',
+    });
+    expect(updated.description).toBe('New look');
+  });
+
+  it('keeps description on the install-bundle result item', async () => {
+    const transport = transportFake(200, {
+      already_installed: true,
+      bundle_sha256: 'sha',
+      assets_imported: 0,
+      assets_reused: 3,
+      warnings: [],
+      item: describedWire,
+    });
+    const result = await installLibraryBundle({
+      name: 'avatar.sba',
+      type: 'application/zip',
+      data: new Uint8Array([1, 2]),
+    });
+    expect(result.item?.description).toBe('Silver hair, moonlit gown');
+    expect(result.alreadyInstalled).toBe(true);
+  });
+
+  it('keeps the engine typed error code on a rejected description', async () => {
+    transportFake(422, {
+      error: 'description contains a control character',
+      code: 'invalid_description',
+    });
+    await expect(
+      createLibraryItem({
+        name: 'Auri',
+        description: 'bad',
+        variant: 'sheet',
+      }),
+    ).rejects.toMatchObject({
+      code: 'invalid_description',
+      reason: 'description contains a control character',
+      status: 422,
+    });
   });
 });
 
