@@ -12,9 +12,9 @@
  *     classifier already applies 2-frame hysteresis, so a duplicate event
  *     would only cost the stage a reducer pass per adapter tick. Dispatched
  *     through `avatarStageStore.dispatchStageEvent` → the live `StageHandle` →
- *     `stageBridge.sendEvent`, i.e. the shared ≤60 Hz batcher (latest-wins per
- *     channel, viseme coalesced by window peak). No second codec, no second
- *     queue.
+ *     `stageBridge.sendEvent`, i.e. the shared ≤60 Hz batcher (pose channels
+ *     latest-wins, viseme coalesced by window peak, state/lifecycle FIFO). No
+ *     second codec, no second queue.
  *   - `host/playback` (`{active, duration_ms?}`) — the speaking window.
  *   - the host store feed (`speakingByEntity`) — written EVERY frame with the
  *     smoothed amplitude envelope. Rive (6-1) / VRM (7-1) adapters scale mouth

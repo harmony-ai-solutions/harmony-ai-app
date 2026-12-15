@@ -207,9 +207,12 @@ declare function splitCompoundKey(key: string): string[];
  *     rejected by the decoder, never crashed on).
  *   - Events keep the engine's snake_case payload tags verbatim; envelope-level
  *     fields are camelCase (`requestId`, `replyTo`) and `t` is host-clock ms.
- *   - Batching flushes at most 60 Hz, keeps one envelope per channel
- *     (latest-wins) and coalesces the viseme channel into a single envelope
- *     whose amplitude is the window peak.
+ *   - Batching flushes at most 60 Hz. Pose channels keep one envelope per
+ *     channel (latest-wins); the viseme channel coalesces into a single
+ *     envelope whose amplitude is the window peak; the state channel preserves
+ *     every lifecycle envelope in FIFO order because its events are not
+ *     interchangeable (e.g. `host/playback {active:false}` immediately followed
+ *     by `STT_SPEECH_STARTED` must both reach the reducer).
  */
 
 /** Envelope discriminator values. */
@@ -312,8 +315,9 @@ declare function decodeEnvelope(raw: string | unknown): DecodeResult;
  */
 declare function toWireState(state: AvatarStageState): WireStageState;
 /**
- * Batching channels. Latest-wins per channel; the viseme channel coalesces
- * (one envelope per flush window, carrying the window's peak amplitude).
+ * Batching channels. Pose channels are latest-wins; the viseme channel
+ * coalesces (one envelope per flush window, carrying the window's peak
+ * amplitude); the state channel is ordered FIFO (no envelope is dropped).
  */
 declare const BRIDGE_CHANNEL: {
     readonly EXPRESSION: "expression";
@@ -326,14 +330,14 @@ type BridgeChannel = (typeof BRIDGE_CHANNEL)[keyof typeof BRIDGE_CHANNEL];
 /** Which channel an envelope belongs to. */
 declare function channelOf(envelope: BridgeEnvelope): BridgeChannel;
 /** Drop policy applied when a channel already holds an envelope. */
-type DropPolicy = "latest-wins" | "coalesce-viseme";
+type DropPolicy = "latest-wins" | "coalesce-viseme" | "fifo-ordered";
 /** Options for `createBridgeBatcher`. */
 interface BridgeBatcherOptions {
     /** Minimum gap between flushes. Default `1000/60` (≤60 Hz). */
     minIntervalMs?: number;
     /** Clock. Defaults to `Date.now`. */
     now?: () => number;
-    /** Max envelopes emitted per flush. Default 16 (five channels ⇒ never hit). */
+    /** Max envelopes emitted per flush. Default 16 (state FIFO can hold several). */
     maxEnvelopesPerFlush?: number;
     /** Called for every envelope discarded by the flush budget. */
     onDrop?: (envelope: BridgeEnvelope) => void;
@@ -342,7 +346,7 @@ interface BridgeBatcherOptions {
 interface BridgeBatcherStats {
     enqueued: number;
     flushed: number;
-    /** Envelopes replaced by the latest-wins/coalesce policy. */
+    /** Envelopes replaced by the latest-wins/coalesce policy (state FIFO never coalesces). */
     coalesced: number;
     /** Envelopes discarded by `maxEnvelopesPerFlush`. */
     dropped: number;
@@ -368,11 +372,16 @@ declare const DEFAULT_BRIDGE_INTERVAL_MS: number;
 /**
  * Create a batching queue.
  *
- * Backpressure model: a channel holds at most one envelope. A newer envelope
- * replaces the pending one (`coalesced++`), which is the designed drop policy —
- * a stage that cannot keep up renders the newest pose, never a backlog. The
- * viseme channel additionally merges amplitude as the window peak, so a fast
- * lip-sync source never loses a syllable's loudest frame.
+ * Backpressure model: a pose channel holds at most one envelope. A newer
+ * envelope replaces the pending one (`coalesced++`), which is the designed drop
+ * policy — a stage that cannot keep up renders the newest pose, never a
+ * backlog. The viseme channel additionally merges amplitude as the window
+ * peak, so a fast lip-sync source never loses a syllable's loudest frame.
+ *
+ * Exception: the state channel carries ordered lifecycle/activity events
+ * (`host/playback`, `STT_*`, `TYPING_INDICATOR`, `ENTITY_UTTERANCE`, …) whose
+ * effects are not interchangeable, so it keeps a FIFO queue instead of
+ * coalescing; a later event can never erase an earlier stop.
  */
 declare function createBridgeBatcher(options?: BridgeBatcherOptions): BridgeBatcher;
 /** Stage-side clock handshake state. */

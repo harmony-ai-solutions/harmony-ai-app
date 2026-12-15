@@ -615,17 +615,29 @@ function createBridgeBatcher(options = {}) {
   const pending = /* @__PURE__ */ new Map();
   const counters = { enqueued: 0, flushed: 0, coalesced: 0, dropped: 0 };
   let lastFlushAt = null;
+  const orderedPending = () => {
+    const ordered = [];
+    for (const channel of CHANNEL_ORDER) {
+      const queued = pending.get(channel);
+      if (queued) ordered.push(...queued);
+    }
+    return ordered;
+  };
   return {
     enqueue(envelope) {
       const channel = channelOf(envelope);
       const existing = pending.get(channel);
       counters.enqueued += 1;
       if (!existing) {
-        pending.set(channel, envelope);
+        pending.set(channel, [envelope]);
+        return;
+      }
+      if (channel === BRIDGE_CHANNEL.STATE) {
+        existing.push(envelope);
         return;
       }
       counters.coalesced += 1;
-      pending.set(channel, mergeEnvelopes(existing, envelope));
+      pending.set(channel, [mergeEnvelopes(existing[0], envelope)]);
     },
     flush(flushOptions = {}) {
       const now = flushOptions.now ?? clock();
@@ -636,11 +648,7 @@ function createBridgeBatcher(options = {}) {
         lastFlushAt = now;
         return [];
       }
-      const ordered = [];
-      for (const channel of CHANNEL_ORDER) {
-        const envelope = pending.get(channel);
-        if (envelope) ordered.push(envelope);
-      }
+      const ordered = orderedPending();
       pending.clear();
       lastFlushAt = now;
       const emitted = ordered.slice(0, Math.max(1, maxPerFlush));
@@ -656,15 +664,12 @@ function createBridgeBatcher(options = {}) {
       return lastFlushAt === null || now - lastFlushAt >= minIntervalMs;
     },
     pending() {
-      const ordered = [];
-      for (const channel of CHANNEL_ORDER) {
-        const envelope = pending.get(channel);
-        if (envelope) ordered.push(envelope);
-      }
-      return ordered;
+      return orderedPending();
     },
     pendingCount() {
-      return pending.size;
+      let count = 0;
+      for (const queued of pending.values()) count += queued.length;
+      return count;
     },
     stats() {
       return { ...counters };
@@ -821,11 +826,7 @@ async function createStage(options) {
   if (!factory) {
     throw new StageError("adapter_not_registered", `no adapter registered for variant "${variant}"`);
   }
-  const clock = options.now ?? (() => {
-    const perf = globalThis.performance;
-    if (perf && typeof perf.now === "function") return perf.now();
-    return Date.now();
-  });
+  const clock = options.now ?? (() => Date.now());
   const transitionMs = options.transitionMs ?? resolveTransitionMs(options.transitionBudget ?? "desktop", {
     reducedMotion: options.reducedMotion
   });

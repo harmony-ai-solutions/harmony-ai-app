@@ -8,8 +8,9 @@
  *
  *   - `injectJavaScript` delivery of encoded envelopes (the WebView receives
  *     them through `window.__avatarStageReceive(<json>)`);
- *   - a queued flush driven by a timer (≤60 Hz; the batcher keeps one envelope
- *     per channel, latest-wins, and coalesces visemes by window peak);
+ *   - a queued flush driven by a timer (≤60 Hz; pose channels keep one envelope
+ *     latest-wins, visemes coalesce by window peak, and the state/lifecycle
+ *     channel preserves every event in FIFO order);
  *   - `onMessage` decoding with the package's `decodeEnvelope` (never throws —
  *     malformed frames degrade to a warning);
  *   - the clock handshake on `stage/ready` (host reading `t` + `replyTo`).

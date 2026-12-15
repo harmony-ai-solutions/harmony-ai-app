@@ -10,8 +10,9 @@
  *   2. **Clock offset math** — `hostClockHandshake(t)` + the stage-side
  *      `createHostClock` gives `offset = hostNow - stageNow` (and answers a
  *      stage query with `replyTo`), which is the shared clock contract.
- *   3. **Batching** — ≤60 Hz flushes, latest-wins per channel, viseme
- *      coalescing by window peak, and the handshake bypassing the queue.
+ *   3. **Batching** — ≤60 Hz flushes, latest-wins on pose channels, viseme
+ *      coalescing by window peak, FIFO ordering on the state/lifecycle channel,
+ *      and the handshake bypassing the queue.
  *   4. **Malformed frames** — never throw, always a warning.
  */
 
@@ -352,21 +353,35 @@ describe('activity and mouth channels (map → codec → batcher)', () => {
     expect(envelope.event).toEqual(plan.stageEvent);
   });
 
-  it('coalesces repeated typing indicators within one window (latest wins)', () => {
+  it('preserves repeated typing indicators in order on the state channel', () => {
     const harness = makeHarness();
     const on = parseAvatarEngineEvent('TYPING_INDICATOR', { entity_id: 'ent-1', is_typing: true }, 1);
     const off = parseAvatarEngineEvent('TYPING_INDICATOR', { entity_id: 'ent-1', is_typing: false }, 2);
     if (on?.kind !== 'stage-event' || off?.kind !== 'stage-event') throw new Error('bad map');
     harness.bridge.sendEvent(on.stageEvent);
     harness.bridge.sendEvent(off.stageEvent);
-    expect(harness.bridge.pendingCount()).toBe(1);
+    expect(harness.bridge.pendingCount()).toBe(2);
     harness.flushAll();
-    expect(harness.posted).toHaveLength(1);
-    const event = (harness.decoded[0] as { event: StageEvent }).event;
-    expect(event).toMatchObject({
-      type: 'TYPING_INDICATOR',
-      payload: { entity_id: 'ent-1', is_typing: false },
-    });
+    expect(harness.posted).toHaveLength(2);
+    const events = harness.decoded.map(e => (e as { event: StageEvent }).event);
+    expect(events).toMatchObject([
+      { type: 'TYPING_INDICATOR', payload: { entity_id: 'ent-1', is_typing: true } },
+      { type: 'TYPING_INDICATOR', payload: { entity_id: 'ent-1', is_typing: false } },
+    ]);
+  });
+
+  it('does not drop host/playback stop when listen arrives in the same 60 Hz window', () => {
+    const harness = makeHarness();
+    const stop = parseAvatarEngineEvent('host/playback', { active: false }, 3000);
+    const listen = parseAvatarEngineEvent('STT_SPEECH_STARTED', {}, 3000);
+    if (stop?.kind !== 'stage-event' || listen?.kind !== 'stage-event') throw new Error('bad map');
+    harness.bridge.sendEvent(stop.stageEvent);
+    harness.bridge.sendEvent(listen.stageEvent);
+    expect(harness.bridge.pendingCount()).toBe(2);
+    harness.flushAll();
+    const eventTypes = harness.decoded.map(e => (e as { event: StageEvent }).event.type);
+    expect(eventTypes).toEqual(['host/playback', 'STT_SPEECH_STARTED']);
+    expect(harness.bridge.stats().coalesced).toBe(0);
   });
 });
 
