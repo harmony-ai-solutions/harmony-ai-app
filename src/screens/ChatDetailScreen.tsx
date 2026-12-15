@@ -3927,8 +3927,22 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
                            collapses into the bottom-sheet transcript below.
           Fail-open: a stage failure keeps its poster (or nothing) and never
           blocks the chat surface. */}
-      {avatarMode === 'side-by-side' ? (
-        <View style={styles.avatarSplitStage} testID="chat-avatar-split-stage">
+      {/* One stage instance across both stage modes: side-by-side ↔ fullscreen
+          is a layout change only (the WebView must not be recreated or
+          re-seeded). */}
+      {avatarMode === 'side-by-side' || avatarMode === 'fullscreen' ? (
+        <View
+          style={
+            avatarMode === 'fullscreen'
+              ? StyleSheet.absoluteFill
+              : styles.avatarSplitStage
+          }
+          testID={
+            avatarMode === 'fullscreen'
+              ? 'chat-avatar-call-stage'
+              : 'chat-avatar-split-stage'
+          }
+        >
           <AvatarStageWebView
             entityId={avatarEntityId}
             mode={avatarMode}
@@ -3939,34 +3953,24 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
       ) : null}
 
       {avatarMode === 'fullscreen' ? (
-        <>
-          <View style={StyleSheet.absoluteFill} testID="chat-avatar-call-stage">
-            <AvatarStageWebView
-              entityId={avatarEntityId}
-              mode={avatarMode}
-              posterUrl={partnerAvatar}
-              testID="chat-avatar-stage"
-            />
-          </View>
-          <CallModeHUD
-            characterName={headerName}
-            onExit={() => {
-              setCallTranscriptOpen(false);
-              avatarStageActions.exitFullscreen(avatarEntityId);
-            }}
-            onToggleTranscript={() => setCallTranscriptOpen(open => !open)}
-            transcriptOpen={callTranscriptOpen}
-            micActive={isRecording}
-            micDisabled={isDisabled || isLocked || connectionState !== 'connected'}
-            onToggleMic={() => {
-              // Reuse the composer's existing voice path — the HUD only reports
-              // the press; recording start/stop and the engine utterance are
-              // unchanged.
-              chatInputBarRef.current?.toggleRecording();
-            }}
-            testID="chat-avatar-call-hud"
-          />
-        </>
+        <CallModeHUD
+          characterName={headerName}
+          onExit={() => {
+            setCallTranscriptOpen(false);
+            avatarStageActions.exitFullscreen(avatarEntityId);
+          }}
+          onToggleTranscript={() => setCallTranscriptOpen(open => !open)}
+          transcriptOpen={callTranscriptOpen}
+          micActive={isRecording}
+          micDisabled={isDisabled || isLocked || connectionState !== 'connected'}
+          onToggleMic={() => {
+            // Reuse the composer's existing voice path — the HUD only reports
+            // the press; recording start/stop and the engine utterance are
+            // unchanged.
+            chatInputBarRef.current?.toggleRecording();
+          }}
+          testID="chat-avatar-call-hud"
+        />
       ) : null}
 
       <View
