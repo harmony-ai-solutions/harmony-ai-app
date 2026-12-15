@@ -112,6 +112,8 @@ export type RootStackParamList = {
   CreateAI: {
     prefillProfileId?: string;
     editProfileId?: string;
+    /** Deep-link target inside the editor ("lorebook" expands + scrolls there). */
+    initialSection?: string;
   };
   Login: undefined;
   /** Portal sign-in waiting screen (Option B) — pushed by LoginScreen. */

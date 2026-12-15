@@ -58,6 +58,10 @@ import {
   DossierSectionCard,
   jumpScrollTarget,
 } from '../components/characters/ProfileDossierParts';
+import {
+  parseLorebook,
+  lorebookEntryHeading,
+} from '../components/character-card/lorebook';
 import { ImageCommentModal } from '../components/characters/ImageCommentModal';
 import { ImageViewerModal } from '../components/modals/ImageViewerModal';
 import {
@@ -510,6 +514,15 @@ export const AIProfileScreen: React.FC = () => {
     navigation.navigate('CreateAI', { editProfileId: profileId });
   };
 
+  /** Owner's Lore "Edit" shortcut — opens the editor at the Lorebook section. */
+  const handleOpenLoreEdit = () => {
+    hapticLightPress();
+    navigation.navigate('CreateAI', {
+      editProfileId: profileId,
+      initialSection: 'lorebook',
+    });
+  };
+
   /**
    * "Create persona from this card" (decision 4/7/12). IMMEDIATE full-copy
    * create: `createUserPersonaFromCard` copies the FULL card (all V3 +
@@ -782,12 +795,20 @@ export const AIProfileScreen: React.FC = () => {
   const hasBio = bioText.length > 0;
   const showAboutSection = hasBio || isOwner;
   const displayedLikes = profileLikes + stats.likes;
+  // Lore book / Scenario / Creator's notes — read-only Dossier cards (D35).
+  // Parsed through the shared lorebook helpers, never ad hoc JSON.
+  const lorebook = parseLorebook(profile?.character_book);
+  const loreEntries = lorebook?.entries ?? [];
+  const hasLore = loreEntries.length > 0;
+  const scenarioText = (profile?.scenario ?? '').trim();
+  const creatorNotesText = (profile?.creator_notes ?? '').trim();
 
   // Quick-jump sections — present only when the section renders (a tap on an
-  // absent/unmeasured section is a no-op).
+  // absent/unmeasured section is a no-op; an absent Lore entry is omitted).
   const jumpSections = [
     ...(showAboutSection ? [{ key: 'about', label: t('aboutTitle') }] : []),
     { key: 'gallery', label: t('galleryTitle') },
+    ...(hasLore ? [{ key: 'lore', label: t('loreTitle') }] : []),
     { key: 'forks', label: t('forksTitle') },
     { key: 'details', label: t('detailsTitle') },
   ];
@@ -1151,6 +1172,143 @@ export const AIProfileScreen: React.FC = () => {
             </DossierSectionCard>
           </View>,
 
+          /* ── Lore book card (D35) — hidden when the character has no entries ── */
+          ...(hasLore
+            ? [
+                <View
+                  key="lore"
+                  style={styles.sectionWrap}
+                  onLayout={measureSection('lore')}
+                >
+                  <DossierSectionCard
+                    title={t('loreTitle')}
+                    meta={t('loreCount', { count: loreEntries.length })}
+                    testID="ai-profile-lore-section"
+                  >
+                    {isOwner ? (
+                      <View style={styles.loreEditRow}>
+                        <TouchableOpacity
+                          onPress={handleOpenLoreEdit}
+                          activeOpacity={0.75}
+                          style={[
+                            styles.loreEditButton,
+                            {
+                              borderColor: hexToRgba(accent, 0.45),
+                              backgroundColor: hexToRgba(accent, 0.12),
+                            },
+                          ]}
+                          testID="ai-profile-lore-edit"
+                          accessibilityRole="button"
+                          accessibilityLabel={t('loreEdit')}
+                        >
+                          <Icon name="pencil-outline" size={14} color={accent} />
+                          <Text
+                            style={[styles.loreEditText, { color: accent }]}
+                          >
+                            {t('loreEdit')}
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+                    ) : null}
+                    <View style={styles.loreEntriesWrap}>
+                      {loreEntries.map((entry, index) => {
+                        const keys = (entry.keys ?? [])
+                          .map(key => (typeof key === 'string' ? key.trim() : ''))
+                          .filter(Boolean);
+                        const entryTitle = lorebookEntryHeading(
+                          entry,
+                          t('loreUntitledEntry'),
+                        );
+                        const enabled = entry.enabled !== false;
+                        return (
+                          <View
+                            key={`lore-${index}`}
+                            style={[
+                              styles.loreEntry,
+                              {
+                                backgroundColor: hexToRgba(
+                                  theme.colors.text.primary,
+                                  0.035,
+                                ),
+                                borderColor: hexToRgba(
+                                  theme.colors.text.primary,
+                                  0.09,
+                                ),
+                              },
+                            ]}
+                            testID={`ai-profile-lore-entry-${index}`}
+                          >
+                            <View style={styles.loreEntryHead}>
+                              <Text
+                                style={[
+                                  styles.loreEntryTitle,
+                                  { color: theme.colors.text.primary },
+                                ]}
+                                numberOfLines={2}
+                                testID={`ai-profile-lore-entry-title-${index}`}
+                              >
+                                {entryTitle}
+                              </Text>
+                              <View
+                                style={[
+                                  styles.loreStatusPill,
+                                  {
+                                    backgroundColor: hexToRgba(
+                                      enabled
+                                        ? theme.colors.status.success
+                                        : theme.colors.text.muted,
+                                      0.14,
+                                    ),
+                                    borderColor: hexToRgba(
+                                      enabled
+                                        ? theme.colors.status.success
+                                        : theme.colors.text.muted,
+                                      0.45,
+                                    ),
+                                  },
+                                ]}
+                                testID={`ai-profile-lore-status-${index}`}
+                              >
+                                <Text
+                                  style={[
+                                    styles.loreStatusText,
+                                    {
+                                      color: enabled
+                                        ? theme.colors.status.success
+                                        : theme.colors.text.muted,
+                                    },
+                                  ]}
+                                >
+                                  {enabled ? t('loreEnabled') : t('loreDisabled')}
+                                </Text>
+                              </View>
+                            </View>
+                            {keys.length > 0 ? (
+                              <CharacterTagChips
+                                tags={keys}
+                                variant="pill"
+                                style={styles.loreKeys}
+                                testID={`ai-profile-lore-keys-${index}`}
+                                testIDPrefix={`ai-profile-lore-key-${index}`}
+                              />
+                            ) : null}
+                            <CharacterDescription
+                              text={entry.content ?? ''}
+                              variant="plain"
+                              collapsedLines={3}
+                              name={entryTitle}
+                              testIDPrefix={`ai-profile-lore-${index}`}
+                              style={styles.loreBody}
+                            />
+                          </View>
+                        );
+                      })}
+                    </View>
+                  </DossierSectionCard>
+                </View>,
+              ]
+            : []),
+
           /* ── Forks card ── */
           <View
             key="forks"
@@ -1363,6 +1521,46 @@ export const AIProfileScreen: React.FC = () => {
               ) : null}
             </DossierSectionCard>
           </View>,
+
+          /* ── Scenario card (when present) ── */
+          ...(scenarioText.length > 0
+            ? [
+                <View key="scenario" style={styles.sectionWrap}>
+                  <DossierSectionCard
+                    title={t('scenarioTitle')}
+                    testID="ai-profile-scenario-section"
+                  >
+                    <CharacterDescription
+                      text={scenarioText}
+                      variant="plain"
+                      collapsedLines={4}
+                      name={resolvedName}
+                      testIDPrefix="ai-profile-scenario"
+                    />
+                  </DossierSectionCard>
+                </View>,
+              ]
+            : []),
+
+          /* ── Creator's notes card (when present) ── */
+          ...(creatorNotesText.length > 0
+            ? [
+                <View key="creator-notes" style={styles.sectionWrap}>
+                  <DossierSectionCard
+                    title={t('creatorNotesTitle')}
+                    testID="ai-profile-creator-notes-section"
+                  >
+                    <CharacterDescription
+                      text={creatorNotesText}
+                      variant="plain"
+                      collapsedLines={4}
+                      name={resolvedName}
+                      testIDPrefix="ai-profile-creator-notes"
+                    />
+                  </DossierSectionCard>
+                </View>,
+              ]
+            : []),
 
           /* ── Owner tools card (existing create-persona / duplicate / entity chips) ── */
           <View key="owner" style={styles.sectionWrapLast}>
@@ -1861,6 +2059,66 @@ const styles = StyleSheet.create({
   },
   postActionCount: {
     fontSize: 12,
+  },
+  // ── Lore book ──
+  loreEditRow: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    marginBottom: 8,
+  },
+  loreEditButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    minHeight: 36,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  loreEditText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  loreEntriesWrap: {
+    gap: 10,
+  },
+  loreEntry: {
+    borderRadius: 14,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    gap: 8,
+  },
+  loreEntryHead: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+  },
+  loreEntryTitle: {
+    flex: 1,
+    fontSize: 15,
+    lineHeight: 20,
+    fontWeight: '700',
+  },
+  loreStatusPill: {
+    borderRadius: 999,
+    borderWidth: 1,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    flexShrink: 0,
+  },
+  loreStatusText: {
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 0.4,
+    textTransform: 'uppercase',
+  },
+  loreKeys: {
+    gap: 6,
+  },
+  loreBody: {
+    marginTop: 0,
   },
   // ── Forks ──
   copiesWrap: {

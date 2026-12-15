@@ -410,6 +410,11 @@ export const CreateAIScreen: React.FC<Props> = ({ route, navigation }) => {
   // The single edit surface: profile (name/bio/prompts/images) + entity module
   // mapping (AI model / voice / config) all edited right here.
   const editProfileId = route.params?.editProfileId ?? null;
+  // Deep link from the profile's Lore "Edit" shortcut: expand + scroll to the
+  // Lorebook accordion row once the edit profile has loaded.
+  const initialSection = route.params?.initialSection ?? null;
+  const editScrollRef = useRef<any>(null);
+  const lorebookRowYRef = useRef<number | null>(null);
   const [editLoaded, setEditLoaded] = useState(false);
   const [editEntityId, setEditEntityId] = useState<string | null>(null);
   const [editOriginalName, setEditOriginalName] = useState('');
@@ -784,6 +789,23 @@ export const CreateAIScreen: React.FC<Props> = ({ route, navigation }) => {
     if (!editProfileId) return;
     setEditLoaded(false);
   }, [editProfileId]);
+
+  // Deep link ("Edit" from the profile's Lore card): open the Lorebook section
+  // and bring it into view once the edit profile has rendered.
+  useEffect(() => {
+    if (!editLoaded || initialSection !== 'lorebook') return;
+    setShowLorebook(true);
+    const timer = setTimeout(() => {
+      const y = lorebookRowYRef.current;
+      if (typeof y === 'number') {
+        editScrollRef.current?.scrollTo?.({
+          y: Math.max(0, y - 12),
+          animated: false,
+        });
+      }
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [editLoaded, initialSection]);
 
   // ── Edit-mode helpers: roleplay entity ({{user}}) + library tags ────────────
   // Only needed by the greeting preview / test-scenario / tag suggestions, which
@@ -1717,6 +1739,7 @@ export const CreateAIScreen: React.FC<Props> = ({ route, navigation }) => {
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
         <KeyboardAwareScrollView
+          ref={editScrollRef}
           contentContainerStyle={[styles.scrollContent, { paddingBottom: 40 + safeBottom }]}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
@@ -2172,19 +2195,25 @@ export const CreateAIScreen: React.FC<Props> = ({ route, navigation }) => {
             )}
 
             {/* ── 3. Lorebook ── */}
-            {renderAccordionRow(
-              t('characters:lorebookSection', 'Lorebook'),
-              cardBadges.lorebook,
-              showLorebook,
-              () => setShowLorebook(prev => !prev),
-              <View style={styles.accordionRowBodyInner}>
-                <LorebookSection
-                  characterBook={characterBook}
-                  onChange={setCharacterBook}
-                />
-              </View>,
-              'lorebook-section-toggle',
-            )}
+            <View
+              onLayout={event => {
+                lorebookRowYRef.current = event.nativeEvent.layout.y;
+              }}
+            >
+              {renderAccordionRow(
+                t('characters:lorebookSection', 'Lorebook'),
+                cardBadges.lorebook,
+                showLorebook,
+                () => setShowLorebook(prev => !prev),
+                <View style={styles.accordionRowBodyInner}>
+                  <LorebookSection
+                    characterBook={characterBook}
+                    onChange={setCharacterBook}
+                  />
+                </View>,
+                'lorebook-section-toggle',
+              )}
+            </View>
 
             {/* ── 4. Gallery & Tags (one combined row) ── */}
             {renderAccordionRow(

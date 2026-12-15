@@ -14,6 +14,8 @@ import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import { AIProfileScreen } from '../AIProfileScreen';
 import { jumpScrollTarget } from '../../components/characters/ProfileDossierParts';
 
+const mockNavigate = jest.fn();
+
 const THEME = {
   colors: {
     accent: {
@@ -71,7 +73,7 @@ jest.mock('react-native-safe-area-context', () => ({
 jest.mock('@react-navigation/native', () => {
   const React = require('react');
   return {
-    useNavigation: () => ({ navigate: jest.fn(), goBack: jest.fn(), setParams: jest.fn() }),
+    useNavigation: () => ({ navigate: mockNavigate, goBack: jest.fn(), setParams: jest.fn() }),
     useRoute: () => ({ params: { profileId: 'p1' } }),
     useFocusEffect: (cb: () => void) => {
       React.useEffect(cb, [cb]);
@@ -223,6 +225,7 @@ async function renderProfile() {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockNavigate.mockReset();
   (getAICharacterProfile as jest.Mock).mockResolvedValue(baseProfile);
   (getCharacterImagesMetadata as jest.Mock).mockResolvedValue([galleryImage]);
   (getSiblingCharacterProfiles as jest.Mock).mockResolvedValue([
@@ -363,6 +366,137 @@ describe('AIProfileScreen — Direction B dossier layout', () => {
     expect(utils.queryByTestId('profile-jump-about')).toBeNull();
     expect(utils.queryByTestId('ai-profile-edit-button')).toBeNull();
     expect(utils.getByTestId('profile-jump-gallery')).toBeTruthy();
+  });
+
+  it('hidden Lore section: no Lore card and a 4-item jump strip (About · Gallery · Forks · Details)', async () => {
+    const utils = await renderProfile();
+    expect(utils.queryByTestId('ai-profile-lore-section')).toBeNull();
+    expect(utils.queryByTestId('profile-jump-lore')).toBeNull();
+    const jumpKeys = utils
+      .getAllByTestId(/^profile-jump-(about|gallery|lore|forks|details)$/)
+      .map(node => node.props.testID);
+    expect(jumpKeys).toEqual([
+      'profile-jump-about',
+      'profile-jump-gallery',
+      'profile-jump-forks',
+      'profile-jump-details',
+    ]);
+    // Scenario / Creator's notes are absent when the profile has no content there.
+    expect(utils.queryByTestId('ai-profile-scenario-section')).toBeNull();
+    expect(utils.queryByTestId('ai-profile-creator-notes-section')).toBeNull();
+  });
+
+  it('renders 3 lore entries (title/keys, enabled marker, clamped body + Read more) and the Lore jump pill', async () => {
+    const LONG_LORE =
+      'The Malfoy family has held a seat of quiet influence in wizarding Britain for centuries. ' +
+      'Their estate at Wiltshire is warded against intruders, their library is older than the Ministry, ' +
+      'and every portrait in the east wing has an opinion about how the house should be run. ' +
+      'Draconia learned to read in that library before she learned to walk, and she remembers every book.';
+    const loreProfile = {
+      ...baseProfile,
+      character_book: JSON.stringify({
+        name: 'Malfoy Lore',
+        entries: [
+          {
+            name: 'Hogwarts',
+            keys: ['school', 'castle'],
+            content: LONG_LORE,
+            enabled: true,
+          },
+          {
+            keys: ['Malfoy Manor', 'Wiltshire'],
+            content: 'A cold, gleaming estate.',
+            enabled: false,
+          },
+          {
+            name: '',
+            comment: '',
+            keys: [],
+            content: 'Library rules: silence, gloves, no ink on the manuscripts.',
+            enabled: true,
+          },
+        ],
+        extensions: {},
+      }),
+    };
+    (getAICharacterProfile as jest.Mock).mockResolvedValue(loreProfile);
+    const utils = await renderProfile();
+
+    expect(utils.getByTestId('ai-profile-lore-section')).toBeTruthy();
+    expect(utils.getByTestId('profile-jump-lore')).toBeTruthy();
+    expect(utils.getByTestId('ai-profile-lore-entry-0')).toBeTruthy();
+    expect(utils.getByTestId('ai-profile-lore-entry-1')).toBeTruthy();
+    expect(utils.getByTestId('ai-profile-lore-entry-2')).toBeTruthy();
+
+    // Titles: explicit name; keys when no name; content fallback when empty.
+    expect(utils.getByTestId('ai-profile-lore-entry-title-0').props.children).toBe(
+      'Hogwarts',
+    );
+    expect(utils.getByTestId('ai-profile-lore-entry-title-1').props.children).toBe(
+      'Malfoy Manor · Wiltshire',
+    );
+    // Empty name/comment/keys falls back to the first words of the content.
+    expect(utils.getByTestId('ai-profile-lore-entry-title-2').props.children).toBe(
+      'Library rules: silence, gloves, no ink…',
+    );
+
+    // Key chips + enabled / disabled markers.
+    expect(utils.getByTestId('ai-profile-lore-keys-0')).toBeTruthy();
+    expect(utils.getByTestId('ai-profile-lore-key-0-0')).toBeTruthy();
+    expect(utils.getByTestId('ai-profile-lore-status-0')).toBeTruthy();
+    expect(utils.getByTestId('ai-profile-lore-status-1')).toBeTruthy();
+
+    // Long entry uses CharacterDescription with Read more; short one does not.
+    expect(utils.getByTestId('ai-profile-lore-0-toggle')).toBeTruthy();
+    expect(utils.queryByTestId('ai-profile-lore-1-toggle')).toBeNull();
+    await fireEvent.press(utils.getByTestId('ai-profile-lore-0-toggle'));
+    expect(utils.getByTestId('ai-profile-lore-0-toggle').props.accessibilityState).toEqual(
+      expect.objectContaining({ expanded: true }),
+    );
+  });
+
+  it('owner sees the Lore Edit shortcut and it deep-links the editor at the Lorebook section', async () => {
+    (getAICharacterProfile as jest.Mock).mockResolvedValue({
+      ...baseProfile,
+      character_book: JSON.stringify({
+        entries: [{ keys: ['k'], content: 'Some lore', enabled: true }],
+      }),
+    });
+    const utils = await renderProfile();
+    const editShortcut = utils.getByTestId('ai-profile-lore-edit');
+    expect(editShortcut).toBeTruthy();
+    await fireEvent.press(editShortcut);
+    expect(mockNavigate).toHaveBeenCalledWith('CreateAI', {
+      editProfileId: 'p1',
+      initialSection: 'lorebook',
+    });
+  });
+
+  it('non-owner sees the Lore section without the Edit shortcut', async () => {
+    SocialService.isCharacterCreator.mockResolvedValue(false);
+    (getAICharacterProfile as jest.Mock).mockResolvedValue({
+      ...baseProfile,
+      character_book: JSON.stringify({
+        entries: [{ keys: ['k'], content: 'Some lore', enabled: true }],
+      }),
+    });
+    const utils = await renderProfile();
+    expect(utils.getByTestId('ai-profile-lore-section')).toBeTruthy();
+    expect(utils.queryByTestId('ai-profile-lore-edit')).toBeNull();
+  });
+
+  it('shows Scenario and Creator\'s notes cards when present', async () => {
+    (getAICharacterProfile as jest.Mock).mockResolvedValue({
+      ...baseProfile,
+      scenario:
+        'September 1995. The Hogwarts Express leaves King\'s Cross at eleven sharp, and the corridors are already talking about the new Defence Against the Dark Arts teacher.',
+      creator_notes: 'A slow-burn rivals story. Play Draconia as guarded but curious.',
+    });
+    const utils = await renderProfile();
+    expect(utils.getByTestId('ai-profile-scenario-section')).toBeTruthy();
+    expect(utils.getByTestId('ai-profile-scenario-paragraph-0')).toBeTruthy();
+    expect(utils.getByTestId('ai-profile-creator-notes-section')).toBeTruthy();
+    expect(utils.getByTestId('ai-profile-creator-notes-paragraph-0')).toBeTruthy();
   });
 
   it('very short description renders without Read more or fade', async () => {

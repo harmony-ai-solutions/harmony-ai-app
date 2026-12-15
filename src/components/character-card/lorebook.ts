@@ -71,6 +71,26 @@ export function countConstantEntries(book: CharacterBook | null): number {
 }
 
 /**
+ * Heading for a read-only lorebook card on the profile: explicit name /
+ * comment first, then the entry's KEYS as the title, and only then the
+ * content-derived fallback from `lorebookEntryTitle`.
+ */
+export function lorebookEntryHeading(
+  entry: CharacterBookEntry | null | undefined,
+  fallback: string,
+): string {
+  const name = (entry?.name ?? '').trim();
+  if (name.length > 0) return name;
+  const comment = (entry?.comment ?? '').trim();
+  if (comment.length > 0) return comment;
+  const keys = (entry?.keys ?? [])
+    .map(key => (typeof key === 'string' ? key.trim() : ''))
+    .filter(Boolean);
+  if (keys.length > 0) return keys.join(' · ');
+  return lorebookEntryTitle(entry, fallback);
+}
+
+/**
  * Display title for a lorebook entry row.
  *
  * `name ?? comment ?? fallback` is NOT enough: a card may carry entries with
