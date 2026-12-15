@@ -32,7 +32,7 @@ import { hexToRgba } from '../utils/colorUtils';
 import { hapticLightPress } from '../utils/haptics';
 import { createLogger } from '../utils/logger';
 import { copyAppDiagnosticsWithToast } from '../services/diagnostics/appDiagnostics';
-import { TagChips } from '../components/character-card/TagChips';
+import { TagFilterPanel } from '../components/characters/TagFilterPanel';
 import { parseJsonColumn } from '../components/character-card/lorebook';
 import { useReducedMotion } from '../hooks/useReducedMotion';
 
@@ -406,6 +406,26 @@ export const CharactersScreen: React.FC = () => {
 
     return true;
   });
+
+  /** Usage counts for the tag suggestions / "Show all" sheet. Deduped per card
+   *  (a card carrying the same tag twice counts once), case-insensitive. */
+  const tagCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const profile of profiles) {
+      const tags = parseJsonColumn<string[]>(profile.tags) ?? [];
+      if (!Array.isArray(tags)) continue;
+      const seen = new Set<string>();
+      for (const raw of tags) {
+        const tag = typeof raw === 'string' ? raw.trim() : '';
+        if (!tag) continue;
+        const key = tag.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        counts[key] = (counts[key] ?? 0) + 1;
+      }
+    }
+    return counts;
+  }, [profiles]);
 
   const handleCreatorPress = useCallback((creator: string) => {
     setCreatorFilter(creator);
@@ -937,20 +957,16 @@ export const CharactersScreen: React.FC = () => {
         </ScrollView>
       </ScreenHeader>
 
-      {/* 4-3: tag filter row (multi-select OR) — TagChips in filter mode, fed
-          by the distinct library tags. Hidden until the library has tags. */}
+      {/* 4-3: one collapsible Filter panel (tag input + selected chips +
+          top-12 suggestions + "Show all" sheet). Hidden until the library has tags. */}
       {allTags.length > 0 && (
-        <View style={styles.filterRow} testID="tag-filter-row">
-          <ThemedText variant="muted" size={12} style={styles.filterLabel}>
-            {t('filterByTag')}
-          </ThemedText>
-          <TagChips
-            tags={selectedTags}
-            onChange={setSelectedTags}
-            suggestions={allTags}
-            testID="filter-tag-chips"
-          />
-        </View>
+        <TagFilterPanel
+          tags={selectedTags}
+          onChange={setSelectedTags}
+          allTags={allTags}
+          tagCounts={tagCounts}
+          testID="tag-filter-row"
+        />
       )}
 
       {/* Active-filter banner (creator filter + clear) — animated entrance
@@ -1188,14 +1204,6 @@ export const CharactersScreen: React.FC = () => {
 const styles = StyleSheet.create({
   container: { flex: 1 },
   // ── 4-3 filter row / banner ──
-  filterRow: {
-    paddingHorizontal: 20,
-    paddingBottom: 4,
-    gap: 4,
-  },
-  filterLabel: {
-    letterSpacing: 0.3,
-  },
   filterBanner: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1277,7 +1285,9 @@ const styles = StyleSheet.create({
   },
   listContent: { padding: 12, paddingBottom: 80 },
   emptyListContent: { flex: 1 },
-  columnWrapper: { gap: 12, marginBottom: 12 },
+  // align-items: stretch + flex card chain = both cards in a row share the
+  // taller card's height; a lone card keeps its natural height.
+  columnWrapper: { gap: 12, marginBottom: 12, alignItems: 'stretch' },
   centered: { paddingTop: 100, justifyContent: 'center', alignItems: 'center' },
   emptyContainer: {
     width: '100%',

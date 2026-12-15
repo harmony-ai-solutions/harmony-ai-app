@@ -532,17 +532,25 @@ function cardIds(utils: RenderUtils): string[] {
 }
 
 describe('CharactersScreen — tag filtering (4-3)', () => {
-  it('renders the TagChips filter row sourced from distinct library tags', async () => {
+  it('renders the collapsible Filter panel collapsed by default, expanded with top suggestions', async () => {
     const utils = await renderScreen();
 
     expect(utils.getByTestId('tag-filter-row')).toBeTruthy();
+    expect(utils.getByTestId('tag-filter-toggle')).toBeTruthy();
+    expect(utils.getByText('filterPanelTitle')).toBeTruthy();
+    // Collapsed: no suggestion chips mounted yet.
+    expect(utils.queryByTestId('filter-tag-fantasy')).toBeNull();
+
+    await user.press(utils.getByTestId('tag-filter-toggle'));
     expect(utils.getByTestId('filter-tag-fantasy')).toBeTruthy();
     expect(utils.getByTestId('filter-tag-music')).toBeTruthy();
+    expect(utils.getByTestId('tag-filter-show-all')).toBeTruthy();
     expect(cardIds(utils)).toEqual(['card-p1', 'card-p2', 'card-p3']);
   });
 
   it('filters by multi-select OR: any tag in the selected set matches', async () => {
     const utils = await renderScreen();
+    await user.press(utils.getByTestId('tag-filter-toggle'));
 
     // Select "fantasy" → Aria + Bryn (both fantasy), Cara hidden.
     await user.press(utils.getByTestId('filter-tag-fantasy'));
@@ -556,6 +564,7 @@ describe('CharactersScreen — tag filtering (4-3)', () => {
 
   it('narrows the tag filter when a selected tag is de-selected', async () => {
     const utils = await renderScreen();
+    await user.press(utils.getByTestId('tag-filter-toggle'));
 
     // Select "fantasy" AND "music" → OR: all three match.
     await user.press(utils.getByTestId('filter-tag-fantasy'));
@@ -585,6 +594,7 @@ describe('CharactersScreen — creator filtering (4-3)', () => {
     await user.press(utils.getByTestId('creator-attribution-p1')); // Emberforge
     expect(cardIds(utils)).toEqual(['card-p1', 'card-p3']);
 
+    await user.press(utils.getByTestId('tag-filter-toggle'));
     await user.press(utils.getByTestId('filter-tag-fantasy')); // + fantasy
     expect(cardIds(utils)).toEqual(['card-p1']);
 

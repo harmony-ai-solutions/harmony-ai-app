@@ -11,7 +11,7 @@ import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useAppTheme } from '../../contexts/ThemeContext';
 import { useTranslation } from 'react-i18next';
 import { SoulIcon } from '../market/SoulIcon';
-import { hexToRgba } from '../../utils/colorUtils';
+import { hexToRgba, isLightColor } from '../../utils/colorUtils';
 import { hapticLightPress } from '../../utils/haptics';
 import {
   deriveCardCopy,
@@ -101,6 +101,20 @@ export const CharacterProfileCard: React.FC<CharacterProfileCardProps> = ({
   const glass = theme.colors.glass;
   const accent = theme.colors.accent;
   const accentSecondary = accent.secondary ?? accent.primaryHover;
+  // Light themes need a calmer frame: dark-theme glass highlights are loud on
+  // a pale page, and the heavy glow reads as a halo around every tile.
+  const isLight = isLightColor(theme.colors.background.base);
+  const frameColors: [string, string, string] = isLight
+    ? [
+        'rgba(255,255,255,0.72)',
+        hexToRgba(accent.primary, 0.20),
+        hexToRgba(accentSecondary, 0.14),
+      ]
+    : [
+        hexToRgba(theme.colors.text.primary, 0.30),
+        hexToRgba(accent.primary, 0.28),
+        hexToRgba(accentSecondary, 0.22),
+      ];
 
   return (
     <Animated.View
@@ -109,10 +123,10 @@ export const CharacterProfileCard: React.FC<CharacterProfileCardProps> = ({
         { transform: [{ scale: scaleAnim }] },
         {
           shadowColor: accent.primary,
-          shadowOffset: { width: 0, height: 6 },
-          shadowOpacity: glass.glowOpacity,
-          shadowRadius: glass.glowRadius,
-          elevation: 8,
+          shadowOffset: { width: 0, height: isLight ? 3 : 5 },
+          shadowOpacity: isLight ? glass.glowOpacity * 0.45 : glass.glowOpacity * 0.5,
+          shadowRadius: isLight ? glass.glowRadius * 0.5 : glass.glowRadius * 0.65,
+          elevation: isLight ? 2 : 4,
         },
       ]}
     >
@@ -123,17 +137,14 @@ export const CharacterProfileCard: React.FC<CharacterProfileCardProps> = ({
         onPressOut={handlePressOut}
         activeOpacity={1}
         delayLongPress={400}
+        style={styles.cardTouch}
         testID="character-profile-card"
         accessibilityRole="button"
         accessibilityLabel={`Character profile: ${copy.name}`}
       >
-        {/* ── 5 dp collectible gradient frame ── */}
+        {/* ── Thin collectible gradient frame (calmer on the small card) ── */}
         <LinearGradient
-          colors={[
-            glass.borderGradientStart,
-            hexToRgba(accent.primary, 0.42),
-            hexToRgba(accentSecondary, 0.35),
-          ]}
+          colors={frameColors}
           start={{ x: 0.1, y: 0 }}
           end={{ x: 0.9, y: 1 }}
           style={styles.frame}
@@ -151,6 +162,7 @@ export const CharacterProfileCard: React.FC<CharacterProfileCardProps> = ({
                 name={copy.name}
                 style={styles.image}
                 monogramSize={42}
+                cropAnchorY={0.12}
                 decorative
               />
 
@@ -323,19 +335,25 @@ const styles = StyleSheet.create({
     flex: 1, // fills one column in FlatList numColumns={2}
     maxWidth: '50%',
   },
-  // ── 5 dp collectible gradient frame ──
+  cardTouch: {
+    flex: 1,
+  },
+  // ── thin collectible gradient frame ──
   frame: {
     borderRadius: 20,
-    padding: 5,
+    padding: 3,
+    flex: 1,
   },
   body: {
-    borderRadius: 15,
+    borderRadius: 17,
     overflow: 'hidden',
+    flex: 1,
   },
-  // ── Image area (3:4) ──
+  // ── Image area (3:4 natural; stretches to match the taller card in a row) ──
   imageContainer: {
     aspectRatio: 3 / 4,
     width: '100%',
+    flexGrow: 1,
     overflow: 'hidden',
   },
   image: {
@@ -348,9 +366,9 @@ const styles = StyleSheet.create({
     left: 3,
     right: 3,
     bottom: 3,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.18)',
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.13)',
   },
   // ── Image count badge ──
   imageBadge: {
@@ -455,6 +473,7 @@ const styles = StyleSheet.create({
     paddingTop: 8,
     paddingHorizontal: 5,
     paddingBottom: 3,
+    flexShrink: 0,
   },
   tagline: {
     fontSize: 11.5,

@@ -47,6 +47,30 @@ export function hexToRgba(hex: string, alpha: number = 1): string {
 }
 
 /**
+ * Perceived brightness of a hex colour (0 = black, 1 = white).
+ * Returns 0 for values that cannot be parsed (rgba/named) — callers treat
+ * unparseable colours as dark, matching the app's dark-first defaults.
+ */
+export function colorLuminance(hex: string | null | undefined): number {
+  if (!hex) return 0;
+  let h = hex.trim().replace(/^#/, '');
+  if (h.length === 3) {
+    h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+  }
+  if (h.length !== 6) return 0;
+  const r = parseInt(h.slice(0, 2), 16);
+  const g = parseInt(h.slice(2, 4), 16);
+  const b = parseInt(h.slice(4, 6), 16);
+  if ([r, g, b].some(n => Number.isNaN(n))) return 0;
+  return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+}
+
+/** True when `hex` is a light background colour (light theme). */
+export function isLightColor(hex: string | null | undefined): boolean {
+  return colorLuminance(hex) > 0.5;
+}
+
+/**
  * Clamp a value between min and max.
  */
 export function clamp(value: number, min: number, max: number): number {

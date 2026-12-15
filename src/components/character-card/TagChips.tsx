@@ -24,6 +24,8 @@ export interface TagChipsProps {
   onChange: (next: string[]) => void;
   /** Suggestions from the existing library — only shown when not already added. */
   suggestions?: string[];
+  /** Optional cap on rendered suggestion chips (filter panel: top 12). */
+  suggestionsLimit?: number;
   testID?: string;
 }
 
@@ -31,6 +33,7 @@ export const TagChips: React.FC<TagChipsProps> = ({
   tags,
   onChange,
   suggestions = [],
+  suggestionsLimit,
   testID = 'tag-chips',
 }) => {
   const { theme } = useAppTheme();
@@ -61,9 +64,13 @@ export const TagChips: React.FC<TagChipsProps> = ({
     onChange(tags.filter((_, i) => i !== index));
   };
 
-  const visibleSuggestions = suggestions.filter(
+  const allVisibleSuggestions = suggestions.filter(
     s => !tags.some(existing => existing.toLowerCase() === s.toLowerCase()),
   );
+  const visibleSuggestions =
+    typeof suggestionsLimit === 'number' && suggestionsLimit > 0
+      ? allVisibleSuggestions.slice(0, suggestionsLimit)
+      : allVisibleSuggestions;
 
   return (
     <View style={styles.container} testID={testID}>
