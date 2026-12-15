@@ -25,9 +25,18 @@
  */
 
 import React from 'react';
-import { AppState, Image, Platform, StyleSheet, View, type ViewStyle } from 'react-native';
+import {
+  AppState,
+  Image,
+  Platform,
+  StyleSheet,
+  Text,
+  View,
+  type ViewStyle,
+} from 'react-native';
 import { WebView as RNWebView, type WebViewMessageEvent } from 'react-native-webview';
 import * as RNFS from 'react-native-fs';
+import { useTranslation } from 'react-i18next';
 import type { AvatarStageState, StageEvent, StageHandle, StageMode } from '@soulbitsai/avatar-stage';
 
 import {
@@ -39,6 +48,11 @@ import {
 import { appearanceCountOf, absoluteAvatarUrl } from '../../store/avatarStageUtils';
 import { loadAvatarStageSeed, type AvatarStageSeed } from '../../services/avatar/avatarService';
 import { createStageBridge, injectScriptForEnvelope, type StageBridge } from '../../services/avatar/stageBridge';
+import {
+  buildStageConsoleScript,
+  forwardStageConsoleFrame,
+  stageConsoleEnabled,
+} from '../../services/avatar/stageConsole';
 import { isLipSyncDriving, registerLipSyncStage } from '../../services/avatar/lipSyncApp';
 import { isWatermarkedManifest } from '../../utils/avatarRiveWatermark';
 import { WatermarkBadge } from './WatermarkBadge';
@@ -58,8 +72,20 @@ const WebView = RNWebView as unknown as React.ComponentType<{
   [prop: string]: unknown;
 }>;
 
-/** How long a mount may take before the poster is treated as the presentation. */
-const MOUNT_TIMEOUT_MS = 12_000;
+/**
+ * Mount reliability budgets (step 3): the first-mount handshake budget, the
+ * bounded number of attempts (initial + retries), and the exponential backoff
+ * base between attempts. Exported so tests and the record cite exact values.
+ */
+export const MOUNT_TIMEOUT_MS = 12_000;
+export const MAX_MOUNT_ATTEMPTS = 3;
+export const MOUNT_RETRY_BACKOFF_MS = 1_000;
+
+/** Backoff before retrying attempt `attempt` (0-based): 1 s, 2 s, … */
+export function mountRetryDelayMs(attempt: number): number {
+  const safe = Number.isFinite(attempt) && attempt > 0 ? Math.floor(attempt) : 0;
+  return MOUNT_RETRY_BACKOFF_MS * Math.pow(2, safe);
+}
 
 /** Bundled stage page location, per platform (see scripts/build-stage-assets.cjs). */
 export function stageAssetUri(platform: string = Platform.OS, mainBundlePath?: string): string {
@@ -118,6 +144,7 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
   style,
   testID = 'avatar-stage-webview',
 }) => {
+  const { t } = useTranslation('avatar');
   const avatarsOff = useAvatarStageStore(state => state.avatarsOff);
   const snapshot = useAvatarStageStore(state => state.snapshotCache[entityId]);
   const appearanceCount = appearanceCountOf(snapshot);
@@ -139,7 +166,11 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
   const [seed, setSeed] = React.useState<AvatarStageSeed | null>(null);
   const [status, setStatus] = React.useState<StageStatus>(STAGE_STATUS.IDLE);
   const [seedError, setSeedError] = React.useState<string | null>(null);
+  const [mountError, setMountError] = React.useState<string | null>(null);
+  const [mountAttempt, setMountAttempt] = React.useState(0);
   const [appActive, setAppActive] = React.useState(!backgrounded);
+  /** Retry/failure entry point owned by the active mount effect (load errors). */
+  const failAttemptRef = React.useRef<((reason: string) => void) | null>(null);
 
   // ── AppState: background tears the stage down (step 6) ──────────────────
   React.useEffect(() => {
@@ -153,18 +184,22 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
     const subscription = AppState.addEventListener('change', next => {
       setAppActive(next === 'active');
     });
-    return () => subscription.remove();
+    return () => subscription?.remove?.();
   }, [backgrounded]);
 
   // ── Seed (snapshot + manifest) before the first paint ───────────────────
   React.useEffect(() => {
     if (!allowed || !appActive) {
       setSeed(null);
+      setMountError(null);
       return undefined;
     }
     let cancelled = false;
+    // A fresh seed always starts a fresh mount-attempt budget.
+    setMountAttempt(0);
     setStatus(STAGE_STATUS.HYDRATING);
     setSeedError(null);
+    setMountError(null);
     avatarStageActions.setStageStatus(STAGE_STATUS.HYDRATING, null);
 
     loadAvatarStageSeed(entityId)
@@ -197,11 +232,66 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
   React.useEffect(() => {
     if (!seed) return undefined;
 
+    let cancelled = false;
+    let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+    let retryHandle: ReturnType<typeof setTimeout> | null = null;
+
+    const clearMountTimers = () => {
+      if (timeoutHandle !== null) {
+        clearTimeout(timeoutHandle);
+        timeoutHandle = null;
+      }
+      if (retryHandle !== null) {
+        clearTimeout(retryHandle);
+        retryHandle = null;
+      }
+    };
+
+    // New attempt (initial mount or a retry): hydrate from the poster again.
+    setMountError(null);
+    setStatus(STAGE_STATUS.HYDRATING);
+    avatarStageActions.setStageStatus(STAGE_STATUS.HYDRATING, null);
+
+    /**
+     * One attempt failed: bounded retry with exponential backoff, then a
+     * visible failure state. Never retries without a limit.
+     */
+    const scheduleRetryOrFail = (reason: string) => {
+      if (cancelled || handleRef.current) return;
+      clearMountTimers();
+      const failedAttempt = mountAttempt + 1;
+      if (failedAttempt < MAX_MOUNT_ATTEMPTS) {
+        const delay = mountRetryDelayMs(mountAttempt);
+        log.warn(
+          `stage mount attempt ${failedAttempt}/${MAX_MOUNT_ATTEMPTS} failed (${reason}); ` +
+            `retrying in ${delay}ms`,
+        );
+        retryHandle = setTimeout(() => {
+          if (cancelled) return;
+          retryHandle = null;
+          setMountAttempt(previous => previous + 1);
+        }, delay);
+        return;
+      }
+      log.warn(
+        `stage mount failed after ${MAX_MOUNT_ATTEMPTS} attempts (${reason}); ` +
+          'keeping the poster and showing the unavailable state',
+      );
+      setMountError(reason);
+      setStatus(STAGE_STATUS.ERROR);
+      avatarStageActions.setStageStatus(STAGE_STATUS.ERROR, reason);
+    };
+    failAttemptRef.current = scheduleRetryOrFail;
+
     const bridge = createStageBridge({
       post: encoded => {
         webviewRef.current?.injectJavaScript(injectScriptForEnvelope(encoded));
       },
       onReady: () => {
+        if (cancelled || handleRef.current) return;
+        clearMountTimers();
+        failAttemptRef.current = null;
+        setMountError(null);
         setStatus(STAGE_STATUS.READY);
         avatarStageActions.setStageStatus(STAGE_STATUS.READY, null);
         const handle: StageHandle = {
@@ -243,18 +333,15 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
     });
     bridgeRef.current = bridge;
 
-    const timeout = setTimeout(() => {
-      if (handleRef.current) return;
-      log.warn(`stage did not report ready within ${MOUNT_TIMEOUT_MS}ms; keeping the poster`);
-      setStatus(STAGE_STATUS.ERROR);
-      avatarStageActions.setStageStatus(
-        STAGE_STATUS.ERROR,
-        'stage did not report ready',
-      );
-    }, MOUNT_TIMEOUT_MS);
+    timeoutHandle = setTimeout(
+      () => scheduleRetryOrFail(`stage did not report ready within ${MOUNT_TIMEOUT_MS}ms`),
+      MOUNT_TIMEOUT_MS,
+    );
 
     return () => {
-      clearTimeout(timeout);
+      cancelled = true;
+      if (failAttemptRef.current === scheduleRetryOrFail) failAttemptRef.current = null;
+      clearMountTimers();
       if (lipSyncUnregisterRef.current) {
         lipSyncUnregisterRef.current();
         lipSyncUnregisterRef.current = null;
@@ -265,13 +352,23 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
       }
       bridge.dispose();
       bridgeRef.current = null;
+      webviewRef.current = null;
       avatarStageActions.clearEntitySpeaking(entityId);
       avatarStageActions.setStageStatus(STAGE_STATUS.IDLE, null);
     };
-  }, [seed, entityId]);
+  }, [seed, entityId, mountAttempt]);
 
   const handleMessage = React.useCallback((event: WebViewMessageEvent) => {
-    bridgeRef.current?.handleMessage(event.nativeEvent.data);
+    const raw = event?.nativeEvent?.data;
+    // Dev-only stage console frames travel outside the bridge codec; consume
+    // them before the bridge sees them (release builds swallow + drop).
+    if (forwardStageConsoleFrame(raw)) return;
+    bridgeRef.current?.handleMessage(raw);
+  }, []);
+
+  const handleLoadError = React.useCallback((reason: string) => {
+    log.warn(`stage load error: ${reason}`);
+    failAttemptRef.current?.(reason);
   }, []);
 
   if (!allowed) return null;
@@ -280,6 +377,15 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
   const showPoster = status !== STAGE_STATUS.READY;
   const assetUri = stageAssetUri();
   const watermarked = isWatermarkedManifest(seed?.resolved ?? null);
+  const showFailure = status === STAGE_STATUS.ERROR && (seedError !== null || mountError !== null);
+  const injectedBeforeLoad = seed
+    ? [
+        buildStageConsoleScript(stageConsoleEnabled()),
+        buildStageInitScript(seed, transitionMs),
+      ]
+        .filter(Boolean)
+        .join('\n')
+    : '';
 
   return (
     <View style={[styles.container, style]} testID={testID}>
@@ -294,6 +400,7 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
 
       {seed && appActive ? (
         <WebView
+          key={`${entityId}:${mountAttempt}`}
           ref={webviewRef}
           testID={`${testID}-webview`}
           style={styles.webview}
@@ -313,18 +420,28 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
           bounces={false}
           overScrollMode="never"
           androidLayerType="hardware"
-          injectedJavaScriptBeforeContentLoaded={buildStageInitScript(seed, transitionMs)}
+          injectedJavaScriptBeforeContentLoaded={injectedBeforeLoad}
           onMessage={handleMessage}
           onError={(synthetic: any) => {
-            log.warn(`stage load error: ${synthetic.nativeEvent?.description ?? 'unknown'}`);
-            setStatus(STAGE_STATUS.ERROR);
+            const description = synthetic?.nativeEvent?.description ?? 'unknown';
+            handleLoadError(`stage load error: ${description}`);
           }}
-          onHttpError={() => setStatus(STAGE_STATUS.ERROR)}
+          onHttpError={(synthetic: any) => {
+            const statusCode = synthetic?.nativeEvent?.statusCode;
+            handleLoadError(`stage http error${statusCode ? ` ${statusCode}` : ''}`);
+          }}
         />
       ) : null}
 
-      {seedError && showPoster ? (
-        <View style={styles.errorOverlay} pointerEvents="none" testID={`${testID}-unavailable`} />
+      {showFailure ? (
+        <View
+          style={styles.errorOverlay}
+          pointerEvents="none"
+          accessibilityRole="text"
+          testID={`${testID}-unavailable`}
+        >
+          <Text style={styles.errorText}>{t('stage.unavailable')}</Text>
+        </View>
       ) : null}
 
       {watermarked ? (
@@ -354,7 +471,15 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     bottom: 0,
-    backgroundColor: 'transparent',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 24,
+    backgroundColor: 'rgba(10, 12, 20, 0.72)',
+  },
+  errorText: {
+    color: '#e5e7eb',
+    fontSize: 14,
+    fontWeight: '600',
   },
   watermarkBadge: {
     position: 'absolute',

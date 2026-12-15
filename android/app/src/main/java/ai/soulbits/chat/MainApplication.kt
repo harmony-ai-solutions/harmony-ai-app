@@ -11,6 +11,7 @@ import ai.soulbits.chat.backup.BackupPackage
 import ai.soulbits.chat.updates.ApkInstallPackage
 import ai.soulbits.chat.notifications.NotificationsPackage
 import ai.soulbits.chat.keepawake.KeepScreenOnPackage
+import ai.soulbits.chat.stageconsole.StageConsolePackage
 
 class MainApplication : Application(), ReactApplication {
 
@@ -33,6 +34,8 @@ class MainApplication : Application(), ReactApplication {
           add(NotificationsPackage())
           // Screen keep-awake while TTS test playback runs.
           add(KeepScreenOnPackage())
+          // Avatar stage WebView console → logcat (`StageConsole` tag, dev only).
+          add(StageConsolePackage())
         },
       // Explicitly gate dev support on OUR variant's BuildConfig. The RN 0.86
       // overload defaults this to ReactBuildConfig.DEBUG (the react-android

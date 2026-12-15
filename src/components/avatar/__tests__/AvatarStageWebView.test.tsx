@@ -15,10 +15,17 @@
  */
 
 import React from 'react';
+import { AppState, NativeModules } from 'react-native';
 import { render, fireEvent, act } from '@testing-library/react-native';
 
 jest.mock('../../../utils/logger', () => ({
   createLogger: () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }),
+}));
+
+jest.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (key: string) => key,
+  }),
 }));
 
 const mockLoadSeed = jest.fn();
@@ -28,13 +35,22 @@ jest.mock('../../../services/avatar/avatarService', () => ({
 
 import {
   AvatarStageWebView,
+  MAX_MOUNT_ATTEMPTS,
+  MOUNT_RETRY_BACKOFF_MS,
+  MOUNT_TIMEOUT_MS,
   buildStageInitScript,
+  mountRetryDelayMs,
   stageAssetUri,
 } from '../AvatarStageWebView';
 import type { AvatarStageSeed } from '../../../services/avatar/avatarService';
 import {
+  STAGE_CONSOLE_MARKER,
+  setStageConsoleEnabledForTests,
+} from '../../../services/avatar/stageConsole';
+import {
   avatarStageActions,
   resetAvatarStageStore,
+  STAGE_STATUS,
 } from '../../../store/avatarStageStore';
 
 const appearance = {
@@ -99,6 +115,8 @@ const withAppearances = (entityId: string) => {
 beforeEach(() => {
   jest.clearAllMocks();
   resetAvatarStageStore();
+  setStageConsoleEnabledForTests(null);
+  delete (NativeModules as Record<string, unknown>).StageConsole;
   mockLoadSeed.mockImplementation(async (entityId: string) => seed(entityId));
 });
 
@@ -302,5 +320,229 @@ describe('stage ready + handle registration', () => {
     });
     await act(async () => {});
     expect(view.getByTestId('avatar-stage-webview-webview')).toBeTruthy();
+  });
+});
+
+// ── Mount reliability (bounded retry + visible failure + cleanup) ──────────
+
+describe('mount reliability (fake timers)', () => {
+  const flushMicrotasks = async () => {
+    await act(async () => {});
+    await act(async () => {});
+  };
+  const advance = async (ms: number) => {
+    await act(async () => {
+      jest.advanceTimersByTime(ms);
+      await Promise.resolve();
+    });
+  };
+  const readyFrame = () =>
+    JSON.stringify({
+      v: 1,
+      type: 'stage/ready',
+      variant: 'sheet',
+      manifestId: 'avap-1',
+      transitionMs: 200,
+    });
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('the retry budget is defined and exponential', () => {
+    expect(MOUNT_TIMEOUT_MS).toBe(12_000);
+    expect(MAX_MOUNT_ATTEMPTS).toBe(3);
+    expect(MOUNT_RETRY_BACKOFF_MS).toBe(1_000);
+    expect(mountRetryDelayMs(0)).toBe(1_000);
+    expect(mountRetryDelayMs(1)).toBe(2_000);
+    expect(mountRetryDelayMs(-1)).toBe(1_000);
+  });
+
+  it('first mount ok: ready clears the watchdog and reports ready', async () => {
+    withAppearances('ent-1');
+    const view = await render(
+      <AvatarStageWebView entityId="ent-1" mode="side-by-side" posterUrl="https://p/x.png" />,
+    );
+    await flushMicrotasks();
+    expect(view.getByTestId('avatar-stage-webview-webview')).toBeTruthy();
+
+    await act(async () => {
+      fireEvent(view.getByTestId('avatar-stage-webview-webview'), 'message', {
+        nativeEvent: { data: readyFrame() },
+      });
+    });
+    expect(avatarStageActions.hasStageHandle('ent-1')).toBe(true);
+    expect(avatarStageActions.getState().stageStatus).toBe(STAGE_STATUS.READY);
+
+    // Past the first-mount budget: no retry, no failure, still ready.
+    await advance(MOUNT_TIMEOUT_MS + MOUNT_RETRY_BACKOFF_MS * 4);
+    expect(avatarStageActions.hasStageHandle('ent-1')).toBe(true);
+    expect(avatarStageActions.getState().stageStatus).toBe(STAGE_STATUS.READY);
+    expect(view.queryByTestId('avatar-stage-webview-unavailable')).toBeNull();
+    await act(async () => {
+      view.unmount();
+    });
+  });
+
+  it('timeout then success: retries with backoff and mounts on the next attempt', async () => {
+    withAppearances('ent-1');
+    const view = await render(
+      <AvatarStageWebView entityId="ent-1" mode="side-by-side" posterUrl="https://p/x.png" />,
+    );
+    await flushMicrotasks();
+
+    // First attempt times out: bounded retry is scheduled, failure not shown.
+    await advance(MOUNT_TIMEOUT_MS);
+    expect(avatarStageActions.getState().stageStatus).toBe(STAGE_STATUS.HYDRATING);
+    expect(view.queryByTestId('avatar-stage-webview-unavailable')).toBeNull();
+    expect(avatarStageActions.hasStageHandle('ent-1')).toBe(false);
+
+    // Still inside the backoff window: no retry yet.
+    await advance(MOUNT_RETRY_BACKOFF_MS - 1);
+    expect(avatarStageActions.getState().stageStatus).toBe(STAGE_STATUS.HYDRATING);
+    expect(view.queryByTestId('avatar-stage-webview-unavailable')).toBeNull();
+
+    // Backoff elapses: retry attempt starts, then reports ready.
+    await advance(1);
+    await flushMicrotasks();
+    expect(view.queryByTestId('avatar-stage-webview-unavailable')).toBeNull();
+    await act(async () => {
+      fireEvent(view.getByTestId('avatar-stage-webview-webview'), 'message', {
+        nativeEvent: { data: readyFrame() },
+      });
+    });
+    expect(avatarStageActions.hasStageHandle('ent-1')).toBe(true);
+    expect(avatarStageActions.getState().stageStatus).toBe(STAGE_STATUS.READY);
+
+    // The retry budget is finished once ready: no later timeout/failure.
+    await advance(MOUNT_TIMEOUT_MS * 2);
+    expect(avatarStageActions.getState().stageStatus).toBe(STAGE_STATUS.READY);
+    expect(view.queryByTestId('avatar-stage-webview-unavailable')).toBeNull();
+    await act(async () => {
+      view.unmount();
+    });
+  });
+
+  it('timeout until failure: stops at the bounded attempts and shows a visible failure', async () => {
+    withAppearances('ent-1');
+    const view = await render(
+      <AvatarStageWebView entityId="ent-1" mode="side-by-side" posterUrl="https://p/x.png" />,
+    );
+    await flushMicrotasks();
+
+    for (let attempt = 0; attempt < MAX_MOUNT_ATTEMPTS; attempt += 1) {
+      await advance(MOUNT_TIMEOUT_MS);
+      if (attempt < MAX_MOUNT_ATTEMPTS - 1) {
+        expect(avatarStageActions.getState().stageStatus).toBe(STAGE_STATUS.HYDRATING);
+        expect(view.queryByTestId('avatar-stage-webview-unavailable')).toBeNull();
+        await advance(mountRetryDelayMs(attempt));
+        await flushMicrotasks();
+      }
+    }
+
+    expect(avatarStageActions.getState().stageStatus).toBe(STAGE_STATUS.ERROR);
+    expect(avatarStageActions.hasStageHandle('ent-1')).toBe(false);
+    expect(view.getByTestId('avatar-stage-webview-unavailable')).toBeTruthy();
+    expect(view.getByTestId('avatar-stage-webview-poster')).toBeTruthy();
+
+    // No infinite retry loop: time keeps passing, state stays failed.
+    await advance(MOUNT_TIMEOUT_MS * 4 + MOUNT_RETRY_BACKOFF_MS * 16);
+    expect(avatarStageActions.getState().stageStatus).toBe(STAGE_STATUS.ERROR);
+    expect(avatarStageActions.hasStageHandle('ent-1')).toBe(false);
+    await act(async () => {
+      view.unmount();
+    });
+  });
+
+  it('removes listeners and timers cleanly on unmount', async () => {
+    const removeSpy = jest.fn();
+    const originalAdd = AppState.addEventListener;
+    (AppState as unknown as { addEventListener: unknown }).addEventListener = jest.fn(() => ({
+      remove: removeSpy,
+    }));
+    const clearSpy = jest.spyOn(globalThis, 'clearTimeout');
+    try {
+      const timersBefore = jest.getTimerCount();
+      withAppearances('ent-1');
+      const view = await render(
+        <AvatarStageWebView entityId="ent-1" mode="side-by-side" posterUrl="https://p/x.png" />,
+      );
+      await flushMicrotasks();
+      // The mount watchdog is armed.
+      expect(jest.getTimerCount()).toBeGreaterThan(timersBefore);
+      const clearsBeforeUnmount = clearSpy.mock.calls.length;
+
+      await act(async () => {
+        view.unmount();
+      });
+      expect(removeSpy).toHaveBeenCalled();
+      // The watchdog timer was cleared on teardown (not left to fire later).
+      expect(clearSpy.mock.calls.length).toBeGreaterThan(clearsBeforeUnmount);
+
+      // Nothing fires after teardown even if time advances.
+      await advance(MOUNT_TIMEOUT_MS + MOUNT_RETRY_BACKOFF_MS * 4);
+      expect(avatarStageActions.getState().stageStatus).toBe(STAGE_STATUS.IDLE);
+      expect(avatarStageActions.hasStageHandle('ent-1')).toBe(false);
+    } finally {
+      (AppState as unknown as { addEventListener: unknown }).addEventListener = originalAdd;
+      clearSpy.mockRestore();
+    }
+  });
+});
+
+// ── Stage console → native log seam (dev-build gating) ─────────────────────
+
+describe('stage console seam (gating)', () => {
+  it('injects the capture script in dev and forwards frames to StageConsole', async () => {
+    const log = jest.fn();
+    (NativeModules as Record<string, unknown>).StageConsole = { log };
+    setStageConsoleEnabledForTests(true);
+    withAppearances('ent-1');
+    const view = await render(<AvatarStageWebView entityId="ent-1" mode="side-by-side" />);
+    await act(async () => {});
+
+    const webview = view.getByTestId('avatar-stage-webview-webview');
+    expect(String(webview.props.injectedJavaScriptBeforeContentLoaded)).toContain(
+      STAGE_CONSOLE_MARKER,
+    );
+    await act(async () => {
+      fireEvent(webview, 'message', {
+        nativeEvent: {
+          data: `${STAGE_CONSOLE_MARKER}${JSON.stringify({ level: 'warn', message: 'stage says hi' })}`,
+        },
+      });
+    });
+    expect(log).toHaveBeenCalledWith('warn', 'stage says hi');
+    await act(async () => {
+      view.unmount();
+    });
+  });
+
+  it('production gate: injects nothing and drops frames without logging', async () => {
+    const log = jest.fn();
+    (NativeModules as Record<string, unknown>).StageConsole = { log };
+    setStageConsoleEnabledForTests(false);
+    withAppearances('ent-1');
+    const view = await render(<AvatarStageWebView entityId="ent-1" mode="side-by-side" />);
+    await act(async () => {});
+
+    const webview = view.getByTestId('avatar-stage-webview-webview');
+    expect(String(webview.props.injectedJavaScriptBeforeContentLoaded)).not.toContain(
+      STAGE_CONSOLE_MARKER,
+    );
+    await act(async () => {
+      fireEvent(webview, 'message', {
+        nativeEvent: {
+          data: `${STAGE_CONSOLE_MARKER}${JSON.stringify({ level: 'error', message: 'secret' })}`,
+        },
+      });
+    });
+    expect(log).not.toHaveBeenCalled();
+    await act(async () => {
+      view.unmount();
+    });
   });
 });
