@@ -348,6 +348,30 @@ describe('CharacterAppearancesScreen', () => {
     expect(free.props.accessibilityState.disabled).toBe(false);
   });
 
+  it('shows the library item description on the binding and in the picker', async () => {
+    primeLoads([appearance()], [
+      item({ description: 'Silver silk, moonlit hem' }),
+      item({ id: 'avli-2', name: 'Bramble', description: 'Autumn leaves' }),
+    ]);
+
+    const screen = await render(<CharacterAppearancesScreen />);
+    expect(await screen.findByTestId('appearance-description-avap-1')).toBeTruthy();
+    expect(screen.getByText('Silver silk, moonlit hem')).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('appearances-add'));
+    });
+    const pickerDescription = screen.getByTestId(
+      'appearance-picker-description-avli-2',
+    );
+    expect(pickerDescription.props.children).toBe('Autumn leaves');
+    // Descriptions wrap freely (no numberOfLines) for 200 % font scale.
+    expect(pickerDescription.props.numberOfLines).toBeUndefined();
+    expect(
+      screen.getByTestId('appearance-description-avap-1').props.numberOfLines,
+    ).toBeUndefined();
+  });
+
   it('opens the inline editor for a free item and blocks save on a long gate', async () => {
     primeLoads();
 

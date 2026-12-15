@@ -86,7 +86,15 @@
       "warnings": "Warnings",
       "close": "Close",
       "loading": "Loading manifest…",
-      "loadFailed": "Could not load the manifest: {{message}}"
+      "loadFailed": "Could not load the manifest: {{message}}",
+      "description": "Description",
+      "noDescription": "No description yet.",
+      "editDescription": "Edit description",
+      "cancelDescription": "Cancel",
+      "saveDescription": "Save description",
+      "savingDescription": "Saving…",
+      "descriptionSaved": "Description saved",
+      "descriptionSaveFailed": "Could not save the description: {{message}}"
     }
   },
   "import": {
@@ -148,6 +156,14 @@
       "unreadableBody": "The selected file could not be read, so the watermark check could not run. Remove it and choose the file again.",
       "unreadableBlocked": "An unreadable .riv file cannot be imported."
     }
+  },
+  "description": {
+    "label": "Description",
+    "placeholder": "A short description of this look (optional)",
+    "hint": "Optional. Plain text up to 500 characters, no line breaks or tabs.",
+    "errorTooLong": "The description must be 500 characters or fewer.",
+    "errorControlCharacters": "The description cannot contain line breaks or tabs.",
+    "errorInvalidUtf8": "The description contains invalid characters."
   },
   "reject": {
     "codes": {

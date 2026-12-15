@@ -58,6 +58,10 @@ import {
 } from '../../utils/avatarRejectCodes';
 import type { ImportFailure } from '../../utils/avatarRejectCodes';
 import {
+  descriptionErrorKey,
+  validateLibraryItemDescription,
+} from '../../utils/avatarDescription';
+import {
   assetIsWatermarked,
   importProvenance,
   isRiveFilename,
@@ -358,6 +362,7 @@ export const AvatarImportSheet: React.FC<AvatarImportSheetProps> = ({
 
   const [mode, setMode] = useState<'files' | 'bundle'>('files');
   const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
   const [variant, setVariant] = useState<string>('sheet');
   const [author, setAuthor] = useState('');
   const [licence, setLicence] = useState('');
@@ -378,6 +383,7 @@ export const AvatarImportSheet: React.FC<AvatarImportSheetProps> = ({
 
   const reset = useCallback(() => {
     setName('');
+    setDescription('');
     setVariant('sheet');
     setAuthor('');
     setLicence('');
@@ -485,6 +491,13 @@ export const AvatarImportSheet: React.FC<AvatarImportSheetProps> = ({
       setLocalError(t('import.needName'));
       return;
     }
+    const descriptionCheck = validateLibraryItemDescription(description);
+    if (!descriptionCheck.ok) {
+      setLocalError(
+        t(descriptionErrorKey(descriptionCheck.error) ?? 'description.errorInvalidUtf8'),
+      );
+      return;
+    }
     if (files.length === 0) {
       setLocalError(t('import.needFiles'));
       return;
@@ -511,6 +524,7 @@ export const AvatarImportSheet: React.FC<AvatarImportSheetProps> = ({
       );
       created = await createLibraryItem({
         name: name.trim(),
+        description: descriptionCheck.normalized,
         variant: variant as AvatarVariant,
         provenance,
       });
@@ -632,6 +646,24 @@ export const AvatarImportSheet: React.FC<AvatarImportSheetProps> = ({
               style={[styles.input, inputStyle(theme)]}
               testID="avatar-import-name"
             />
+
+            <FieldLabel label={t('description.label')} />
+            <TextInput
+              value={description}
+              onChangeText={setDescription}
+              placeholder={t('description.placeholder')}
+              placeholderTextColor={theme?.colors.text.muted}
+              editable={!busy}
+              style={[styles.input, inputStyle(theme)]}
+              testID="avatar-import-description"
+            />
+            <ThemedText
+              size={10}
+              variant="muted"
+              testID="avatar-import-description-hint"
+            >
+              {t('description.hint')}
+            </ThemedText>
 
             <FieldLabel label={t('import.variant')} />
             <View style={styles.chipRow}>
@@ -914,20 +946,65 @@ interface AvatarDetailSheetProps {
   item: AvatarLibraryItem | null;
   onClose: () => void;
   onDelete: (item: AvatarLibraryItem) => void;
+  /** Called after a description edit saves so the parent list stays in sync. */
+  onUpdated?: (item: AvatarLibraryItem) => void;
 }
 
 export const AvatarDetailSheet: React.FC<AvatarDetailSheetProps> = ({
   item,
   onClose,
   onDelete,
+  onUpdated,
 }) => {
   const { t } = useTranslation('avatar');
   const { theme } = useAppTheme();
   const [manifest, setManifest] = useState<ResolvedManifest | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [editingDescription, setEditingDescription] = useState(false);
+  const [descriptionDraft, setDescriptionDraft] = useState('');
+  const [descriptionError, setDescriptionError] = useState('');
+  const [savingDescription, setSavingDescription] = useState(false);
+  const [descriptionSaved, setDescriptionSaved] = useState(false);
 
   const itemId = item?.id ?? null;
+
+  useEffect(() => {
+    setEditingDescription(false);
+    setDescriptionDraft(item?.description ?? '');
+    setDescriptionError('');
+    setDescriptionSaved(false);
+    setSavingDescription(false);
+  }, [itemId, item?.description]);
+
+  const saveDescription = useCallback(async () => {
+    if (!itemId || savingDescription) return;
+    const check = validateLibraryItemDescription(descriptionDraft);
+    if (!check.ok) {
+      setDescriptionError(
+        t(descriptionErrorKey(check.error) ?? 'description.errorInvalidUtf8'),
+      );
+      return;
+    }
+    setSavingDescription(true);
+    setDescriptionError('');
+    try {
+      const updated = await updateLibraryItem(itemId, {
+        description: check.normalized,
+      });
+      setEditingDescription(false);
+      setDescriptionSaved(true);
+      onUpdated?.(updated);
+    } catch (err) {
+      setDescriptionError(
+        t('library.detail.descriptionSaveFailed', {
+          message: avatarErrorMessage(err),
+        }),
+      );
+    } finally {
+      setSavingDescription(false);
+    }
+  }, [itemId, descriptionDraft, savingDescription, t, onUpdated]);
 
   const loadManifest = useCallback(async () => {
     if (!itemId) {
@@ -1000,6 +1077,90 @@ export const AvatarDetailSheet: React.FC<AvatarDetailSheetProps> = ({
         {rightsUrl ? (
           <ThemedText size={11} variant="accent" numberOfLines={1}>
             {rightsUrl}
+          </ThemedText>
+        ) : null}
+
+        <FieldLabel label={t('library.detail.description')} />
+        <ThemedText
+          size={12}
+          variant={item.description ? 'primary' : 'muted'}
+          testID="avatar-detail-description"
+        >
+          {item.description || t('library.detail.noDescription')}
+        </ThemedText>
+        {editingDescription ? (
+          <>
+            <TextInput
+              value={descriptionDraft}
+              onChangeText={setDescriptionDraft}
+              placeholder={t('description.placeholder')}
+              placeholderTextColor={theme?.colors.text.muted}
+              editable={!savingDescription}
+              style={[styles.input, inputStyle(theme)]}
+              testID="avatar-detail-description-input"
+            />
+            <ThemedText
+              size={10}
+              variant="muted"
+              testID="avatar-detail-description-hint"
+            >
+              {t('description.hint')}
+            </ThemedText>
+            {descriptionError ? (
+              <ThemedText
+                size={11}
+                style={{ color: theme?.colors.status.error }}
+                testID="avatar-detail-description-error"
+              >
+                {descriptionError}
+              </ThemedText>
+            ) : null}
+            <View style={styles.sheetActions}>
+              <ThemedButton
+                label={t('library.detail.cancelDescription')}
+                variant="ghost"
+                onPress={() => {
+                  setEditingDescription(false);
+                  setDescriptionDraft(item.description ?? '');
+                  setDescriptionError('');
+                }}
+                disabled={savingDescription}
+                testID="avatar-detail-description-cancel"
+              />
+              <ThemedButton
+                label={
+                  savingDescription
+                    ? t('library.detail.savingDescription')
+                    : t('library.detail.saveDescription')
+                }
+                onPress={() => {
+                  void saveDescription();
+                }}
+                disabled={savingDescription}
+                testID="avatar-detail-description-save"
+              />
+            </View>
+          </>
+        ) : (
+          <ThemedButton
+            label={t('library.detail.editDescription')}
+            variant="outline"
+            onPress={() => {
+              setDescriptionDraft(item.description ?? '');
+              setDescriptionError('');
+              setDescriptionSaved(false);
+              setEditingDescription(true);
+            }}
+            testID="avatar-detail-edit-description"
+          />
+        )}
+        {descriptionSaved ? (
+          <ThemedText
+            size={11}
+            style={{ color: theme?.colors.status.success }}
+            testID="avatar-detail-description-saved"
+          >
+            {t('library.detail.descriptionSaved')}
           </ThemedText>
         ) : null}
 
@@ -1428,6 +1589,11 @@ export const AvatarLibraryScreen: React.FC = () => {
         item={detailItem}
         onClose={() => setDetailId(null)}
         onDelete={item => confirmDelete(item)}
+        onUpdated={updated => {
+          setItems(current =>
+            current.map(row => (row.id === updated.id ? updated : row)),
+          );
+        }}
       />
     </View>
   );

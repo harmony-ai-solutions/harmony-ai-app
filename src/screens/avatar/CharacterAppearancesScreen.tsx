@@ -529,6 +529,15 @@ export const AppearanceLibraryPicker: React.FC<
                       {' · '}
                       {t(`library.source.${provenanceSourceOf(item)}`)}
                     </ThemedText>
+                    {item.description ? (
+                      <ThemedText
+                        size={10}
+                        variant="secondary"
+                        testID={`appearance-picker-description-${item.id}`}
+                      >
+                        {item.description}
+                      </ThemedText>
+                    ) : null}
                     {isWatermarkedItem(item) ? (
                       <WatermarkBadge
                         testID={`appearance-picker-watermark-${item.id}`}
@@ -891,6 +900,15 @@ export const CharacterAppearancesScreen: React.FC = () => {
                   <ThemedText size={10} variant="muted" numberOfLines={1}>
                     {keySubsetLabel(appearance.expressionKeys, t)}
                   </ThemedText>
+                  {item?.description ? (
+                    <ThemedText
+                      size={10}
+                      variant="secondary"
+                      testID={`appearance-description-${appearance.id}`}
+                    >
+                      {item.description}
+                    </ThemedText>
+                  ) : null}
                   {item && isWatermarkedItem(item) ? (
                     <WatermarkBadge
                       testID={`appearance-watermark-${appearance.id}`}
@@ -1000,6 +1018,15 @@ export const CharacterAppearancesScreen: React.FC = () => {
                 <ThemedText size={10} variant="muted" numberOfLines={1}>
                   {itemsById.get(draft.libraryItemId)?.name ?? ''}
                 </ThemedText>
+                {itemsById.get(draft.libraryItemId)?.description ? (
+                  <ThemedText
+                    size={10}
+                    variant="secondary"
+                    testID="appearance-draft-description"
+                  >
+                    {itemsById.get(draft.libraryItemId)?.description}
+                  </ThemedText>
+                ) : null}
               </View>
             </View>
             <BindingEditor
