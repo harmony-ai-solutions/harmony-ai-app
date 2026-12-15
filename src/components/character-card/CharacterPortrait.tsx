@@ -12,6 +12,7 @@ import {
   Image,
   LayoutChangeEvent,
   NativeSyntheticEvent,
+  ImageStyle,
   StyleProp,
   StyleSheet,
   Text,
@@ -116,7 +117,7 @@ export const CharacterPortrait: React.FC<CharacterPortraitProps> = ({
   if (uri) {
     // Same `cover` geometry as CSS `object-position: center {anchor}%`:
     // scale to cover, centre horizontally, anchor vertically.
-    let cropStyle: ViewStyle | null = null;
+    let cropStyle: ImageStyle | null = null;
     if (resizeMode === 'cover' && boxSize && imageSize) {
       const scale = Math.max(
         boxSize.width / imageSize.width,
