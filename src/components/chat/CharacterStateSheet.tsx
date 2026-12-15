@@ -38,12 +38,13 @@ import { hapticLightPress } from '../../utils/haptics';
 import { createLogger } from '../../utils/logger';
 import { EmotionBars, emotionBandLabelKey, emotionScaleMax, getEmotionDisplay } from './EmotionBars';
 import { EmotionalCurrents } from './EmotionalCurrents';
+import { BondCard } from './BondCard';
 import { MemoriesTab } from './MemoriesTab';
 import { KnowledgeTab } from './KnowledgeTab';
 
 const log = createLogger('[CharacterStateSheet]');
 
-export type CharacterStateTab = 'state' | 'memories' | 'knowledge';
+export type CharacterStateTab = 'state' | 'bond' | 'memories' | 'knowledge';
 
 /** Engine budget for each derived vocal-expressiveness level. */
 const VOICE_BUDGETS: Record<string, { cues: number; tones: number }> = {
@@ -83,6 +84,8 @@ export interface CharacterStateSheetProps {
   onClose: () => void;
   /** Partner entity whose inner life is shown. */
   entityId: string | null;
+  /** The chat's own persona / partner entity for the Bond card (phase 8-5). */
+  partnerEntityId?: string | null;
   characterName: string;
   avatarUri?: string | null;
   emotion: EmotionState | null;
@@ -105,6 +108,7 @@ export const CharacterStateSheet: React.FC<CharacterStateSheetProps> = ({
   visible,
   onClose,
   entityId,
+  partnerEntityId,
   characterName,
   avatarUri,
   emotion,
@@ -153,6 +157,7 @@ export const CharacterStateSheet: React.FC<CharacterStateSheetProps> = ({
 
   const tabs: Array<{ key: CharacterStateTab; label: string }> = [
     { key: 'state', label: t('tabState') },
+    { key: 'bond', label: t('tabBond') },
     { key: 'memories', label: t('tabMemories') },
     { key: 'knowledge', label: t('tabKnowledge') },
   ];
@@ -417,6 +422,8 @@ export const CharacterStateSheet: React.FC<CharacterStateSheetProps> = ({
           {/* ── Active tab (lazy: only this one is mounted) ── */}
           {tab === 'state' ? (
             renderStateTab()
+          ) : tab === 'bond' ? (
+            <BondCard entityId={entityId} partnerEntityId={partnerEntityId} />
           ) : tab === 'memories' ? (
             <MemoriesTab entityId={entityId} />
           ) : (

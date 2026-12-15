@@ -70,6 +70,16 @@ jest.mock('../KnowledgeTab', () => {
   };
 });
 
+jest.mock('../BondCard', () => {
+  const React = require('react');
+  const { View } = require('react-native');
+  return {
+    __esModule: true,
+    BondCard: (props: Record<string, unknown>) =>
+      React.createElement(View, { testID: 'bond-card-mock', ...props }),
+  };
+});
+
 function buildState(): EmotionState {
   const state: any = {
     entity_id: 'ent-1',
@@ -304,6 +314,23 @@ describe('CharacterStateSheet', () => {
     await fireEvent.press(getByTestId('character-state-tab-knowledge'));
     expect(getByTestId('knowledge-tab-mock')).toBeTruthy();
     expect(queryByTestId('memories-tab-mock')).toBeNull();
+  });
+
+  it('mounts the Bond card lazily on the Bond tab with the partner entity id', async () => {
+    const { getByTestId, queryByTestId } = await renderSheet({
+      partnerEntityId: 'user-1',
+    });
+
+    expect(queryByTestId('bond-card-mock')).toBeNull();
+
+    await fireEvent.press(getByTestId('character-state-tab-bond'));
+    const card = getByTestId('bond-card-mock');
+    expect(card.props.entityId).toBe('ent-1');
+    expect(card.props.partnerEntityId).toBe('user-1');
+    expect(queryByTestId('emotion-bars')).toBeNull();
+
+    await fireEvent.press(getByTestId('character-state-tab-state'));
+    expect(queryByTestId('bond-card-mock')).toBeNull();
   });
 
   it('re-reads the vector when the State tab regains focus', async () => {

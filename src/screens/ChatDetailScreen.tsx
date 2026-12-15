@@ -65,6 +65,7 @@ import {
   resolveActiveOpening,
 } from '../components/chat/greetingPicker';
 import { CharacterStateSheet } from '../components/chat/CharacterStateSheet';
+import { RevealNote } from '../components/chat/RevealNote';
 import { ChatSettingsSheet } from '../components/chat/ChatSettingsSheet';
 import { getEmotionDisplay } from '../components/chat/EmotionBars';
 import { useEmotionState } from '../hooks/useEmotionState';
@@ -617,6 +618,18 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
   const [callTranscriptOpen, setCallTranscriptOpen] = useState(false);
   const chatInputBarRef = useRef<ChatInputBarHandle>(null);
   const avatarEntityId = chatEntityId ?? '';
+  // Phase 8-3/8-6 inline reveal note: present only when the last
+  // APPEARANCE_UPDATE carried a note; an update without one leaves it null.
+  const revealNote = useAvatarStageStore(state =>
+    chatEntityId ? state.revealNoteByEntity[chatEntityId] ?? null : null,
+  );
+
+  useEffect(
+    () => () => {
+      if (chatEntityId) avatarStageActions.clearEntityRevealNote(chatEntityId);
+    },
+    [chatEntityId],
+  );
 
   // Seed the appearance snapshot for the mode pill / split guard. Read-only:
   // a missing avatar endpoint is not fatal (the UI stays at zero appearances
@@ -1386,6 +1399,10 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
   useEffect(() => {
     const handleNewMessage = (receivedInteractionId: string) => {
       if (receivedInteractionId === currentInteractionIdRef.current) {
+        // A new turn begins: any reveal note from the previous reveal must not
+        // linger between messages (an APPEARANCE_UPDATE for THIS turn may set
+        // a fresh note right after the reply event).
+        if (chatEntityId) avatarStageActions.clearEntityRevealNote(chatEntityId);
         // Reload messages from database
         if (participantKey) {
           getRecentConversationMessages(
@@ -1521,7 +1538,7 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
       );
       EntitySessionService.off('session:stopped', handleSessionStopped);
     };
-  }, [routeInteractionId, ownEntityId, participantKey]);
+  }, [routeInteractionId, ownEntityId, participantKey, chatEntityId]);
 
   // D-35 — optimistic pending rows for this interaction. Seed from the service
   // (covers a session started before this screen mounted) and track updates.
@@ -4003,6 +4020,11 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
           renderItem={renderMessage}
           keyExtractor={item => item.id}
           contentContainerStyle={[styles.messageList, { flexGrow: 1 }]}
+          ListFooterComponent={
+            revealNote ? (
+              <RevealNote key={revealNote.id} note={revealNote.note} />
+            ) : null
+          }
           ListEmptyComponent={
             // In-flight first generation → preparing shimmer instead of the hint.
             greetingPreparing ? (
@@ -4305,6 +4327,7 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
         visible={stateSheetVisible}
         onClose={closeCharacterStateSheet}
         entityId={chatEntityId}
+        partnerEntityId={ownEntityId}
         characterName={headerName}
         avatarUri={partnerAvatar}
         emotion={emotionState}

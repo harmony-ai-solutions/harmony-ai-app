@@ -35,6 +35,7 @@ import {
   STAGE_LOCAL_EVENT_TYPE,
   fromEngineEvent,
   parseKeyList,
+  type AppearancePreview,
   type AppearanceUpdatePayload,
   type AvatarStateSnapshot,
   type CharacterAppearanceSync,
@@ -121,11 +122,60 @@ export function normalizeExpressionPayload(raw: unknown): CharacterExpressionPay
 }
 
 /**
+ * The engine-composed reveal note (`avatar/reveal_note.go`
+ * `AppearanceUpdateNote`): a localizable key, an English fallback text and the
+ * interpolation params (`name`, `design`). Present only when the character's
+ * reply did not mention the revealed outfit (phase 8-3 / 8-6).
+ */
+export interface AvatarRevealNote {
+  key: string;
+  text: string;
+  params: Record<string, string>;
+}
+
+/** Preview media a reveal may carry; `kind` names which medium won (8-2/8-3). */
+export interface AvatarAppearancePreview extends AppearancePreview {
+  kind?: 'poster' | 'generated';
+}
+
+/**
+ * `APPEARANCE_UPDATE` payload as the app and phase 8 engines emit it: the
+ * shared stage payload plus the optional reveal note and preview kind.
+ */
+export interface AvatarAppearanceUpdatePayload
+  extends Omit<AppearanceUpdatePayload, 'preview'> {
+  preview?: AvatarAppearancePreview;
+  note?: AvatarRevealNote;
+}
+
+function normalizeRevealNote(raw: unknown): AvatarRevealNote | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  const key = typeof record.key === 'string' ? record.key.trim() : '';
+  const text = typeof record.text === 'string' ? record.text.trim() : '';
+  if (key === '' && text === '') return null;
+  const params: Record<string, string> = {};
+  if (record.params && typeof record.params === 'object' && !Array.isArray(record.params)) {
+    for (const [name, value] of Object.entries(record.params as Record<string, unknown>)) {
+      if (typeof value === 'string') params[name] = value;
+    }
+  }
+  return { key, text, params };
+}
+
+/**
  * Validate an `APPEARANCE_UPDATE` payload. The type is defined by phase 1-4 and
  * emitted by phase 8; the two identity fields (`entity_id`, `appearance_id`)
  * are what make a hot-swap possible, so both are required.
+ *
+ * Phase 8 additive fields mirrored verbatim: `preview.kind`
+ * (`"poster"`/`"generated"`) and the optional `note`
+ * (`{key, text, params}`). A malformed note/preview is dropped rather than
+ * refusing the whole update — the appearance flip must still reach the stage.
  */
-export function normalizeAppearanceUpdatePayload(raw: unknown): AppearanceUpdatePayload | null {
+export function normalizeAppearanceUpdatePayload(
+  raw: unknown,
+): AvatarAppearanceUpdatePayload | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const record = raw as Record<string, unknown>;
   const entityId = typeof record.entity_id === 'string' ? record.entity_id.trim() : '';
@@ -133,7 +183,10 @@ export function normalizeAppearanceUpdatePayload(raw: unknown): AppearanceUpdate
     typeof record.appearance_id === 'string' ? record.appearance_id.trim() : '';
   if (entityId === '' || appearanceId === '') return null;
 
-  const payload: AppearanceUpdatePayload = { entity_id: entityId, appearance_id: appearanceId };
+  const payload: AvatarAppearanceUpdatePayload = {
+    entity_id: entityId,
+    appearance_id: appearanceId,
+  };
   if (typeof record.binding_id === 'string' && record.binding_id !== '') {
     payload.binding_id = record.binding_id;
   }
@@ -143,7 +196,10 @@ export function normalizeAppearanceUpdatePayload(raw: unknown): AppearanceUpdate
   const previewRaw = record.preview;
   if (previewRaw && typeof previewRaw === 'object' && !Array.isArray(previewRaw)) {
     const preview = previewRaw as Record<string, unknown>;
-    const next: NonNullable<AppearanceUpdatePayload['preview']> = {};
+    const next: AvatarAppearancePreview = {};
+    if (preview.kind === 'poster' || preview.kind === 'generated') {
+      next.kind = preview.kind;
+    }
     if (typeof preview.poster_url === 'string' && preview.poster_url !== '') {
       next.poster_url = preview.poster_url;
     }
@@ -152,6 +208,8 @@ export function normalizeAppearanceUpdatePayload(raw: unknown): AppearanceUpdate
     }
     if (Object.keys(next).length > 0) payload.preview = next;
   }
+  const note = normalizeRevealNote(record.note);
+  if (note) payload.note = note;
   return payload;
 }
 
@@ -272,7 +330,7 @@ export function expressionChipView(expression: unknown): {
 /** What the session should do with one engine event (pure decision). */
 export type AvatarEngineEventPlan =
   | { kind: 'expression'; payload: CharacterExpressionPayload; stageEvent: StageEvent }
-  | { kind: 'appearance'; payload: AppearanceUpdatePayload; stageEvent: StageEvent }
+  | { kind: 'appearance'; payload: AvatarAppearanceUpdatePayload; stageEvent: StageEvent }
   | { kind: 'expression-set'; stageEvent: StageEvent }
   | { kind: 'request-capabilities'; entityId: string }
   | { kind: 'presence-rejected'; entityId: string; pluginId: string; reason: string }

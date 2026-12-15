@@ -2463,6 +2463,14 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
         break;
 
       case 'appearance': {
+        // Phase 8-3/8-6: a reveal note rides on the update only when the
+        // character's reply did not mention the outfit; without one the chat
+        // shows no second line (and an earlier note is cleared).
+        avatarStageActions.setEntityRevealNote(
+          targetEntityId,
+          plan.payload.note ?? null,
+          plan.payload.appearance_id,
+        );
         avatarStageActions.dispatchStageEvent(targetEntityId, plan.stageEvent);
         // The engine repointed the binding: refresh the cached snapshot so the
         // mode pill's appearance count and the next mount agree with it.

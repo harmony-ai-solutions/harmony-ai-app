@@ -6,7 +6,8 @@
  *
  *   1. `AI_EXPRESSION_UPDATE` → store chip feed + a stage event on the
  *      dispatch seam (delivered to the registered handle);
- *   2. `APPEARANCE_UPDATE` → stage event + a FORCED snapshot refresh;
+ *   2. `APPEARANCE_UPDATE` → stage event + a FORCED snapshot refresh, and the
+ *      optional reveal note is stored (cleared when the update has none);
  *   3. `AVATAR_V1_REQUEST_CAPABILITIES` → the register answer on the DELIVERING
  *      socket, with plugin id `soulbits.app.ui`, and total SILENCE when the
  *      appearance declares the literal `"null"` key list;
@@ -289,6 +290,68 @@ describe('APPEARANCE_UPDATE', () => {
     expect(avatarStageActions.getState().activeAppearanceByEntity['claire']).toMatchObject({
       id: 'avap-2',
     });
+  });
+
+  it('records the reveal note when APPEARANCE_UPDATE carries one', async () => {
+    const { svc, charConn } = await startStartedSession();
+    avatarStageActions.setEntityAvatarState('claire', snapshotPayload());
+
+    await (svc as any).handleEntityEvent(
+      'claire',
+      {
+        event_id: 'evt-appearance-note',
+        event_type: 'APPEARANCE_UPDATE',
+        status: 'NEW',
+        payload: {
+          entity_id: 'claire',
+          appearance_id: 'avap-2',
+          reason: 'reveal',
+          note: {
+            key: 'reveal.changed_outfit',
+            text: 'Claire changed her outfit.',
+            params: { name: 'Claire', design: 'Moon Gown' },
+          },
+        },
+      },
+      charConn,
+    );
+
+    expect(avatarStageActions.revealNoteFor('claire')).toMatchObject({
+      appearanceId: 'avap-2',
+      note: {
+        key: 'reveal.changed_outfit',
+        text: 'Claire changed her outfit.',
+        params: { name: 'Claire', design: 'Moon Gown' },
+      },
+    });
+  });
+
+  it('clears the previous reveal note when APPEARANCE_UPDATE has none', async () => {
+    const { svc, charConn } = await startStartedSession();
+    avatarStageActions.setEntityAvatarState('claire', snapshotPayload());
+    avatarStageActions.setEntityRevealNote('claire', {
+      key: 'reveal.changed_outfit',
+      text: 'Claire changed her outfit.',
+      params: { name: 'Claire' },
+    });
+    expect(avatarStageActions.revealNoteFor('claire')).not.toBeNull();
+
+    await (svc as any).handleEntityEvent(
+      'claire',
+      {
+        event_id: 'evt-appearance-no-note',
+        event_type: 'APPEARANCE_UPDATE',
+        status: 'NEW',
+        payload: {
+          entity_id: 'claire',
+          appearance_id: 'avap-3',
+          reason: 'reveal',
+        },
+      },
+      charConn,
+    );
+
+    expect(avatarStageActions.revealNoteFor('claire')).toBeNull();
   });
 
   it('a failed refresh keeps the previous cache (no throw)', async () => {

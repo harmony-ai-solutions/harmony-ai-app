@@ -11,12 +11,16 @@
 
 import React from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { act, fireEvent, render } from '@testing-library/react-native';
+import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import { ChatDetailScreen } from '../ChatDetailScreen';
 import EntitySessionService from '../../services/EntitySessionService';
 import { getEmotionSnapshot } from '../../services/engine/repositories/emotion_state';
 import { buildEmotionSnapshot } from '../../hooks/__tests__/emotionStateFixtures';
 import { resetChatDisplayPrefsForTests } from '../../utils/chatDisplayPrefs';
+import {
+  avatarStageActions,
+  resetAvatarStageStore,
+} from '../../store/avatarStageStore';
 
 jest.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -369,6 +373,7 @@ describe('ChatDetailScreen — character state (Phase 5)', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     resetChatDisplayPrefsForTests();
+    resetAvatarStageStore();
     (EntitySessionService as any).getInteractionSession.mockReturnValue(null);
     getItemMock.mockResolvedValue(null);
     setItemMock.mockResolvedValue(undefined);
@@ -397,6 +402,62 @@ describe('ChatDetailScreen — character state (Phase 5)', () => {
     expect(getEmotionSnapshotMock).toHaveBeenCalledWith(partnerEntityId);
     // The engine-derived dyad reaches the State tab unchanged.
     expect(await findByTestId('emotional-currents')).toBeTruthy();
+  });
+
+  it('shows the inline reveal note when the engine attached one', async () => {
+    avatarStageActions.setEntityRevealNote(partnerEntityId, {
+      key: 'reveal.changed_outfit',
+      text: 'Iris changed her outfit.',
+      params: { name: 'Iris', design: 'Moon Gown' },
+    });
+
+    const { findByTestId } = await renderScreen();
+    expect(await findByTestId('chat-reveal-note')).toBeTruthy();
+    expect(await findByTestId('chat-reveal-note-text')).toBeTruthy();
+  });
+
+  it('shows no second line when the reveal carried no note', async () => {
+    const { queryByTestId, findByTestId } = await renderScreen();
+    // Wait for the screen to settle, then assert the note line is absent.
+    expect(await findByTestId('chat-entity-menu-button')).toBeTruthy();
+    expect(queryByTestId('chat-reveal-note')).toBeNull();
+  });
+
+  it('clears the reveal note when a new message arrives', async () => {
+    avatarStageActions.setEntityRevealNote(partnerEntityId, {
+      key: 'reveal.changed_outfit',
+      text: 'Iris changed her outfit.',
+      params: { name: 'Iris' },
+    });
+
+    const { findByTestId, queryByTestId } = await renderScreen();
+    expect(await findByTestId('chat-reveal-note')).toBeTruthy();
+
+    await act(async () => {
+      (EntitySessionService as any).emit('message:received', 'ix-test');
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(queryByTestId('chat-reveal-note')).toBeNull();
+    });
+    expect(avatarStageActions.revealNoteFor(partnerEntityId)).toBeNull();
+  });
+
+  it('clears the reveal note when the chat screen unmounts', async () => {
+    avatarStageActions.setEntityRevealNote(partnerEntityId, {
+      key: 'reveal.changed_outfit',
+      text: 'Iris changed her outfit.',
+      params: { name: 'Iris' },
+    });
+
+    const { findByTestId, unmount } = await renderScreen();
+    expect(await findByTestId('chat-reveal-note')).toBeTruthy();
+
+    await act(async () => {
+      await unmount();
+    });
+    expect(avatarStageActions.revealNoteFor(partnerEntityId)).toBeNull();
   });
 
   it('opens chat settings from the overflow menu and persists the toggle', async () => {

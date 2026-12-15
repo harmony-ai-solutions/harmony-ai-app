@@ -127,6 +127,65 @@ describe('payload normalization', () => {
     expect(normalizeAppearanceUpdatePayload({ appearance_id: 'a' })).toBeNull();
   });
 
+  it('keeps the reveal note and preview.kind, dropping malformed extras', () => {
+    const withNote = normalizeAppearanceUpdatePayload({
+      entity_id: 'ent-1',
+      appearance_id: 'avap-2',
+      reason: 'reveal',
+      preview: { kind: 'generated', generated_image_ref: 'img-1' },
+      note: {
+        key: ' reveal.changed_outfit ',
+        text: ' Mira changed her outfit. ',
+        params: { name: 'Mira', design: 'Moon Gown', junk: 4 },
+      },
+    });
+    expect(withNote).toEqual({
+      entity_id: 'ent-1',
+      appearance_id: 'avap-2',
+      reason: 'reveal',
+      preview: { kind: 'generated', generated_image_ref: 'img-1' },
+      note: {
+        key: 'reveal.changed_outfit',
+        text: 'Mira changed her outfit.',
+        params: { name: 'Mira', design: 'Moon Gown' },
+      },
+    });
+
+    // A poster preview kind is preserved too.
+    expect(
+      normalizeAppearanceUpdatePayload({
+        entity_id: 'ent-1',
+        appearance_id: 'avap-2',
+        preview: { kind: 'poster', poster_url: '/p.png' },
+      })?.preview,
+    ).toEqual({ kind: 'poster', poster_url: '/p.png' });
+
+    // An unknown preview kind is dropped while the rest of the preview stays.
+    expect(
+      normalizeAppearanceUpdatePayload({
+        entity_id: 'ent-1',
+        appearance_id: 'avap-2',
+        preview: { kind: 'bogus', poster_url: '/p.png' },
+      })?.preview,
+    ).toEqual({ poster_url: '/p.png' });
+
+    // A malformed/blank note is dropped — the appearance flip still passes.
+    const noNote = normalizeAppearanceUpdatePayload({
+      entity_id: 'ent-1',
+      appearance_id: 'avap-2',
+      note: { key: '  ', text: '', params: {} },
+    });
+    expect(noNote).toEqual({ entity_id: 'ent-1', appearance_id: 'avap-2' });
+    expect(noNote?.note).toBeUndefined();
+    expect(
+      normalizeAppearanceUpdatePayload({
+        entity_id: 'ent-1',
+        appearance_id: 'avap-2',
+        note: 'not-an-object',
+      }),
+    ).toEqual({ entity_id: 'ent-1', appearance_id: 'avap-2' });
+  });
+
   it('parses key lists, tolerating the literal "null" and raw arrays', () => {
     expect(keyListOf('[" joy ", "joy", "", 3, "anger"]')).toEqual(['joy', 'anger']);
     expect(keyListOf('null')).toEqual([]);

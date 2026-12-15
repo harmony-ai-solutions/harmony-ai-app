@@ -78,6 +78,26 @@ export interface AvatarSpeakingFrame {
   t: number;
 }
 
+/** The engine-composed reveal note carried on `APPEARANCE_UPDATE.note`. */
+export interface AvatarRevealNote {
+  key: string;
+  text: string;
+  params: Record<string, string>;
+}
+
+/**
+ * The chat's inline reveal note (phase 8-3/8-6). Emitted only when the
+ * character's reply did not mention the outfit; an `APPEARANCE_UPDATE` without
+ * a note clears it (no second line).
+ */
+export interface AvatarRevealNoteEntry {
+  id: string;
+  entityId: string;
+  appearanceId: string;
+  note: AvatarRevealNote;
+  at: number;
+}
+
 /** The whole store state (read-only for consumers). */
 export interface AvatarStageState {
   /** Per-entity stored preference (untrusted input, validated by the resolver). */
@@ -98,6 +118,8 @@ export interface AvatarStageState {
    * keeps its own copy in the WebView reducer.
    */
   expressionSetByEntity: Record<string, ExpressionSetPayload>;
+  /** Last reveal note from `APPEARANCE_UPDATE.note` per entity (transient). */
+  revealNoteByEntity: Record<string, AvatarRevealNoteEntry>;
   /** Host lip-sync mirror per entity (runtime only, never persisted). */
   speakingByEntity: Record<string, AvatarSpeakingFrame>;
   /** Lifecycle of the currently hosted stage. */
@@ -116,6 +138,7 @@ const INITIAL_STATE: AvatarStageState = {
   activeAppearanceByEntity: {},
   currentExpressionByEntity: {},
   expressionSetByEntity: {},
+  revealNoteByEntity: {},
   speakingByEntity: {},
   stageStatus: STAGE_STATUS.IDLE,
   stageError: null,
@@ -410,6 +433,57 @@ export const avatarStageActions = {
   /** The cached `EXPRESSION_SET` preload for an entity, or `null`. */
   expressionSetFor(entityId: string): ExpressionSetPayload | null {
     return state.expressionSetByEntity[entityId] ?? null;
+  },
+
+  /**
+   * Record (or clear) the reveal note from one `APPEARANCE_UPDATE`.
+   *
+   * `note: null` clears it — an update without a note must show no second line
+   * (and must not leave a stale note from an earlier reveal on screen).
+   */
+  setEntityRevealNote(
+    entityId: string,
+    note: AvatarRevealNote | null,
+    appearanceId = '',
+    at = Date.now(),
+  ): void {
+    if (typeof entityId !== 'string' || entityId === '') return;
+    const next = { ...state.revealNoteByEntity };
+    const key = typeof note?.key === 'string' ? note.key.trim() : '';
+    const text = typeof note?.text === 'string' ? note.text.trim() : '';
+    if (!note || (key === '' && text === '')) {
+      if (!(entityId in next)) return;
+      delete next[entityId];
+      setState({ revealNoteByEntity: next });
+      return;
+    }
+    const params: Record<string, string> = {};
+    if (note.params && typeof note.params === 'object') {
+      for (const [name, value] of Object.entries(note.params)) {
+        if (typeof value === 'string') params[name] = value;
+      }
+    }
+    next[entityId] = {
+      id: `${appearanceId}:${at}`,
+      entityId,
+      appearanceId,
+      note: { key, text, params },
+      at,
+    };
+    setState({ revealNoteByEntity: next });
+  },
+
+  /** The current reveal note for an entity, or `null`. */
+  revealNoteFor(entityId: string): AvatarRevealNoteEntry | null {
+    return state.revealNoteByEntity[entityId] ?? null;
+  },
+
+  /** Drop the reveal note for one entity (chat unmount / next send). */
+  clearEntityRevealNote(entityId: string): void {
+    if (!(entityId in state.revealNoteByEntity)) return;
+    const next = { ...state.revealNoteByEntity };
+    delete next[entityId];
+    setState({ revealNoteByEntity: next });
   },
 
   /**
