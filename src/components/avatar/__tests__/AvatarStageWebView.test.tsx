@@ -136,8 +136,11 @@ describe('init payload', () => {
   it('absolutizes the poster against the loopback base and carries the seed', () => {
     const script = buildStageInitScript(seed('ent-1'), 200);
     expect(script).toContain('window.__AVATAR_STAGE_INIT__ =');
+    expect(script).toContain('window.__avatarStageAcceptInit');
     const json = JSON.parse(
-      script.slice('window.__AVATAR_STAGE_INIT__ = '.length).replace(/;true;$/, ''),
+      script
+        .slice('window.__AVATAR_STAGE_INIT__ = '.length)
+        .replace(/;if \(typeof window\.__avatarStageAcceptInit[\s\S]*$/,''),
     );
     expect(json).toMatchObject({
       v: 1,
@@ -202,6 +205,14 @@ describe('lazy mount (zero-rendering guarantee)', () => {
     expect(webview.props.mediaPlaybackRequiresUserAction).toBe(false);
     // Bundled page URI (platform-specific: Android asset folder / iOS bundle).
     expect(webview.props.source.uri).toMatch(/(android_asset\/stage|StageAssets)\/index\.html$/);
+    // The init payload is injected both before load and as a post-load fallback
+    // (warm WebViews can execute the local page before the pre-load script lands).
+    expect(webview.props.injectedJavaScriptBeforeContentLoaded).toContain(
+      'window.__AVATAR_STAGE_INIT__ =',
+    );
+    expect(webview.props.injectedJavaScript).toBe(
+      webview.props.injectedJavaScriptBeforeContentLoaded,
+    );
   });
 
   it('a seed failure keeps the poster and never throws (fail-open)', async () => {

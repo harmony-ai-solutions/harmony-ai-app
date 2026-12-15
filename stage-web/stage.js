@@ -86,6 +86,7 @@ function stageAssetUrl(file) {
 let stage = null;
 let readySent = false;
 let bootFailed = false;
+let bootStarted = false;
 
 const now = () => Date.now();
 const hostClock = createHostClock({ now });
@@ -337,12 +338,17 @@ window.addEventListener('message', event => {
 });
 
 async function boot() {
+  if (stage || bootStarted) return;
   const init = window.__AVATAR_STAGE_INIT__;
   if (!init || typeof init !== 'object') {
-    console.warn('[avatar-stage] no init payload; stage not created');
-    bootFailed = true;
+    // The RN host injects the init payload before content load, but a warm
+    // WebView can execute this local page before that injection lands (the
+    // pre-load script is evaluated asynchronously on Android). Do not fail:
+    // the host also delivers the same payload after load through
+    // `window.__avatarStageAcceptInit`, which starts the boot from here.
     return;
   }
+  bootStarted = true;
   const root = document.getElementById('stage-root');
   if (!root) {
     bootFailed = true;
@@ -421,6 +427,28 @@ async function boot() {
     console.error('[avatar-stage] mount failed', error);
   }
 }
+
+/**
+ * Host → stage init delivery: the RN host injects the init payload before
+ * content load AND after page load (race fallback). If the page booted before
+ * the pre-load injection arrived, this starts the boot (idempotent); once a
+ * stage exists it behaves as a re-seed.
+ */
+window.__avatarStageAcceptInit = nextInit => {
+  if (!nextInit || typeof nextInit !== 'object') return;
+  window.__AVATAR_STAGE_INIT__ = nextInit;
+  if (stage) {
+    if (nextInit.snapshot && typeof nextInit.snapshot === 'object') {
+      stage.applySnapshot(nextInit.snapshot);
+    }
+    return;
+  }
+  if (bootStarted) return;
+  boot().catch(error => {
+    bootFailed = true;
+    console.error('[avatar-stage] boot failed', error);
+  });
+};
 
 /**
  * Host → stage control channel beyond envelopes: the RN host may inject an

@@ -137,6 +137,9 @@ export function buildStageConsoleScript(
       post('error', ['unhandled rejection: ' + described]);
     });
   }
+  try {
+    setTimeout(function () { post('log', ['[stage-console] installed']); }, 0);
+  } catch (e) {}
 })();true;`;
 }
 

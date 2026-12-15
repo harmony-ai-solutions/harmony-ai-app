@@ -51,6 +51,7 @@ import { createStageBridge, injectScriptForEnvelope, type StageBridge } from '..
 import {
   buildStageConsoleScript,
   forwardStageConsoleFrame,
+  logStageConsole,
   stageConsoleEnabled,
 } from '../../services/avatar/stageConsole';
 import { isLipSyncDriving, registerLipSyncStage } from '../../services/avatar/lipSyncApp';
@@ -111,7 +112,17 @@ export function buildStageInitScript(seed: AvatarStageSeed, transitionMs = 200):
     transitionMs,
   };
   const json = JSON.stringify(init).replace(/</g, '\\u003c');
-  return `window.__AVATAR_STAGE_INIT__ = ${json};true;`;
+  // Assign the payload and notify the page: before content load this is a
+  // plain assignment (stage.js has not run yet); when the same script runs as
+  // the post-load fallback (a warm WebView can load the local page before the
+  // Android pre-load injection is evaluated), `__avatarStageAcceptInit` starts
+  // the boot idempotently.
+  return (
+    `window.__AVATAR_STAGE_INIT__ = ${json};` +
+    `if (typeof window.__avatarStageAcceptInit === 'function') {` +
+    `try { window.__avatarStageAcceptInit(window.__AVATAR_STAGE_INIT__); } catch (e) {}` +
+    `}true;`
+  );
 }
 
 export interface AvatarStageWebViewProps {
@@ -251,6 +262,9 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
     setMountError(null);
     setStatus(STAGE_STATUS.HYDRATING);
     avatarStageActions.setStageStatus(STAGE_STATUS.HYDRATING, null);
+    if (stageConsoleEnabled()) {
+      logStageConsole('info', `stage mount attempt ${mountAttempt + 1}/${MAX_MOUNT_ATTEMPTS} for ${entityId}`);
+    }
 
     /**
      * One attempt failed: bounded retry with exponential backoff, then a
@@ -262,10 +276,11 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
       const failedAttempt = mountAttempt + 1;
       if (failedAttempt < MAX_MOUNT_ATTEMPTS) {
         const delay = mountRetryDelayMs(mountAttempt);
-        log.warn(
+        const retryMessage =
           `stage mount attempt ${failedAttempt}/${MAX_MOUNT_ATTEMPTS} failed (${reason}); ` +
-            `retrying in ${delay}ms`,
-        );
+          `retrying in ${delay}ms`;
+        log.warn(retryMessage);
+        if (stageConsoleEnabled()) logStageConsole('warn', retryMessage);
         retryHandle = setTimeout(() => {
           if (cancelled) return;
           retryHandle = null;
@@ -273,10 +288,11 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
         }, delay);
         return;
       }
-      log.warn(
+      const failMessage =
         `stage mount failed after ${MAX_MOUNT_ATTEMPTS} attempts (${reason}); ` +
-          'keeping the poster and showing the unavailable state',
-      );
+        'keeping the poster and showing the unavailable state';
+      log.warn(failMessage);
+      if (stageConsoleEnabled()) logStageConsole('error', failMessage);
       setMountError(reason);
       setStatus(STAGE_STATUS.ERROR);
       avatarStageActions.setStageStatus(STAGE_STATUS.ERROR, reason);
@@ -291,6 +307,7 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
         if (cancelled || handleRef.current) return;
         clearMountTimers();
         failAttemptRef.current = null;
+        if (stageConsoleEnabled()) logStageConsole('info', `stage ready for ${entityId}`);
         setMountError(null);
         setStatus(STAGE_STATUS.READY);
         avatarStageActions.setStageStatus(STAGE_STATUS.READY, null);
@@ -378,7 +395,7 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
   const assetUri = stageAssetUri();
   const watermarked = isWatermarkedManifest(seed?.resolved ?? null);
   const showFailure = status === STAGE_STATUS.ERROR && (seedError !== null || mountError !== null);
-  const injectedBeforeLoad = seed
+  const injectedStageScript = seed
     ? [
         buildStageConsoleScript(stageConsoleEnabled()),
         buildStageInitScript(seed, transitionMs),
@@ -420,7 +437,16 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
           bounces={false}
           overScrollMode="never"
           androidLayerType="hardware"
-          injectedJavaScriptBeforeContentLoaded={injectedBeforeLoad}
+          injectedJavaScriptBeforeContentLoaded={injectedStageScript}
+          // Post-load fallback for the same init payload: warm WebViews can
+          // finish the local page before the pre-load injection is evaluated.
+          injectedJavaScript={injectedStageScript}
+          onLoadStart={() => {
+            if (stageConsoleEnabled()) logStageConsole('info', 'stage webview load start');
+          }}
+          onLoadEnd={() => {
+            if (stageConsoleEnabled()) logStageConsole('info', 'stage webview load end');
+          }}
           onMessage={handleMessage}
           onError={(synthetic: any) => {
             const description = synthetic?.nativeEvent?.description ?? 'unknown';
