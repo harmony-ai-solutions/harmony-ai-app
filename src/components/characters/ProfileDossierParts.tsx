@@ -94,6 +94,7 @@ export const DossierPortraitCard: React.FC<DossierPortraitCardProps> = ({
           name={name}
           style={StyleSheet.absoluteFill}
           monogramSize={62}
+          cropAnchorY={0.12}
           testID={testID}
         />
 
@@ -199,8 +200,15 @@ export const SectionJumpStrip: React.FC<SectionJumpStripProps> = ({
       style={[
         styles.jumpStrip,
         {
-          backgroundColor: hexToRgba(base, 0.9),
-          borderBottomColor: 'rgba(255,255,255,0.06)',
+          // Fully opaque in BOTH themes so scrolled content never ghosts
+          // through behind the pills; a hairline edge separates it from content.
+          backgroundColor: base,
+          borderBottomColor: hexToRgba(theme.colors.text.primary, 0.12),
+          shadowColor: '#000',
+          shadowOffset: { width: 0, height: 2 },
+          shadowOpacity: 0.12,
+          shadowRadius: 4,
+          elevation: 3,
         },
       ]}
       testID={testID}
@@ -245,8 +253,8 @@ export const SectionJumpStrip: React.FC<SectionJumpStripProps> = ({
                   style={[
                     styles.jumpPill,
                     {
-                      backgroundColor: 'rgba(255,255,255,0.05)',
-                      borderColor: 'rgba(255,255,255,0.10)',
+                      backgroundColor: hexToRgba(theme.colors.text.primary, 0.06),
+                      borderColor: hexToRgba(theme.colors.text.primary, 0.14),
                       borderWidth: 1,
                     },
                   ]}

@@ -1544,19 +1544,29 @@ export const AIProfileScreen: React.FC = () => {
 
       {/* ── Bottom dock: pill Chat + round Favorite / Save ── */}
       {loaded && profile ? (
-        <LinearGradient
-          colors={[
-            'transparent',
-            hexToRgba(theme.colors.background.base, 0.86),
-            theme.colors.background.base,
+        <View
+          style={[
+            styles.dockShell,
+            { paddingBottom: 12 + safeBottom, backgroundColor: theme.colors.background.base },
           ]}
-          locations={[0, 0.34, 0.72]}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 0, y: 1 }}
-          style={[styles.dock, { paddingBottom: 12 + safeBottom }]}
           pointerEvents="box-none"
           testID="ai-profile-dock"
         >
+          {/* Short fade above the opaque dock so content melts into the base
+              colour instead of showing through behind the controls. */}
+          <LinearGradient
+            pointerEvents="none"
+            colors={[
+              hexToRgba(theme.colors.background.base, 0),
+              hexToRgba(theme.colors.background.base, 0.92),
+              theme.colors.background.base,
+            ]}
+            locations={[0, 0.82, 1]}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 0, y: 1 }}
+            style={styles.dockFade}
+          />
+          <View style={styles.dockRow}>
           <TouchableOpacity
             onPress={() => {
               hapticLightPress();
@@ -1600,6 +1610,10 @@ export const AIProfileScreen: React.FC = () => {
             activeOpacity={0.75}
             style={[
               styles.dockRound,
+              {
+                backgroundColor: theme.colors.background.elevated,
+                borderColor: hexToRgba(theme.colors.text.primary, 0.16),
+              },
               profileLiked && styles.dockRoundActive,
             ]}
             testID="ai-profile-like-button"
@@ -1633,6 +1647,10 @@ export const AIProfileScreen: React.FC = () => {
             activeOpacity={0.75}
             style={[
               styles.dockRound,
+              {
+                backgroundColor: theme.colors.background.elevated,
+                borderColor: hexToRgba(theme.colors.text.primary, 0.16),
+              },
               profileSaved && styles.dockRoundActive,
             ]}
             testID="ai-profile-save-button"
@@ -1646,7 +1664,8 @@ export const AIProfileScreen: React.FC = () => {
               color={profileSaved ? accent : theme.colors.text.secondary}
             />
           </TouchableOpacity>
-        </LinearGradient>
+          </View>
+        </View>
       ) : null}
 
       {/* ── Image comment sheet ── */}
@@ -1972,13 +1991,22 @@ const styles = StyleSheet.create({
     marginTop: 8,
   },
   // ── Bottom dock ──
-  dock: {
+  dockShell: {
     position: 'absolute',
     left: 0,
     right: 0,
     bottom: 0,
     zIndex: 12,
-    paddingTop: 16,
+  },
+  dockFade: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: -26,
+    height: 26,
+  },
+  dockRow: {
+    paddingTop: 14,
     paddingHorizontal: 16,
     flexDirection: 'row',
     alignItems: 'center',

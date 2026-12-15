@@ -7,9 +7,11 @@
  * magenta → indigo wash (~38 % over #161e35).
  */
 
-import React from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   Image,
+  LayoutChangeEvent,
+  NativeSyntheticEvent,
   StyleProp,
   StyleSheet,
   Text,
@@ -34,7 +36,17 @@ export interface CharacterPortraitProps {
   accessibilityLabel?: string;
   /** Decorative usage (parent already labels the card) — hides from a11y tree. */
   decorative?: boolean;
+  /**
+   * Vertical anchor of the `cover` crop, as a CSS `object-position` fraction
+   * (0 = top, 0.5 = centre, 1 = bottom). Portrait cards pass 0.12 so the top of
+   * the head / speech bubble stays in frame instead of being centre-cropped.
+   * When the image does not overflow vertically, or its natural size is not
+   * known yet, it simply fills the box with no offset.
+   */
+  cropAnchorY?: number;
 }
+
+type BoxSize = { width: number; height: number };
 
 const PLACEHOLDER_BASE = '#161e35';
 
@@ -48,9 +60,36 @@ export const CharacterPortrait: React.FC<CharacterPortraitProps> = ({
   testID,
   accessibilityLabel,
   decorative = false,
+  cropAnchorY = 0.5,
 }) => {
   const { theme } = useAppTheme();
   const { t } = useTranslation('characters');
+  const [boxSize, setBoxSize] = useState<BoxSize | null>(null);
+  const [imageSize, setImageSize] = useState<BoxSize | null>(null);
+
+  const handleLayout = useCallback((event: LayoutChangeEvent) => {
+    const { width, height } = event.nativeEvent.layout;
+    if (!(width > 0 && height > 0)) return;
+    setBoxSize(prev =>
+      prev && Math.abs(prev.width - width) < 0.5 && Math.abs(prev.height - height) < 0.5
+        ? prev
+        : { width, height },
+    );
+  }, []);
+
+  const handleImageLoad = useCallback(
+    (event: NativeSyntheticEvent<any>) => {
+      const source = event.nativeEvent?.source as { width?: number; height?: number } | undefined;
+      if (source && source.width && source.height) {
+        setImageSize(prev =>
+          prev && prev.width === source.width && prev.height === source.height
+            ? prev
+            : { width: source.width as number, height: source.height as number },
+        );
+      }
+    },
+    [],
+  );
 
   const accentPrimary = theme?.colors?.accent?.primary ?? '#b84fd0';
   const accentSecondary = theme?.colors?.accent?.secondary ?? '#4a5fcf';
@@ -75,12 +114,36 @@ export const CharacterPortrait: React.FC<CharacterPortraitProps> = ({
       };
 
   if (uri) {
+    // Same `cover` geometry as CSS `object-position: center {anchor}%`:
+    // scale to cover, centre horizontally, anchor vertically.
+    let cropStyle: ViewStyle | null = null;
+    if (resizeMode === 'cover' && boxSize && imageSize) {
+      const scale = Math.max(
+        boxSize.width / imageSize.width,
+        boxSize.height / imageSize.height,
+      );
+      const displayWidth = imageSize.width * scale;
+      const displayHeight = imageSize.height * scale;
+      const anchorY = Math.max(0, Math.min(1, cropAnchorY));
+      cropStyle = {
+        width: displayWidth,
+        height: displayHeight,
+        left: (boxSize.width - displayWidth) * 0.5,
+        top: (boxSize.height - displayHeight) * anchorY,
+      };
+    }
     return (
-      <View style={rootStyle} testID={testID} {...a11yProps}>
+      <View
+        style={rootStyle}
+        testID={testID}
+        onLayout={handleLayout}
+        {...a11yProps}
+      >
         <Image
           source={{ uri }}
-          style={styles.image}
-          resizeMode={resizeMode}
+          style={[styles.image, cropStyle]}
+          resizeMode={cropStyle ? 'stretch' : resizeMode}
+          onLoad={handleImageLoad}
         />
       </View>
     );
@@ -126,6 +189,9 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   image: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
     width: '100%',
     height: '100%',
   },
