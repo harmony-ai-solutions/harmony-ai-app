@@ -21,6 +21,7 @@ import {
   TextInput,
   TouchableOpacity,
   TouchableWithoutFeedback,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -33,6 +34,7 @@ import { ThemedText } from '../themed/ThemedText';
 import { TagChips } from '../character-card/TagChips';
 import { hexToRgba } from '../../utils/colorUtils';
 import { hapticLightPress } from '../../utils/haptics';
+import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
 
 export const TAG_FILTER_PANEL_STORAGE_KEY =
   '@soulbits_character_tag_filter_expanded';
@@ -88,6 +90,15 @@ export const TagFilterPanel: React.FC<TagFilterPanelProps> = ({
   const { theme } = useAppTheme();
   const { t } = useTranslation('characters');
   const { bottom: safeBottom } = useSafeAreaInsets();
+  // Android edge-to-edge: the Modal window does not resize for the IME, so the
+  // bottom sheet must lift itself above the keyboard or the search field and
+  // filtered rows disappear behind it.
+  const keyboardHeight = useKeyboardHeight();
+  const { height: windowHeight } = useWindowDimensions();
+  const sheetMaxHeight = Math.max(
+    240,
+    Math.min(windowHeight * 0.75, windowHeight - keyboardHeight - 80),
+  );
   const [expanded, setExpanded] = useState(false);
   const [sheetVisible, setSheetVisible] = useState(false);
   const [query, setQuery] = useState('');
@@ -280,7 +291,14 @@ export const TagFilterPanel: React.FC<TagFilterPanelProps> = ({
             <View style={StyleSheet.absoluteFill} />
           </TouchableWithoutFeedback>
           <View
-            style={[styles.sheet, { paddingBottom: safeBottom }]}
+            style={[
+              styles.sheet,
+              {
+                paddingBottom: safeBottom,
+                marginBottom: keyboardHeight,
+                maxHeight: sheetMaxHeight,
+              },
+            ]}
             testID="tag-filter-sheet"
           >
                 <LinearGradient
