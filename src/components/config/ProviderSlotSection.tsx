@@ -127,6 +127,7 @@ const CAPABILITY_TITLE_KEYS: Record<string, string> = {
   tts: 'voiceDesignCapability',
   vision: 'capabilityMultimodalVision',
   imagination: 'capabilityImageGeneration',
+  decision: 'decisionSlotTitle',
 };
 
 /**
@@ -194,6 +195,11 @@ export interface ProviderSlotSectionProps {
   cardTitle?: string;
   /** Single-card mode: right-hand badge text. */
   cardBadge?: string;
+  /** Single-card mode: optional explanatory hint below the header. */
+  cardHint?: string;
+  /** Single-card mode: content rendered at the bottom of the card body even
+   *  when no provider is selected (e.g. the decision slot's copy + checklist). */
+  supplementContent?: React.ReactNode;
   /** Adds a `Disabled` provider chip. */
   allowDisable?: boolean;
   /** Chip label override (default: `disabledPushToTalk`). */
@@ -433,6 +439,8 @@ export const ProviderSlotSection: React.FC<ProviderSlotSectionProps> = ({
   singleCard = false,
   cardTitle,
   cardBadge,
+  cardHint,
+  supplementContent,
   allowDisable = false,
   disableLabel,
   onDisableSlot,
@@ -542,6 +550,7 @@ export const ProviderSlotSection: React.FC<ProviderSlotSectionProps> = ({
         return (
           <TouchableOpacity
             key={`${slot}-${option.id}`}
+            testID={`provider-option-${slot}-${option.id}`}
             style={[
               styles.providerChip,
               {
@@ -659,6 +668,7 @@ export const ProviderSlotSection: React.FC<ProviderSlotSectionProps> = ({
   const modelLabelFor = (field: FieldDefinition): string => {
     if (modelModuleType === 'rag') return t('embeddingModel');
     if (modelModuleType === 'tts') return t('ttsModel');
+    if (modelModuleType === 'decision') return t('decisionSlotModel');
     if (modelModuleType === 'imagination' && state.providerType === 'comfyui') {
       return t('checkpointModel');
     }
@@ -1763,8 +1773,18 @@ export const ProviderSlotSection: React.FC<ProviderSlotSectionProps> = ({
       <ThemedCard elevated style={styles.section}>
         <SectionHeader title={cardTitle ?? capabilityTitle} right={renderCardBadge()} />
         <View style={styles.sectionContent}>
+          {cardHint ? (
+            <ThemedText size={12} variant="muted" testID={`slot-hint-${slot}`}>
+              {cardHint}
+            </ThemedText>
+          ) : null}
           {renderProviderBlock()}
           {state.providerType ? renderCapabilityContent() : null}
+          {supplementContent ? (
+            <View style={styles.supplementContent} testID={`slot-supplement-${slot}`}>
+              {supplementContent}
+            </View>
+          ) : null}
         </View>
       </ThemedCard>
     );
@@ -1811,6 +1831,7 @@ export const ProviderSlotSection: React.FC<ProviderSlotSectionProps> = ({
 const styles = StyleSheet.create({
   section: { padding: 0, overflow: 'hidden', marginBottom: 12 },
   sectionContent: { paddingHorizontal: 14, paddingBottom: 14, paddingTop: 2, gap: 10 },
+  supplementContent: { gap: 8, marginTop: 4 },
   fieldWrap: { marginBottom: 2 },
   fieldLabel: { marginBottom: 4 },
   fieldLabelInline: { marginBottom: 0, flexShrink: 1 },

@@ -48,7 +48,14 @@ beforeEach(async () => {
   (getSTTConfig as jest.Mock).mockReset().mockResolvedValue(null);
   (createBackendConfig as jest.Mock).mockReset().mockResolvedValue('b-new');
   (createCognitionConfig as jest.Mock).mockReset().mockResolvedValue('c-new');
+  (getCognitionConfig as jest.Mock).mockReset().mockResolvedValue(null);
+  (updateCognitionConfig as jest.Mock).mockReset().mockResolvedValue(undefined);
   (createTTSConfig as jest.Mock).mockReset().mockResolvedValue('t-new');
+  setAppVariantForTests('full');
+});
+
+afterEach(() => {
+  setAppVariantForTests(null);
 });
 
 /** Module type the mocked `useRoute` reports; reset per test. */
@@ -242,9 +249,12 @@ import {
   getSTTConfig,
   createBackendConfig,
   createCognitionConfig,
+  getCognitionConfig,
+  updateCognitionConfig,
   createTTSConfig,
 } from '../../../database/repositories';
 import { disablePersonaVoice } from '../../../services/voiceInput/personaVoice';
+import { setAppVariantForTests } from '../../../config/appVariant';
 import type { ProviderAccount } from '../../../database/models';
 
 const account = (over: Partial<ProviderAccount> & { id: string; type: string; name: string }): ProviderAccount => ({
@@ -724,6 +734,230 @@ describe('ModuleConfigEditScreen — STT 2-stage realtime pipeline (3-6)', () =>
     expect(utils.getByText('chunkWindow')).toBeTruthy();
     expect(utils.getByText('transitionOverlap')).toBeTruthy();
     expect(utils.getByText('maxSpeechChunks')).toBeTruthy();
+  });
+});
+
+describe('ModuleConfigEditScreen — cognition decision slot (DM-2)', () => {
+  const cognitionRow = (over: Record<string, unknown> = {}) => ({
+    id: 'cog-1',
+    name: 'Subconscious',
+    provider: 'opencodego',
+    provider_account_id: 'dg1',
+    capability_json: JSON.stringify({ model: 'deepseek-v4.1-flash' }),
+    max_cognition_events: 10,
+    generate_expressions: 1,
+    decision_provider: '',
+    decision_provider_account_id: null,
+    decision_capability_json: '{}',
+    decision_calls_json: '{}',
+    deleted_at: null,
+    ...over,
+  });
+
+  it('renders the optional decision slot with copy and saves the slot + call switch', async () => {
+    mockModuleType = 'cognition';
+    mockCatalog = {
+      opencodego: [{ id: 'jev-1.14', label: 'jev-1.14', capabilities: ['decision'] }],
+    };
+    (listAccounts as jest.Mock).mockResolvedValue([
+      account({ id: 'dg1', type: 'opencodego', name: 'Go' }),
+    ]);
+    const utils = await renderScreen();
+
+    // Heading, hint and the three copy sentences are rendered.
+    expect(utils.getByText('decisionSlotTitle')).toBeTruthy();
+    expect(utils.getByText('decisionSlotHint')).toBeTruthy();
+    expect(utils.getByText('decisionFallbackHint')).toBeTruthy();
+    expect(utils.getByText('decisionPrivacyNotice')).toBeTruthy();
+    expect(utils.getByText('decisionCostNotice')).toBeTruthy();
+    // Expression switch appears only once a decision provider is chosen.
+    expect(utils.queryByTestId('decision-call-expression')).toBeNull();
+
+    await fireEvent.press(utils.getByTestId('provider-option-provider-opencodego'));
+    await fireEvent.press(utils.getByTestId('provider-option-decision-opencodego'));
+
+    const callSwitch = await waitFor(() =>
+      utils.getByTestId('decision-call-expression'),
+    );
+    expect(callSwitch.props.value).toBe(true);
+    expect(utils.getByText('decisionCallsTitle')).toBeTruthy();
+    expect(utils.getByText('decisionCallExpression')).toBeTruthy();
+    // Hidden experimental call switches are not rendered yet.
+    expect(utils.queryByText('decisionCallEmotion')).toBeNull();
+    expect(utils.queryByText('decisionCallRecon')).toBeNull();
+    expect(utils.queryByText('decisionCallOutreach')).toBeNull();
+    // Decision model defaults to jev-1.14 and is the only capability field.
+    expect(utils.getByLabelText('decisionSlotModel')).toBeTruthy();
+
+    await fireEvent.changeText(utils.getByTestId('config-name-provider'), 'Subconscious');
+    await fireEvent.press(utils.getByLabelText('Save configuration'));
+
+    await waitFor(() => expect(createCognitionConfig).toHaveBeenCalledTimes(1));
+    const body = (createCognitionConfig as jest.Mock).mock.calls[0][0];
+    expect(body.provider).toBe('opencodego');
+    expect(body.decision_provider).toBe('opencodego');
+    expect(body.decision_provider_account_id).toBe('dg1');
+    expect(JSON.parse(body.decision_capability_json)).toEqual({ model: 'jev-1.14' });
+    expect(JSON.parse(body.decision_calls_json)).toEqual({ expression: true });
+    // No account secrets leak into the flat module config.
+    expect(JSON.stringify(body)).not.toContain('sk-');
+  });
+
+  it('unchecking the expression switch persists an explicit false', async () => {
+    mockModuleType = 'cognition';
+    (listAccounts as jest.Mock).mockResolvedValue([
+      account({ id: 'dg1', type: 'opencodego', name: 'Go' }),
+    ]);
+    const utils = await renderScreen();
+    await fireEvent.press(utils.getByTestId('provider-option-provider-opencodego'));
+    await fireEvent.press(utils.getByTestId('provider-option-decision-opencodego'));
+
+    const callSwitch = await waitFor(() =>
+      utils.getByTestId('decision-call-expression'),
+    );
+    await fireEvent(callSwitch, 'valueChange', false);
+    await fireEvent.changeText(utils.getByTestId('config-name-provider'), 'Subconscious');
+    await fireEvent.press(utils.getByLabelText('Save configuration'));
+
+    await waitFor(() => expect(createCognitionConfig).toHaveBeenCalledTimes(1));
+    const body = (createCognitionConfig as jest.Mock).mock.calls[0][0];
+    expect(JSON.parse(body.decision_calls_json)).toEqual({ expression: false });
+  });
+
+  it('leaves an empty decision slot valid on save', async () => {
+    mockModuleType = 'cognition';
+    const utils = await renderScreen();
+    await fireEvent.press(utils.getByTestId('provider-option-provider-opencodego'));
+    await fireEvent.changeText(utils.getByTestId('config-name-provider'), 'Subconscious');
+    await fireEvent.press(utils.getByLabelText('Save configuration'));
+
+    await waitFor(() => expect(createCognitionConfig).toHaveBeenCalledTimes(1));
+    const body = (createCognitionConfig as jest.Mock).mock.calls[0][0];
+    expect(body.decision_provider).toBe('');
+    expect(body.decision_provider_account_id).toBeNull();
+    expect(body.decision_capability_json).toBe('{}');
+    expect(body.decision_calls_json).toBe('{}');
+  });
+
+  it('edit mode defaults untouched calls to expression true and loads the saved model', async () => {
+    mockModuleType = 'cognition';
+    mockConfigId = 'cog-1';
+    (listAccounts as jest.Mock).mockResolvedValue([
+      account({ id: 'dg1', type: 'opencodego', name: 'Go' }),
+    ]);
+    (getCognitionConfig as jest.Mock).mockResolvedValue(
+      cognitionRow({
+        decision_provider: 'opencodego',
+        decision_provider_account_id: 'dg1',
+        decision_capability_json: JSON.stringify({ model: 'jev-1.14' }),
+        decision_calls_json: '{}',
+      }),
+    );
+
+    const utils = await renderScreen();
+    const callSwitch = await waitFor(() =>
+      utils.getByTestId('decision-call-expression'),
+    );
+    expect(callSwitch.props.value).toBe(true);
+
+    await fireEvent.press(utils.getByLabelText('Save configuration'));
+    await waitFor(() => expect(updateCognitionConfig).toHaveBeenCalledTimes(1));
+    const body = (updateCognitionConfig as jest.Mock).mock.calls[0][0];
+    expect(body.id).toBe('cog-1');
+    expect(body.decision_provider).toBe('opencodego');
+    expect(JSON.parse(body.decision_capability_json)).toEqual({ model: 'jev-1.14' });
+    expect(JSON.parse(body.decision_calls_json)).toEqual({ expression: true });
+  });
+
+  it('clearing the decision provider via Off gives the empty state and clears the slot', async () => {
+    mockModuleType = 'cognition';
+    mockConfigId = 'cog-1';
+    (listAccounts as jest.Mock).mockResolvedValue([
+      account({ id: 'dg1', type: 'opencodego', name: 'Go' }),
+    ]);
+    (getCognitionConfig as jest.Mock).mockResolvedValue(
+      cognitionRow({
+        decision_provider: 'opencodego',
+        decision_provider_account_id: 'dg1',
+        decision_capability_json: JSON.stringify({ model: 'jev-1.14' }),
+        decision_calls_json: JSON.stringify({ expression: false }),
+      }),
+    );
+
+    const utils = await renderScreen();
+    await waitFor(() => expect(utils.getByTestId('decision-call-expression')).toBeTruthy());
+    await fireEvent.press(utils.getByTestId('provider-disabled-decision'));
+
+    // Empty state: no capability model field and no call switch.
+    await waitFor(() => expect(utils.queryByTestId('decision-call-expression')).toBeNull());
+    expect(utils.queryByLabelText('decisionSlotModel')).toBeNull();
+
+    await fireEvent.press(utils.getByLabelText('Save configuration'));
+    await waitFor(() => expect(updateCognitionConfig).toHaveBeenCalledTimes(1));
+    const body = (updateCognitionConfig as jest.Mock).mock.calls[0][0];
+    expect(body.decision_provider).toBe('');
+    expect(body.decision_provider_account_id).toBeNull();
+    expect(body.decision_capability_json).toBe('{}');
+    expect(body.decision_calls_json).toBe('{}');
+  });
+
+  it('associates a persisted legacy "disabled" decision provider with the empty state', async () => {
+    mockModuleType = 'cognition';
+    mockConfigId = 'cog-1';
+    (getCognitionConfig as jest.Mock).mockResolvedValue(
+      cognitionRow({
+        decision_provider: 'disabled',
+        decision_provider_account_id: null,
+        decision_capability_json: '{}',
+        decision_calls_json: '{}',
+      }),
+    );
+
+    const utils = await renderScreen();
+    await waitFor(() => expect(utils.getByText('decisionSlotTitle')).toBeTruthy());
+    expect(utils.queryByTestId('decision-call-expression')).toBeNull();
+    expect(utils.queryByLabelText('decisionSlotModel')).toBeNull();
+  });
+
+  it('hides the decision slot in the store variant (no decision provider option)', async () => {
+    mockModuleType = 'cognition';
+    setAppVariantForTests('store');
+    const utils = await render(<ModuleConfigEditScreen />);
+    await waitFor(() => expect(utils.getByText('Soulbits Cloud')).toBeTruthy());
+
+    expect(utils.queryByText('decisionSlotTitle')).toBeNull();
+    expect(utils.queryByTestId('provider-option-decision-opencodego')).toBeNull();
+
+    await fireEvent.press(utils.getByTestId('provider-option-provider-soulbitscloud'));
+    await fireEvent.changeText(utils.getByTestId('config-name-provider'), 'Cloud cog');
+    await fireEvent.press(utils.getByLabelText('Save configuration'));
+
+    await waitFor(() => expect(createCognitionConfig).toHaveBeenCalledTimes(1));
+    const body = (createCognitionConfig as jest.Mock).mock.calls[0][0];
+    expect(body.provider).toBe('soulbitscloud');
+    expect(body.decision_provider).toBe('');
+    expect(body.decision_provider_account_id).toBeNull();
+    expect(body.decision_capability_json).toBe('{}');
+    expect(body.decision_calls_json).toBe('{}');
+  });
+
+  it('offers only decision-tagged catalog rows in the decision model picker', async () => {
+    mockModuleType = 'cognition';
+    mockCatalog = {
+      opencodego: [
+        { id: 'jev-1.14', label: 'jev-1.14', capabilities: ['decision'] },
+        { id: 'deepseek-v4.1-flash', label: 'deepseek-v4.1-flash', capabilities: ['chat'] },
+      ],
+    };
+    const utils = await renderScreen();
+    await fireEvent.press(utils.getByTestId('provider-option-decision-opencodego'));
+
+    const modelSelect = await waitFor(() => utils.getByLabelText('decisionSlotModel'));
+    await fireEvent.press(modelSelect);
+    await waitFor(() => expect(utils.getAllByText('jev-1.14').length).toBeGreaterThan(0));
+    expect(utils.getByText('modelCustom')).toBeTruthy();
+    // The chat model is filtered out of the decision picker.
+    expect(utils.queryByText('deepseek-v4.1-flash')).toBeNull();
   });
 });
 

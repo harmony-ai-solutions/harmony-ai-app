@@ -31,7 +31,9 @@ reused, while per-use tuning lives on the module config.
   retired per-type `provider_config_*` surface.
 - **Overlays** are the `capability_json` blob on each module config. Module
   configs reference their credential by `provider_account_id` (STT carries a
-  pair: `transcription_provider_account_id` + `vad_provider_account_id`).
+  pair: `transcription_provider_account_id` + `vad_provider_account_id`;
+  cognition carries an optional second slot referenced by
+  `decision_provider_account_id`).
 - **The catalog** is served by the engine and consumed through
   `useProviderCapabilityCatalog` — a failed/unreachable fetch degrades to the
   bundled fallback so the pickers still render.
@@ -53,8 +55,9 @@ only (never TTS, STT, VAD or Imagination):
 `opencodego`'s account is a required **OpenCode Console key** plus an optional
 `base_url` service-root override (empty = `https://opencode.ai/inference/go`;
 the chat, models and embeddings paths derive from it). The same account is
-reused by the chat modules and RAG, where the capability model id maps to the
-embedding model and defaults to `qwen3-embedding-8b`. The stable
+reused by the chat modules, RAG (where the capability model id maps to the
+embedding model and defaults to `qwen3-embedding-8b`) and the cognition
+decision slot (`decision` capability, model defaults to `jev-1.14`). The stable
 `x-opencode-session` header and the self-identifying User-Agent are
 engine-owned, so the app carries no auth-style/fingerprint fields for it.
 
@@ -162,6 +165,32 @@ and `providerFieldSchemas.ts` (capability-only fields).
   transcription client (incl. `soulvoice` and the experimental `ollama`),
   while **VAD offers only `soulbitscloud` + `soulvoice`** — the two providers
   with real VAD clients (`STT_SLOT_PROVIDER_OPTIONS`).
+- **Cognition decision dual-slot** — the Cognition module may add an optional
+  second provider slot for a **decision model** (`DECISION_PROVIDERS` /
+  `COGNITION_DECISION_PROVIDER_OPTIONS`; `opencodego` today, `jev-1.14` by
+  default). It is a `Provider → Account → Capability` card below the main
+  cognition LLM card with a model-only capability scope (`decision` tag; chat
+  pickers exclude decision rows and decision models exclude chat rows), an
+  `Off (use the chat model)` / `"disabled"` empty state, and a per-call
+  **Use the decision model for** switch. Today only the **expression selection
+  (face + stance) and reveal choice** switch is shown, default on; the stored
+  `decision_calls_json` shape already carries `emotion`/`recon`/`outreach`
+  flags so their switches land without a data migration. The card carries the
+  fallback sentence (*the chat model answers as usual*), the privacy notice
+  (*these calls send the conversation's context to the provider chosen here*)
+  and the cost notice (*decision models are billed per use on OpenCode Go, at
+  list price*). A store build filters the decision provider list to Soulbits
+  Cloud (none today) and hides the slot; cognition configs wired to a non-cloud
+  decision provider are filtered/locked like STT's slots. The engine wire shape
+  is the nested `decision` object (`provider`, `provider_account_id`,
+  `capability_json`, `calls`) introduced in management contract **1.17.0**,
+  mapped by `repositories/modules.ts` to the flat `decision_provider`,
+  `decision_provider_account_id`, `decision_capability_json` and
+  `decision_calls_json` columns (`CognitionConfig`); an empty slot omits the
+  nested object and a configured slot with untouched calls sends
+  `{expression: true}`. Deleting an account a decision slot references is
+  refused (409) and `isAccountInUse` counts decision account references.
+  Seeding leaves the decision slot off/empty (no automatic decision account).
 
 ## Sampling presets
 

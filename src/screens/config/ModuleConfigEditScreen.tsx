@@ -61,10 +61,13 @@ import {
   validateNumericFields,
 } from '../../utils/numericField';
 import {
+  COGNITION_DECISION_PROVIDER_OPTIONS,
   MODULE_TYPES,
   ModuleTypeConfig,
   ProviderOption,
   STT_SLOT_PROVIDER_OPTIONS,
+  parseDecisionCallsJson,
+  serializeDecisionCallsJson,
 } from '../../constants/moduleConfiguration';
 import { MODULE_DEFAULTS, PROVIDER_DEFAULTS } from '../../constants/moduleDefaults';
 import {
@@ -180,6 +183,8 @@ interface SlotDef {
   accountField: string;
   capabilityField: string;
   modelModuleType: string;
+  /** Optional slot: an empty provider is valid and skipped on save. */
+  optional?: boolean;
 }
 
 const MODULE_REPOSITORIES: Record<string, {
@@ -235,11 +240,15 @@ export const ModuleConfigEditScreen: React.FC = () => {
   const { moduleType, configId, entityId } = route.params;
   const isCreate = !configId;
   const isSTT = moduleType === 'stt';
+  const isCognition = moduleType === 'cognition';
 
   // Module config fields (name + module-specific scalars).
   const [formValues, setFormValues] = useState<Record<string, any>>({
     name: '',
   });
+
+  // Cognition decision slot per-call flags (persisted as decision_calls_json).
+  const [decisionCalls, setDecisionCalls] = useState<Record<string, boolean>>({});
 
   // Per-slot provider state (provider type + account FK + capability overlay).
   const [slots, setSlots] = useState<Record<string, SlotState>>({});
@@ -287,32 +296,60 @@ export const ModuleConfigEditScreen: React.FC = () => {
               modelModuleType: 'vad',
             },
           ]
-        : [
-            {
-              slot: 'provider',
-              label: '',
-              providerField: 'provider',
-              accountField: 'provider_account_id',
-              capabilityField: 'capability_json',
-              modelModuleType: moduleType,
-            },
-          ],
-    [isSTT, moduleType],
+        : isCognition
+          ? [
+              {
+                slot: 'provider',
+                label: '',
+                providerField: 'provider',
+                accountField: 'provider_account_id',
+                capabilityField: 'capability_json',
+                modelModuleType: moduleType,
+              },
+              {
+                slot: 'decision',
+                label: '',
+                providerField: 'decision_provider',
+                accountField: 'decision_provider_account_id',
+                capabilityField: 'decision_capability_json',
+                modelModuleType: 'decision',
+                optional: true,
+              },
+            ]
+          : [
+              {
+                slot: 'provider',
+                label: '',
+                providerField: 'provider',
+                accountField: 'provider_account_id',
+                capabilityField: 'capability_json',
+                modelModuleType: moduleType,
+              },
+            ],
+    [isSTT, isCognition, moduleType],
   );
 
   const providerOptions = useMemo(() => getAvailableProviders(moduleType), [moduleType]);
+  const decisionProviderOptions = useMemo(
+    () => (isCognition ? filterAvailableProviders(COGNITION_DECISION_PROVIDER_OPTIONS) : []),
+    [isCognition],
+  );
 
   // Per-slot provider lists (provider-registry 6-5 step 2): STT's transcription
   // and VAD slots each carry their own option list (scoped to the engine clients
-  // that implement the capability); every other module uses the module list.
+  // that implement the capability); cognition's optional decision slot offers
+  // only decision-capable providers; every other slot uses the module list.
   const providerOptionsForSlot = useCallback(
     (slot: string): ProviderOption[] => {
       if (isSTT && (slot === 'transcription' || slot === 'vad')) {
         return filterAvailableProviders(STT_SLOT_PROVIDER_OPTIONS[slot]);
       }
+      if (isCognition && slot === 'decision') {
+        return decisionProviderOptions;
+      }
       return providerOptions;
     },
-    [isSTT, providerOptions],
+    [isSTT, isCognition, providerOptions, decisionProviderOptions],
   );
 
   // Restore the persisted Simple/Advanced preference.
@@ -390,12 +427,16 @@ export const ModuleConfigEditScreen: React.FC = () => {
       const nextSlots: Record<string, SlotState> = {};
       const nextExplicit: Record<string, Record<string, boolean>> = {};
       for (const def of slotDefs) {
-        nextSlots[def.slot] = emptySlotFor(storeProvider, def.modelModuleType);
+        // The optional decision slot always starts off/empty (store builds offer
+        // no decision provider at all).
+        const seedProvider = def.slot === 'decision' ? '' : storeProvider;
+        nextSlots[def.slot] = emptySlotFor(seedProvider, def.modelModuleType);
         nextExplicit[def.slot] = {};
       }
       setFormValues({ ...defaults, name: '' });
       setSlots(nextSlots);
       setExplicitFields(nextExplicit);
+      setDecisionCalls({});
       setLoading(false);
       return;
     }
@@ -469,6 +510,10 @@ export const ModuleConfigEditScreen: React.FC = () => {
                 'provider',
                 'provider_account_id',
                 'capability_json',
+                'decision_provider',
+                'decision_provider_account_id',
+                'decision_capability_json',
+                'decision_calls_json',
                 'deleted_at',
               ].includes(k)
           )
@@ -479,13 +524,45 @@ export const ModuleConfigEditScreen: React.FC = () => {
         );
         const moduleRepair = sanitizeNumericValues(moduleFieldDefs, moduleFields);
         setFormValues({ name: config.name, ...moduleRepair.values });
-        setSlots({ [def.slot]: { providerType, accountId, capability } });
-        setExplicitFields({
+        const nextSlots: Record<string, SlotState> = {
+          [def.slot]: { providerType, accountId, capability },
+        };
+        const nextExplicit: Record<string, Record<string, boolean>> = {
           [def.slot]: {
             ...explicitKeysFromPersisted(providerType, capability),
             ...Object.fromEntries(changed.map((k) => [k, true])),
           },
-        });
+        };
+        if (isCognition) {
+          const decisionDef = slotDefs.find((d) => d.slot === 'decision');
+          if (decisionDef) {
+            const rawDecisionProvider = String(config.decision_provider ?? '');
+            const decisionProvider =
+              rawDecisionProvider === 'disabled' ? '' : rawDecisionProvider;
+            if (decisionProvider) {
+              const decisionAccountId = config.decision_provider_account_id ?? null;
+              const loadedDecision = parseCapability(config.decision_capability_json);
+              const { capability: decisionCap, changed: decisionChanged } =
+                sanitizeLoadedCapability(decisionProvider, 'decision', loadedDecision);
+              nextSlots.decision = {
+                providerType: decisionProvider,
+                accountId: decisionAccountId,
+                capability: decisionCap,
+              };
+              nextExplicit.decision = {
+                ...explicitKeysFromPersisted(decisionProvider, decisionCap),
+                ...Object.fromEntries(decisionChanged.map((k) => [k, true])),
+              };
+            } else {
+              // Empty / legacy "disabled" → off/empty decision slot.
+              nextSlots.decision = { ...EMPTY_SLOT };
+              nextExplicit.decision = {};
+            }
+          }
+          setDecisionCalls(parseDecisionCallsJson(config.decision_calls_json));
+        }
+        setSlots(nextSlots);
+        setExplicitFields(nextExplicit);
       }
     } catch (error) {
       log.error('Failed to load config:', error);
@@ -515,13 +592,14 @@ export const ModuleConfigEditScreen: React.FC = () => {
     }));
   };
 
-  /** "Disabled (Manual Push-to-Talk only)" — clears the VAD slot. */
+  /** "Disabled (Manual Push-to-Talk only)" / decision "Off" — clears the slot. */
   const handleDisableSlot = (slot: string) => {
     setSlots((prev) => ({
       ...prev,
       [slot]: { ...EMPTY_SLOT },
     }));
     setExplicitFields((prev) => ({ ...prev, [slot]: {} }));
+    if (slot === 'decision') setDecisionCalls({});
   };
 
   /**
@@ -616,9 +694,11 @@ export const ModuleConfigEditScreen: React.FC = () => {
     }
 
     // Provider required per slot. STT's VAD stage may be disabled entirely
-    // (manual push-to-talk) — the engine treats an empty VAD provider as off.
+    // (manual push-to-talk) and cognition's optional decision slot may be left
+    // off — the engine treats both as off.
     for (const def of slotDefs) {
       if (isSTT && def.slot === 'vad' && !slots[def.slot]?.providerType) continue;
+      if (def.optional && !slots[def.slot]?.providerType) continue;
       if (!slots[def.slot]?.providerType) {
         const key = isSTT
           ? def.slot === 'transcription'
@@ -706,6 +786,32 @@ export const ModuleConfigEditScreen: React.FC = () => {
         const moduleFields: Record<string, any> = {};
         for (const key of moduleSpecificKeys) {
           if (formValues[key] !== undefined) moduleFields[key] = formValues[key];
+        }
+        if (isCognition) {
+          const decisionSlot = slots.decision;
+          const rawDecisionProvider =
+            decisionSlot?.providerType && decisionSlot.providerType !== 'disabled'
+              ? decisionSlot.providerType
+              : '';
+          // Store builds hide the slot (no decision provider options) → save it
+          // off/empty rather than persisting an unavailable provider.
+          const decisionActive =
+            !!rawDecisionProvider && decisionProviderOptions.length > 0;
+          moduleFields.decision_provider = decisionActive ? rawDecisionProvider : '';
+          moduleFields.decision_provider_account_id = decisionActive
+            ? decisionSlot?.accountId ?? null
+            : null;
+          moduleFields.decision_capability_json = decisionActive
+            ? serializeCapability(decisionSlot?.capability ?? {})
+            : '{}';
+          moduleFields.decision_calls_json = decisionActive
+            ? serializeDecisionCallsJson({
+                ...decisionCalls,
+                // Expression is on by default when the slot is configured; an
+                // explicit false is preserved.
+                expression: decisionCalls.expression !== false,
+              })
+            : '{}';
         }
         moduleConfig = {
           name: formValues.name,
@@ -851,21 +957,67 @@ export const ModuleConfigEditScreen: React.FC = () => {
     );
   };
 
+  /** Cognition decision slot: expression switch + fallback/privacy/cost copy. */
+  const renderDecisionSupplement = () => {
+    const decisionSlot = slots.decision;
+    const decisionActive =
+      !!decisionSlot?.providerType && decisionSlot.providerType !== 'disabled';
+    return (
+      <View style={styles.decisionSupplement}>
+        {decisionActive ? (
+          <>
+            <ThemedText size={12} variant="secondary" weight="medium">
+              {t('decisionCallsTitle')}
+            </ThemedText>
+            <FormField
+              field={{
+                key: 'decision_call_expression',
+                label: t('decisionCallExpression'),
+                type: 'toggle',
+                toggleValueType: 'boolean',
+              }}
+              value={decisionCalls.expression !== false}
+              onChange={(_key, value) =>
+                setDecisionCalls((prev) => ({ ...prev, expression: !!value }))
+              }
+              testID="decision-call-expression"
+            />
+          </>
+        ) : null}
+        <ThemedText size={12} variant="muted" testID="decision-copy-fallback">
+          {t('decisionFallbackHint')}
+        </ThemedText>
+        <ThemedText size={12} variant="muted" testID="decision-copy-privacy">
+          {t('decisionPrivacyNotice')}
+        </ThemedText>
+        <ThemedText size={12} variant="muted" testID="decision-copy-cost">
+          {t('decisionCostNotice')}
+        </ThemedText>
+      </View>
+    );
+  };
+
   const renderSlots = () => {
     // STT shows exactly ONE stage at a time (Stage 1 VAD / Stage 2
     // Transcription) as a single Provider + Capability card (Phase 3-6).
-    const defs = isSTT
-      ? slotDefs.filter((def) => def.slot === activeSttStage)
-      : slotDefs;
+    // Cognition's optional decision slot is hidden when the variant offers no
+    // decision provider (store builds: soulbitscloud has no decision client).
+    const defs = (
+      isSTT ? slotDefs.filter((def) => def.slot === activeSttStage) : slotDefs
+    ).filter(
+      (def) => !(def.slot === 'decision' && decisionProviderOptions.length === 0),
+    );
 
     return defs.map((def) => {
       const slotState = slots[def.slot] ?? EMPTY_SLOT;
       const typeAccounts = accounts.filter((a) => a.type === slotState.providerType);
       const isVadStage = isSTT && def.slot === 'vad';
+      const isDecisionSlot = isCognition && def.slot === 'decision';
       // Voice input OFF is a deliberate sentinel write, offered only when an
       // existing STT config is being edited (a create has nothing to disable).
       const isVoiceInputStage =
         isSTT && def.slot === 'transcription' && !isCreate;
+      const isPrimarySlot = !isSTT && !isDecisionSlot;
       return (
         <ProviderSlotSection
           key={def.slot}
@@ -877,11 +1029,11 @@ export const ModuleConfigEditScreen: React.FC = () => {
           accounts={typeAccounts}
           showAdvanced={showAdvanced}
           explicitFields={explicitFields[def.slot] ?? {}}
-          configName={!isSTT ? formValues.name : undefined}
+          configName={isPrimarySlot ? formValues.name : undefined}
           onConfigNameChange={
-            !isSTT ? (val) => handleModuleFieldChange('name', val) : undefined
+            isPrimarySlot ? (val) => handleModuleFieldChange('name', val) : undefined
           }
-          onToggleAdvanced={!isSTT ? setShowAdvanced : undefined}
+          onToggleAdvanced={isPrimarySlot ? setShowAdvanced : undefined}
           onProviderChange={(type) => handleProviderSwitch(def.slot, type)}
           onAccountChange={(id) => handleAccountChange(def.slot, id)}
           onCapabilityChange={(key, value) => handleCapabilityChange(def.slot, key, value)}
@@ -890,15 +1042,19 @@ export const ModuleConfigEditScreen: React.FC = () => {
             setEditorSlot(def.slot);
           }}
           footerContent={
-            !isSTT && moduleType === 'rag' && showAdvanced ? renderRagFooter() : undefined
+            isPrimarySlot && moduleType === 'rag' && showAdvanced
+              ? renderRagFooter()
+              : undefined
           }
-          singleCard={isSTT}
+          singleCard={isSTT || isDecisionSlot}
           cardTitle={
             isSTT
               ? isVadStage
                 ? t('stage1CardTitle')
                 : t('stage2CardTitle')
-              : undefined
+              : isDecisionSlot
+                ? t('decisionSlotTitle')
+                : undefined
           }
           cardBadge={
             isSTT
@@ -907,12 +1063,20 @@ export const ModuleConfigEditScreen: React.FC = () => {
                 : t('stage2Badge')
               : undefined
           }
-          allowDisable={isVadStage || isVoiceInputStage}
+          cardHint={isDecisionSlot ? t('decisionSlotHint') : undefined}
+          supplementContent={
+            isDecisionSlot ? renderDecisionSupplement() : undefined
+          }
+          allowDisable={isVadStage || isVoiceInputStage || isDecisionSlot}
           disableLabel={
-            isVoiceInputStage ? t('disabledVoiceInput') : undefined
+            isVoiceInputStage
+              ? t('disabledVoiceInput')
+              : isDecisionSlot
+                ? t('decisionSlotOff')
+                : undefined
           }
           onDisableSlot={
-            isVadStage
+            isVadStage || isDecisionSlot
               ? () => handleDisableSlot(def.slot)
               : isVoiceInputStage
                 ? () => {
@@ -1466,6 +1630,7 @@ const styles = StyleSheet.create({
   },
   twoColRow: { flexDirection: 'row', gap: 10 },
   halfCol: { flex: 1 },
+  decisionSupplement: { gap: 8 },
   cyanBadge: {
     borderWidth: 1,
     borderColor: 'rgba(56, 189, 248, 0.35)',
