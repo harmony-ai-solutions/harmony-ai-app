@@ -22,7 +22,10 @@
 
 import React from 'react';
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react-native';
-import { MODEL_STALE_TESTID } from '../../../components/config/CatalogModelSelect';
+import {
+  CUSTOM_MODEL_INPUT_TESTID,
+  MODEL_STALE_TESTID,
+} from '../../../components/config/CatalogModelSelect';
 import type { ModelInfoDto } from '../../../services/engine/EngineApiClient';
 
 afterEach(async () => {
@@ -33,6 +36,7 @@ beforeEach(async () => {
   mockModuleType = 'backend';
   mockConfigId = undefined;
   mockGoBack.mockReset();
+  mockShowAlert.mockReset();
   mockCatalog = { openai: OPENAI_CATALOG };
   resetPresetsCache();
   clearProviderModelCache();
@@ -66,6 +70,7 @@ let mockConfigId: string | undefined;
 let mockCatalog: Record<string, ModelInfoDto[]> = {};
 
 const mockGoBack = jest.fn();
+const mockShowAlert = jest.fn();
 
 const OPENAI_CATALOG: ModelInfoDto[] = [
   { id: 'gpt-6-astra', label: 'gpt-6-astra', capabilities: ['chat'], context: 1050000, provenance: 'known' },
@@ -110,7 +115,7 @@ jest.mock('../../../contexts/ThemeContext', () => ({
 }));
 
 jest.mock('../../../contexts/AppAlertContext', () => ({
-  useAppAlert: () => ({ showAlert: jest.fn() }),
+  useAppAlert: () => ({ showAlert: (...args: unknown[]) => mockShowAlert(...args) }),
 }));
 
 jest.mock('@react-navigation/native', () => ({
@@ -963,6 +968,151 @@ describe('ModuleConfigEditScreen — cognition decision slot (DM-2)', () => {
     expect(utils.getByText('modelCustom')).toBeTruthy();
     // The chat model is filtered out of the decision picker.
     expect(utils.queryByText('deepseek-v4.1-flash')).toBeNull();
+  });
+
+  it('offers OpenRouter decision rows by label with Custom model and requires a model (DM-2b)', async () => {
+    mockModuleType = 'cognition';
+    mockCatalog = {
+      opencodego: [{ id: 'jev-1.14', label: 'jev-1.14', capabilities: ['decision'] }],
+      openrouter: [
+        {
+          id: 'cloudflare/clef-flash',
+          label: 'Clef Flash (24,576 context, below 32k)',
+          capabilities: ['decision'],
+        },
+        { id: 'typesafe/jev-1.14', label: 'Jev 1.14', capabilities: ['decision'] },
+        { id: 'openrouter/chat-row', label: 'Chat Row', capabilities: ['chat'] },
+      ],
+    };
+    (listAccounts as jest.Mock).mockResolvedValue([
+      account({ id: 'cg1', type: 'opencodego', name: 'Go' }),
+      account({ id: 'or1', type: 'openrouter', name: 'Router' }),
+    ]);
+    const utils = await renderScreen();
+
+    // Decision slot only (primary unset): no live listing for the OpenRouter
+    // decision dialect (hasModelFetch false), no Fetch button and no discovery.
+    await fireEvent.press(utils.getByTestId('provider-option-decision-openrouter'));
+    await waitFor(() => expect(utils.getByText('decisionCostNoticeOpenRouter')).toBeTruthy());
+    expect(utils.getByTestId('account-collapse-decision')).toBeTruthy();
+    expect(utils.queryByTestId('catalog-model-fetch')).toBeNull();
+    await new Promise((r) => setTimeout(r, 300));
+    expect(engineApiClient.listProviderModels).not.toHaveBeenCalled();
+
+    // A model is required: saving without one is blocked.
+    await fireEvent.press(utils.getByTestId('provider-option-provider-opencodego'));
+    await fireEvent.changeText(utils.getByTestId('config-name-provider'), 'Subconscious');
+    await fireEvent.press(utils.getByLabelText('Save configuration'));
+    expect(createCognitionConfig).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(mockShowAlert).toHaveBeenCalledWith('common:error', 'decisionModelRequired'),
+    );
+
+    // Picker lists the decision rows by their full labels (notes included) +
+    // a Custom model escape; chat rows are excluded.
+    const modelSelect = await waitFor(() => utils.getByLabelText('decisionSlotModel'));
+    await fireEvent.press(modelSelect);
+    await waitFor(() =>
+      expect(utils.getAllByText('Clef Flash (24,576 context, below 32k)').length).toBeGreaterThan(0),
+    );
+    expect(utils.getAllByText('Jev 1.14').length).toBeGreaterThan(0);
+    expect(utils.getByText('modelCustom')).toBeTruthy();
+    expect(utils.queryByText('Chat Row')).toBeNull();
+
+    await fireEvent.press(utils.getAllByText('Clef Flash (24,576 context, below 32k)')[0]);
+    await fireEvent.press(utils.getByLabelText('Save configuration'));
+    await waitFor(() => expect(createCognitionConfig).toHaveBeenCalledTimes(1));
+    const body = (createCognitionConfig as jest.Mock).mock.calls[0][0];
+    expect(body.provider).toBe('opencodego');
+    expect(body.decision_provider).toBe('openrouter');
+    expect(body.decision_provider_account_id).toBe('or1');
+    expect(JSON.parse(body.decision_capability_json)).toEqual({
+      model: 'cloudflare/clef-flash',
+    });
+    expect(JSON.parse(body.decision_calls_json)).toEqual({ expression: true });
+    expect(JSON.stringify(body)).not.toContain('sk-');
+  });
+
+  it('saves a local OpenAI-compatible decision with an empty model and its base-URL account (DM-2b)', async () => {
+    mockModuleType = 'cognition';
+    mockCatalog = {
+      opencodego: [{ id: 'jev-1.14', label: 'jev-1.14', capabilities: ['decision'] }],
+    };
+    (listAccounts as jest.Mock).mockResolvedValue([
+      account({ id: 'cg1', type: 'opencodego', name: 'Go' }),
+      account({
+        id: 'local1',
+        type: 'openaicompatible',
+        name: 'llama.cpp',
+        api_key: '',
+        base_url: 'http://localhost:8190/v1',
+      }),
+    ]);
+    const utils = await renderScreen();
+
+    // Decision slot only first, so the free-text model input is unique.
+    await fireEvent.press(utils.getByTestId('provider-option-decision-openaicompatible'));
+    await waitFor(() =>
+      expect(utils.getByText('decisionCostNoticeOpenAICompatible')).toBeTruthy(),
+    );
+    await waitFor(() => expect(utils.getByTestId('account-collapse-decision')).toBeTruthy());
+    expect(utils.getByText(/localhost:8190\/v1/)).toBeTruthy();
+    // Local server has no embedded catalogue rows: free-text model, empty value.
+    const modelInput = await waitFor(() => utils.getByTestId(CUSTOM_MODEL_INPUT_TESTID));
+    expect(modelInput.props.value).toBe('');
+    expect(utils.queryByTestId('catalog-model-fetch')).toBeNull();
+
+    await fireEvent.press(utils.getByTestId('provider-option-provider-opencodego'));
+    await fireEvent.changeText(utils.getByTestId('config-name-provider'), 'Subconscious');
+    await fireEvent.press(utils.getByLabelText('Save configuration'));
+    await waitFor(() => expect(createCognitionConfig).toHaveBeenCalledTimes(1));
+    const body = (createCognitionConfig as jest.Mock).mock.calls[0][0];
+    expect(body.provider).toBe('opencodego');
+    expect(body.decision_provider).toBe('openaicompatible');
+    expect(body.decision_provider_account_id).toBe('local1');
+    expect(JSON.parse(body.decision_capability_json)).toEqual({ model: '' });
+    expect(JSON.parse(body.decision_calls_json)).toEqual({ expression: true });
+    expect(JSON.stringify(body)).not.toContain('localhost');
+    expect(JSON.stringify(body)).not.toContain('sk-');
+  });
+
+  it('lets the decision slot add an OpenAI-compatible account with a base URL and optional key (DM-2b)', async () => {
+    mockModuleType = 'cognition';
+    (listAccounts as jest.Mock).mockResolvedValue([
+      account({ id: 'cg1', type: 'opencodego', name: 'Go' }),
+    ]);
+    const utils = await renderScreen();
+
+    await fireEvent.press(utils.getByTestId('provider-option-provider-opencodego'));
+    await fireEvent.press(utils.getByTestId('provider-option-decision-openaicompatible'));
+    await waitFor(() => expect(utils.getByTestId('account-add-decision')).toBeTruthy());
+    await fireEvent.press(utils.getByTestId('account-add-decision'));
+
+    // The OpenAI-compatible account form exposes base_url; the key stays optional.
+    await waitFor(() => expect(utils.getByTestId('account-field-base_url')).toBeTruthy());
+    await fireEvent.changeText(utils.getByTestId('account-field-name'), 'Local llama.cpp');
+    await fireEvent.changeText(
+      utils.getByTestId('account-field-base_url'),
+      'http://localhost:8190/v1',
+    );
+    await fireEvent.press(utils.getByTestId('account-submit'));
+    await waitFor(() =>
+      expect(createAccount).toHaveBeenCalledWith('openaicompatible', {
+        name: 'Local llama.cpp',
+        api_key: '',
+        base_url: 'http://localhost:8190/v1',
+      }),
+    );
+    // The modal closes only after the new account id is selected.
+    await waitFor(() => expect(utils.queryByTestId('account-field-base_url')).toBeNull());
+
+    await fireEvent.changeText(utils.getByTestId('config-name-provider'), 'Subconscious');
+    await fireEvent.press(utils.getByLabelText('Save configuration'));
+    await waitFor(() => expect(createCognitionConfig).toHaveBeenCalledTimes(1));
+    const body = (createCognitionConfig as jest.Mock).mock.calls[0][0];
+    expect(body.decision_provider).toBe('openaicompatible');
+    expect(body.decision_provider_account_id).toBe('acc-new');
+    expect(JSON.parse(body.decision_capability_json)).toEqual({ model: '' });
   });
 });
 

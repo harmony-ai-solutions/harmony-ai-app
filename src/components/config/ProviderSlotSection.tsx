@@ -467,8 +467,8 @@ export const ProviderSlotSection: React.FC<ProviderSlotSectionProps> = ({
     }
   }, [singleId, state.accountId, onAccountChange]);
 
-  // The decision slot's providers (opencodego today, openrouter later) do not
-  // expose a live listing (hasModelFetch false): the picker is catalog +
+  // The decision slot's providers (opencodego, openrouter, openaicompatible)
+  // do not expose a live listing (hasModelFetch false): the picker is catalog +
   // Custom… only, and no account-switch discovery runs against them.
   const liveFetchAllowed =
     modelModuleType !== 'decision' ||

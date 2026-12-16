@@ -26,6 +26,10 @@ const LOCALAI_OPTION: ProviderOption = { id: 'localai', name: 'LocalAI', icon: '
 // modules plus RAG embeddings; still no speech, so it is never offered for
 // tts/stt/imagination).
 const OPENCODEGO_OPTION: ProviderOption = { id: 'opencodego', name: 'OpenCode Go', icon: 'console-line' };
+// OpenRouter and OpenAI Compatible — shared so the decision-slot chips read
+// identically to the module lists and the STT transcription list.
+const OPENROUTER_OPTION: ProviderOption = { id: 'openrouter', name: 'OpenRouter', icon: 'router-wireless' };
+const OPENAICOMPATIBLE_OPTION: ProviderOption = { id: 'openaicompatible', name: 'OpenAI Compatible', icon: 'server' };
 
 // ── Per-slot STT provider lists (provider-registry 6-5 step 2, A11, R-AUDIO) ─
 // The transcription and VAD slots no longer share one list. The lists are
@@ -40,8 +44,8 @@ const OPENCODEGO_OPTION: ProviderOption = { id: 'opencodego', name: 'OpenCode Go
 //     in-scope here.
 export const STT_TRANSCRIPTION_PROVIDERS: ProviderOption[] = [
   { id: 'openai', name: 'OpenAI', icon: 'api' },
-  { id: 'openaicompatible', name: 'OpenAI Compatible', icon: 'server' },
-  { id: 'openrouter', name: 'OpenRouter', icon: 'router-wireless' },
+  OPENAICOMPATIBLE_OPTION,
+  OPENROUTER_OPTION,
   { id: 'soulbitscloud', name: 'Soulbits Cloud', icon: 'cloud' },
   { id: 'elevenlabs', name: 'ElevenLabs', icon: 'microphone' },
   { id: 'soulvoice', name: 'Soulvoice', icon: 'volume-high' },
@@ -60,15 +64,32 @@ export const STT_SLOT_PROVIDER_OPTIONS: Record<'transcription' | 'vad', Provider
   vad: STT_VAD_PROVIDERS,
 };
 
-// ── Cognition decision-slot provider list (DM-2) ─────────────────────────────
+// ── Cognition decision-slot provider list (DM-2, DM-2b) ──────────────────────
 // The decision slot only offers providers that expose a DecisionClient in the
-// engine. Today that is OpenCode Go (`opencodego`); later provider-dialects
-// cards extend this list (OpenRouter, local OpenAI-compatible). Shared option
-// objects keep the chip identical to the module lists; the store variant still
-// filters through filterAvailableProviders (Soulbits Cloud only), so a store
-// build shows no decision provider and hides the slot.
-export const DECISION_PROVIDERS: ProviderOption[] = [OPENCODEGO_OPTION];
+// engine: OpenCode Go (`opencodego`), OpenRouter (`openrouter`, Decisions API)
+// and OpenAI Compatible (`openaicompatible`, a local single-model server such
+// as llama.cpp). Shared option objects keep the chip identical to the module
+// lists; the store variant still filters through filterAvailableProviders
+// (Soulbits Cloud only), so a store build shows no decision provider and hides
+// the slot.
+export const DECISION_PROVIDERS: ProviderOption[] = [
+  OPENCODEGO_OPTION,
+  OPENROUTER_OPTION,
+  OPENAICOMPATIBLE_OPTION,
+];
 export const COGNITION_DECISION_PROVIDER_OPTIONS: ProviderOption[] = DECISION_PROVIDERS;
+
+// Cost notice i18n key per decision provider; an off/unknown provider falls
+// back to the original OpenCode Go sentence shown before a provider is chosen.
+export const DECISION_COST_NOTICE_FALLBACK_KEY = 'decisionCostNotice';
+export const DECISION_COST_NOTICE_KEYS: Readonly<Record<string, string>> = {
+  opencodego: DECISION_COST_NOTICE_FALLBACK_KEY,
+  openrouter: 'decisionCostNoticeOpenRouter',
+  openaicompatible: 'decisionCostNoticeOpenAICompatible',
+};
+export function decisionCostNoticeKey(provider: string | null | undefined): string {
+  return DECISION_COST_NOTICE_KEYS[String(provider ?? '')] ?? DECISION_COST_NOTICE_FALLBACK_KEY;
+}
 
 // ── Decision slot call flags (DM-2) ──────────────────────────────────────────
 // The persisted shape is a JSON object of booleans keyed by side-call name.
@@ -127,8 +148,8 @@ export function effectiveDecisionCalls(raw: unknown): Record<DecisionCallKey, bo
 export const MODULE_TYPES: ModuleTypeConfig[] = [
   { id: 'backend', name: 'Backend', icon: 'brain', description: 'Main chat backend', providerOptions: [
     { id: 'openai', name: 'OpenAI', icon: 'api' },
-    { id: 'openaicompatible', name: 'OpenAI Compatible', icon: 'server' },
-    { id: 'openrouter', name: 'OpenRouter', icon: 'router-wireless' },
+    OPENAICOMPATIBLE_OPTION,
+    OPENROUTER_OPTION,
     { id: 'soulbitscloud', name: 'Soulbits Cloud', icon: 'cloud' },
     { id: 'google', name: 'Google Gemini', icon: 'google' },
     { id: 'xai', name: 'xAI / Grok', icon: 'rocket-launch' },
@@ -140,8 +161,8 @@ export const MODULE_TYPES: ModuleTypeConfig[] = [
   ], hasGeneralSettings: false, moduleSpecificFields: [] },
   { id: 'cognition', name: 'Cognition', icon: 'lightbulb-outline', description: 'Emotional cognition engine', providerOptions: [
     { id: 'openai', name: 'OpenAI', icon: 'api' },
-    { id: 'openaicompatible', name: 'OpenAI Compatible', icon: 'server' },
-    { id: 'openrouter', name: 'OpenRouter', icon: 'router-wireless' },
+    OPENAICOMPATIBLE_OPTION,
+    OPENROUTER_OPTION,
     { id: 'soulbitscloud', name: 'Soulbits Cloud', icon: 'cloud' },
     { id: 'google', name: 'Google Gemini', icon: 'google' },
     { id: 'xai', name: 'xAI / Grok', icon: 'rocket-launch' },
@@ -168,8 +189,8 @@ export const MODULE_TYPES: ModuleTypeConfig[] = [
   ] },
   { id: 'movement', name: 'Movement', icon: 'run', description: 'Movement execution', providerOptions: [
     { id: 'openai', name: 'OpenAI', icon: 'api' },
-    { id: 'openaicompatible', name: 'OpenAI Compatible', icon: 'server' },
-    { id: 'openrouter', name: 'OpenRouter', icon: 'router-wireless' },
+    OPENAICOMPATIBLE_OPTION,
+    OPENROUTER_OPTION,
     { id: 'soulbitscloud', name: 'Soulbits Cloud', icon: 'cloud' },
     { id: 'google', name: 'Google Gemini', icon: 'google' },
     { id: 'xai', name: 'xAI / Grok', icon: 'rocket-launch' },
@@ -202,8 +223,8 @@ export const MODULE_TYPES: ModuleTypeConfig[] = [
   ] },
   { id: 'rag', name: 'RAG', icon: 'brain', description: 'Retrieval augmented generation', providerOptions: [
     { id: 'openai', name: 'OpenAI', icon: 'api' },
-    { id: 'openaicompatible', name: 'OpenAI Compatible', icon: 'server' },
-    { id: 'openrouter', name: 'OpenRouter', icon: 'router-wireless' },
+    OPENAICOMPATIBLE_OPTION,
+    OPENROUTER_OPTION,
     { id: 'soulbitscloud', name: 'Soulbits Cloud', icon: 'cloud' },
     MISTRAL_OPTION,
     OLLAMA_OPTION,
@@ -223,8 +244,8 @@ export const MODULE_TYPES: ModuleTypeConfig[] = [
     hasGeneralSettings: false, moduleSpecificFields: [] },  // STT is special: two slots (transcription + VAD) — see STT_SLOT_PROVIDER_OPTIONS and ModuleConfigEditScreen
   { id: 'tts', name: 'TTS', icon: 'volume-high', description: 'Text to speech', providerOptions: [
     { id: 'openai', name: 'OpenAI', icon: 'api' },
-    { id: 'openaicompatible', name: 'OpenAI Compatible', icon: 'server' },
-    { id: 'openrouter', name: 'OpenRouter', icon: 'router-wireless' },
+    OPENAICOMPATIBLE_OPTION,
+    OPENROUTER_OPTION,
     { id: 'soulbitscloud', name: 'Soulbits Cloud', icon: 'cloud' },
     { id: 'elevenlabs', name: 'ElevenLabs', icon: 'microphone' },
     { id: 'soulvoice', name: 'Soulvoice', icon: 'volume-high' },
@@ -237,8 +258,8 @@ export const MODULE_TYPES: ModuleTypeConfig[] = [
   ] },
   { id: 'vision', name: 'Vision', icon: 'eye', description: 'Vision processing', providerOptions: [
     { id: 'openai', name: 'OpenAI', icon: 'api' },
-    { id: 'openaicompatible', name: 'OpenAI Compatible', icon: 'server' },
-    { id: 'openrouter', name: 'OpenRouter', icon: 'router-wireless' },
+    OPENAICOMPATIBLE_OPTION,
+    OPENROUTER_OPTION,
     { id: 'soulbitscloud', name: 'Soulbits Cloud', icon: 'cloud' },
     { id: 'google', name: 'Google Gemini', icon: 'google' },
     { id: 'xai', name: 'xAI / Grok', icon: 'rocket-launch' },
@@ -268,7 +289,7 @@ export const MODULE_TYPES: ModuleTypeConfig[] = [
   { id: 'imagination', name: 'Imagination', icon: 'lightbulb', description: 'Imagination engine', providerOptions: [
     { id: 'comfyui', name: 'ComfyUI', icon: 'palette' },
     { id: 'openai', name: 'OpenAI', icon: 'api' },
-    { id: 'openrouter', name: 'OpenRouter', icon: 'router-wireless' },
+    OPENROUTER_OPTION,
     { id: 'soulbitscloud', name: 'Soulbits Cloud', icon: 'cloud' },
     { id: 'google', name: 'Google Gemini', icon: 'google' },
     { id: 'xai', name: 'xAI / Grok', icon: 'rocket-launch' },

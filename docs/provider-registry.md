@@ -167,30 +167,39 @@ and `providerFieldSchemas.ts` (capability-only fields).
   with real VAD clients (`STT_SLOT_PROVIDER_OPTIONS`).
 - **Cognition decision dual-slot** — the Cognition module may add an optional
   second provider slot for a **decision model** (`DECISION_PROVIDERS` /
-  `COGNITION_DECISION_PROVIDER_OPTIONS`; `opencodego` today, `jev-1.14` by
-  default). It is a `Provider → Account → Capability` card below the main
-  cognition LLM card with a model-only capability scope (`decision` tag; chat
-  pickers exclude decision rows and decision models exclude chat rows), an
+  `COGNITION_DECISION_PROVIDER_OPTIONS`; in order `opencodego`, `openrouter`
+  and `openaicompatible` — the local single-model server such as llama.cpp;
+  `opencodego` seeds `jev-1.14`, the other two start with an empty model and
+  OpenRouter requires one while the local server may save an empty model). It
+  is a `Provider → Account → Capability` card below the main cognition LLM
+  card with a model-only capability scope (`decision` tag; chat pickers exclude
+  decision rows and decision models exclude chat rows), an
   `Off (use the chat model)` / `"disabled"` empty state, and a per-call
   **Use the decision model for** switch. Today only the **expression selection
   (face + stance) and reveal choice** switch is shown, default on; the stored
   `decision_calls_json` shape already carries `emotion`/`recon`/`outreach`
-  flags so their switches land without a data migration. The card carries the
-  fallback sentence (*the chat model answers as usual*), the privacy notice
+  flags so their switches land without a data migration. OpenRouter offers the
+  catalogue's decision rows by their labels (notes included) plus
+  **Custom model…**; the local OpenAI-compatible server uses the account's
+  required base URL and optional key and a free-text model. The card carries
+  the fallback sentence (*the chat model answers as usual*), the privacy notice
   (*these calls send the conversation's context to the provider chosen here*)
-  and the cost notice (*decision models are billed per use on OpenCode Go, at
-  list price*). A store build filters the decision provider list to Soulbits
-  Cloud (none today) and hides the slot; cognition configs wired to a non-cloud
-  decision provider are filtered/locked like STT's slots. The engine wire shape
-  is the nested `decision` object (`provider`, `provider_account_id`,
-  `capability_json`, `calls`) introduced in management contract **1.17.0**,
-  mapped by `repositories/modules.ts` to the flat `decision_provider`,
-  `decision_provider_account_id`, `decision_capability_json` and
-  `decision_calls_json` columns (`CognitionConfig`); an empty slot omits the
-  nested object and a configured slot with untouched calls sends
-  `{expression: true}`. Deleting an account a decision slot references is
-  refused (409) and `isAccountInUse` counts decision account references.
-  Seeding leaves the decision slot off/empty (no automatic decision account).
+  and a provider-dependent cost notice: *decision models are billed per use on
+  OpenCode Go, at list price* (default/off), *billed per use by OpenRouter, at
+  each model's listed price*, or *these calls go to the server you configured;
+  there is no per-use cost*. A store build filters the decision provider list
+  to Soulbits Cloud (none today) and hides the slot; cognition configs wired to
+  a non-cloud decision provider are filtered/locked like STT's slots. The
+  engine wire shape is the nested `decision` object (`provider`,
+  `provider_account_id`, `capability_json`, `calls`) introduced in management
+  contract **1.17.0**, mapped by `repositories/modules.ts` to the flat
+  `decision_provider`, `decision_provider_account_id`,
+  `decision_capability_json` and `decision_calls_json` columns
+  (`CognitionConfig`); an empty slot omits the nested object and a configured
+  slot with untouched calls sends `{expression: true}`. Deleting an account a
+  decision slot references is refused (409) and `isAccountInUse` counts
+  decision account references. Seeding leaves the decision slot off/empty (no
+  automatic decision account).
 
 ## Sampling presets
 

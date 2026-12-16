@@ -150,6 +150,26 @@ describe('providerFieldSchemas — OpenCode Go', () => {
       expect(getProviderFieldsForModule(type, 'decision').map(f => f.key)).toEqual(['model']);
     }
   });
+
+  it('leaves the local OpenAI-compatible decision model optional while chat keeps it required (DM-2b)', () => {
+    const localDecisionModel = getProviderFieldsForModule('openaicompatible', 'decision').find(
+      (f) => f.key === 'model',
+    );
+    expect(localDecisionModel).toMatchObject({
+      key: 'model',
+      catalog: true,
+      required: false,
+    });
+    const localChatModel = getProviderFieldsForModule('openaicompatible', 'backend').find(
+      (f) => f.key === 'model',
+    );
+    expect(localChatModel?.required).toBe(true);
+    // OpenRouter still requires a model in the decision scope.
+    expect(
+      getProviderFieldsForModule('openrouter', 'decision').find((f) => f.key === 'model')
+        ?.required,
+    ).toBe(true);
+  });
 });
 
 describe('providerFieldSchemas — one logical completion-token limit', () => {

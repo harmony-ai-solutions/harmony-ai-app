@@ -3,10 +3,12 @@ import {
   DECISION_PROVIDERS,
   MODULE_TYPES,
   STT_SLOT_PROVIDER_OPTIONS,
+  decisionCostNoticeKey,
   effectiveDecisionCalls,
   parseDecisionCallsJson,
   serializeDecisionCallsJson,
 } from '../moduleConfiguration';
+import enModuleConfig from '../../i18n/locales/en/moduleConfig.json';
 import { capabilityDefaultsOf } from '../accountFieldSchemas';
 import { PROVIDER_DEFAULTS } from '../moduleDefaults';
 import { SOULBITS_MODEL_QUERY } from '../soulbitsModels';
@@ -170,14 +172,23 @@ describe('moduleConfiguration — STT per-slot provider lists (6-5 step 2 / A11 
   });
 });
 
-describe('moduleConfiguration — cognition decision slot list (DM-2)', () => {
-  it('offers opencodego only today (list extended by provider-dialects cards)', () => {
-    expect(DECISION_PROVIDERS.map(p => p.id)).toEqual(['opencodego']);
-    expect(COGNITION_DECISION_PROVIDER_OPTIONS.map(p => p.id)).toEqual(['opencodego']);
-    expect(COGNITION_DECISION_PROVIDER_OPTIONS[0]).toMatchObject({
-      name: 'OpenCode Go',
-      icon: 'console-line',
-    });
+describe('moduleConfiguration — cognition decision slot list (DM-2, DM-2b)', () => {
+  it('offers OpenCode Go, OpenRouter and local OpenAI Compatible in order', () => {
+    expect(DECISION_PROVIDERS.map(p => p.id)).toEqual([
+      'opencodego',
+      'openrouter',
+      'openaicompatible',
+    ]);
+    expect(COGNITION_DECISION_PROVIDER_OPTIONS.map(p => p.id)).toEqual([
+      'opencodego',
+      'openrouter',
+      'openaicompatible',
+    ]);
+    expect(COGNITION_DECISION_PROVIDER_OPTIONS).toEqual([
+      { id: 'opencodego', name: 'OpenCode Go', icon: 'console-line' },
+      { id: 'openrouter', name: 'OpenRouter', icon: 'router-wireless' },
+      { id: 'openaicompatible', name: 'OpenAI Compatible', icon: 'server' },
+    ]);
   });
 
   it('seeds jev-1.14 as the default decision capability overlay', () => {
@@ -187,6 +198,40 @@ describe('moduleConfiguration — cognition decision slot list (DM-2)', () => {
       'decision',
     );
     expect(overlay).toEqual({ model: 'jev-1.14' });
+  });
+
+  it('seeds an empty model for OpenRouter and OpenAI Compatible decision defaults', () => {
+    for (const providerType of ['openrouter', 'openaicompatible']) {
+      const overlay = capabilityDefaultsOf(
+        providerType,
+        PROVIDER_DEFAULTS[providerType] ?? {},
+        'decision',
+      );
+      expect(overlay).toEqual({ model: '' });
+    }
+  });
+
+  it('maps each decision provider to its cost sentence key and en wording (DM-2b)', () => {
+    const copy = enModuleConfig as Record<string, string>;
+    expect(decisionCostNoticeKey('opencodego')).toBe('decisionCostNotice');
+    expect(decisionCostNoticeKey('openrouter')).toBe('decisionCostNoticeOpenRouter');
+    expect(decisionCostNoticeKey('openaicompatible')).toBe(
+      'decisionCostNoticeOpenAICompatible',
+    );
+    // Off / unknown keeps the original default sentence.
+    expect(decisionCostNoticeKey('')).toBe('decisionCostNotice');
+    expect(decisionCostNoticeKey('disabled')).toBe('decisionCostNotice');
+    expect(decisionCostNoticeKey(undefined)).toBe('decisionCostNotice');
+
+    expect(copy.decisionCostNotice).toBe(
+      'Decision models are billed per use on OpenCode Go, at list price.',
+    );
+    expect(copy.decisionCostNoticeOpenRouter).toBe(
+      "Decision models are billed per use by OpenRouter, at each model's listed price.",
+    );
+    expect(copy.decisionCostNoticeOpenAICompatible).toBe(
+      'These calls go to the server you configured; there is no per-use cost.',
+    );
   });
 });
 

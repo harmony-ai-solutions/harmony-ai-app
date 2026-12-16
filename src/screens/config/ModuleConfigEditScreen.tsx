@@ -66,6 +66,7 @@ import {
   ModuleTypeConfig,
   ProviderOption,
   STT_SLOT_PROVIDER_OPTIONS,
+  decisionCostNoticeKey,
   parseDecisionCallsJson,
   serializeDecisionCallsJson,
 } from '../../constants/moduleConfiguration';
@@ -710,6 +711,26 @@ export const ModuleConfigEditScreen: React.FC = () => {
       }
     }
 
+    // Decision model requirement (engine config/decision.go): OpenCode Go and
+    // OpenRouter require a non-empty model; the local OpenAI-compatible server
+    // ignores the model id, so an empty model is valid there. Skip when the
+    // variant hides the slot (no decision options → saved off).
+    if (isCognition && decisionProviderOptions.length > 0) {
+      const decisionSlotState = slots.decision;
+      const decisionProvider =
+        decisionSlotState?.providerType && decisionSlotState.providerType !== 'disabled'
+          ? decisionSlotState.providerType
+          : '';
+      if (decisionProvider && decisionProvider !== 'openaicompatible') {
+        const modelKey = getProviderModelFieldKey(decisionProvider, 'decision');
+        const modelValue = decisionSlotState?.capability?.[modelKey];
+        if (modelValue == null || String(modelValue).trim() === '') {
+          showAlert(t('common:error'), t('decisionModelRequired'));
+          return;
+        }
+      }
+    }
+
     // Numeric range sweep (floating-point validators): every declared number
     // field must hold a finite value inside its min/max before we persist —
     // the gateway passes values through opaquely, so out-of-range numbers
@@ -991,7 +1012,7 @@ export const ModuleConfigEditScreen: React.FC = () => {
           {t('decisionPrivacyNotice')}
         </ThemedText>
         <ThemedText size={12} variant="muted" testID="decision-copy-cost">
-          {t('decisionCostNotice')}
+          {t(decisionCostNoticeKey(decisionActive ? decisionSlot?.providerType : ''))}
         </ThemedText>
       </View>
     );

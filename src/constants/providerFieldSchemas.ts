@@ -138,9 +138,25 @@ export function getProviderFieldsForModule(
   modelModuleType: string,
 ): FieldDefinition[] {
   const all = PROVIDER_SCHEMAS[providerType]?.fields ?? [];
-  return all.filter(
-    (f) => !f.modules || f.modules.includes(modelModuleType as ModuleCapabilityScope),
-  );
+  return all
+    .filter(
+      (f) => !f.modules || f.modules.includes(modelModuleType as ModuleCapabilityScope),
+    )
+    .map((f) => {
+      // A local OpenAI-compatible decision server (llama.cpp) ignores the model
+      // id and the engine accepts an empty model for the decision slot only;
+      // drop the chat-oriented `required` flag in that scope so the form schema
+      // matches the accepted write. Other scopes keep `required: true`.
+      if (
+        providerType === 'openaicompatible' &&
+        modelModuleType === 'decision' &&
+        f.key === 'model' &&
+        f.required
+      ) {
+        return { ...f, required: false };
+      }
+      return f;
+    });
 }
 
 /**
