@@ -68,6 +68,7 @@ import {
   getProviderFieldsForModule,
   getProviderModelFieldKey,
   LLM_CHAT_MODULES,
+  PROVIDER_SCHEMAS,
 } from '../../constants/providerFieldSchemas';
 import type { FieldDefinition } from '../../constants/providerFieldSchemas';
 import { isSimpleFieldKey } from '../../constants/moduleConfigVisibility';
@@ -728,7 +729,15 @@ export const ProviderSlotSection: React.FC<ProviderSlotSectionProps> = ({
             canFetch={account != null}
             fetching={fetching}
             fetchError={fetchError}
-            onFetch={fetchNow}
+            // The decision slot's providers (opencodego today, openrouter
+            // later) do not expose a live listing — the picker is
+            // catalog + Custom… only (hasModelFetch false).
+            onFetch={
+              modelModuleType === 'decision' &&
+              !PROVIDER_SCHEMAS[state.providerType]?.hasModelFetch
+                ? undefined
+                : fetchNow
+            }
             stale={modelStale}
           />
         )}

@@ -953,6 +953,8 @@ describe('ModuleConfigEditScreen — cognition decision slot (DM-2)', () => {
     await fireEvent.press(utils.getByTestId('provider-option-decision-opencodego'));
 
     const modelSelect = await waitFor(() => utils.getByLabelText('decisionSlotModel'));
+    // opencodego has no live listing (hasModelFetch false): no Fetch button.
+    expect(utils.queryByTestId('catalog-model-fetch')).toBeNull();
     await fireEvent.press(modelSelect);
     await waitFor(() => expect(utils.getAllByText('jev-1.14').length).toBeGreaterThan(0));
     expect(utils.getByText('modelCustom')).toBeTruthy();
