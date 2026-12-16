@@ -108,7 +108,10 @@ describe('engine contract — version gate', () => {
     // 1.17.0 adds the cognition decision-model slot (`decision` on module
     // configs), so 1.16.0 artifacts lack it and are rejected too.
     expect(checkContractVersion('1.16.0').ok).toBe(false);
-    expect(checkContractVersion('1.17.0').ok).toBe(true);
+    // 1.18.0 adds the OpenRouter and OpenAI-compatible/local decision dialects
+    // to the slot (new accepted provider values), so 1.17.0 lacks them too.
+    expect(checkContractVersion('1.17.0').ok).toBe(false);
+    expect(checkContractVersion('1.18.0').ok).toBe(true);
     expect(checkContractVersion('1.6.0').ok).toBe(false);
     expect(checkContractVersion('1.5.0').ok).toBe(false);
     expect(checkContractVersion('1.4.0').ok).toBe(false);

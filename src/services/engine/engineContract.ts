@@ -43,7 +43,7 @@
  * against.
  *
  * MUST equal `info.version` in the engine repo's
- * `docs/api/management/openapi.yaml` (today: `1.17.0`). When the engine changes
+ * `docs/api/management/openapi.yaml` (today: `1.18.0`). When the engine changes
  * the app-facing wire surface it bumps its openapi version and this constant is
  * bumped in the same coordinated change; the `engineContractConformance` canary
  * fails if only one side moves.
@@ -197,8 +197,15 @@
  * off; no runtime cognition call uses it yet and no REST path, endpoint
  * manifest entry or shared fixture key changed — the canonical/vendored
  * fixtures move to `contractVersion` 1.17.0 in lockstep.
+ *
+ * 1.17.0 → 1.18.0 (DM-1D, additional decision-model dialects, 2026-12-16): the
+ * cognition decision slot now accepts `openrouter` and `openaicompatible`
+ * alongside `opencodego` (empty model allowed only for `openaicompatible`), and
+ * the OpenAPI descriptions enumerate the accepted providers / merged blocks.
+ * No REST path, endpoint manifest entry or shared fixture key changed ? the
+ * canonical/vendored fixtures move to `contractVersion` 1.18.0 in lockstep.
  */
-export const ENGINE_CONTRACT_VERSION = '1.17.0';
+export const ENGINE_CONTRACT_VERSION = '1.18.0';
 
 /** Outcome of a contract-version comparison. */
 export interface ContractVersionCheck {
