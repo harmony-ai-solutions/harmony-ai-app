@@ -39,6 +39,7 @@ import { createLogger } from '../../utils/logger';
 import { EmotionBars, emotionBandLabelKey, emotionScaleMax, getEmotionDisplay } from './EmotionBars';
 import { EmotionalCurrents } from './EmotionalCurrents';
 import { MemoriesTab } from './MemoriesTab';
+import { RelationshipStateBlock } from './RelationshipStateBlock';
 import { useRelationship } from '../../hooks/useRelationship';
 import { KnowledgeTab } from './KnowledgeTab';
 
@@ -165,46 +166,29 @@ export const CharacterStateSheet: React.FC<CharacterStateSheetProps> = ({
     { key: 'knowledge', label: t('tabKnowledge') },
   ];
 
-  const renderRelationshipLevel = () => {
-    if (!relationshipLevel) return null;
-    return (
-      <View
-        style={[
-          styles.levelPill,
-          {
-            borderColor: theme.colors.accent.primary + '55',
-            backgroundColor: theme.colors.accent.primary + '14',
-          },
-        ]}
-        testID="character-state-relationship-level"
-      >
-        <ThemedText
-          size={12}
-          weight="medium"
-          style={{ color: theme.colors.accent.primary }}
-          testID="character-state-relationship-level-text"
-        >
-          {t(`relationshipLevel.${relationshipLevel}`, {
-            defaultValue: relationshipLevel,
-          })}
-        </ThemedText>
-      </View>
-    );
-  };
+  const relationshipBlock = (
+    <RelationshipStateBlock
+      level={relationshipLevel}
+      characterName={characterName}
+    />
+  );
 
   const renderStateTab = () => {
     if (emotionLoading && !emotion) {
       return (
-        <View style={styles.centered} testID="character-state-loading">
-          <ActivityIndicator color={theme.colors.accent.primary} />
-        </View>
+        <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+          {relationshipBlock}
+          <View style={styles.centered} testID="character-state-loading">
+            <ActivityIndicator color={theme.colors.accent.primary} />
+          </View>
+        </ScrollView>
       );
     }
 
     if (!emotion) {
       return (
         <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
-          {renderRelationshipLevel()}
+          {relationshipBlock}
           <View style={styles.centered} testID="character-state-empty">
             <ThemedText variant="muted" size={13} style={styles.emptyText}>
               {t('emotionEmpty')}
@@ -250,7 +234,7 @@ export const CharacterStateSheet: React.FC<CharacterStateSheetProps> = ({
         showsVerticalScrollIndicator={false}
         testID="character-state-content"
       >
-        {renderRelationshipLevel()}
+        {relationshipBlock}
         {dominant && dominantDisplay ? (
           <View
             style={[
@@ -522,14 +506,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingTop: 12,
     paddingBottom: 8,
-  },
-  levelPill: {
-    alignSelf: 'flex-start',
-    borderWidth: 1,
-    borderRadius: 999,
-    paddingHorizontal: 10,
-    paddingVertical: 3,
-    marginBottom: 10,
   },
   centered: {
     paddingHorizontal: 20,

@@ -80,6 +80,10 @@ jest.mock('../../../hooks/useRelationship', () => ({
   })),
 }));
 
+jest.mock('../../../hooks/useReducedMotion', () => ({
+  useReducedMotion: () => true,
+}));
+
 const mockUseRelationship = useRelationship as jest.Mock;
 
 function buildState(): EmotionState {
@@ -333,7 +337,7 @@ describe('CharacterStateSheet', () => {
     expect(queryByTestId('character-state-tab-bond')).toBeNull();
   });
 
-  it('shows the relationship level as one word on the State screen', async () => {
+  it('renders the relationship block on the State tab with the engine level highlighted', async () => {
     mockUseRelationship.mockReturnValue({
       relationship: {
         entityId: 'ent-1',
@@ -351,15 +355,26 @@ describe('CharacterStateSheet', () => {
       partnerEntityId: 'user-1',
     });
 
-    const level = getByTestId('character-state-relationship-level');
-    expect(within(level).getByText('relationshipLevel.familiar')).toBeTruthy();
-    // No explanatory sentence, never-falls hint, meters or refresh button.
+    expect(getByTestId('character-state-relationship')).toBeTruthy();
+    expect(getByTestId('character-state-relationship-label').props.children).toBe(
+      'relationshipStateLabel',
+    );
+    expect(
+      getByTestId('relationship-state-familiar').props.accessibilityState
+        .selected,
+    ).toBe(true);
+    expect(
+      getByTestId('relationship-state-close').props.accessibilityState.selected,
+    ).toBe(false);
+    expect(
+      getByTestId('character-state-relationship-caption').props.children,
+    ).toBe('relationshipStateCaption');
+    // No bond mechanics, meters, hints or refresh button.
     expect(queryByTestId('bond-refresh')).toBeNull();
-    expect(queryByTestId('character-state-relationship-level')?.props.children)
-      .toBeDefined();
+    expect(queryByTestId('character-state-relationship-level')).toBeNull();
   });
 
-  it('shows nothing for the relationship level when the engine sends none', async () => {
+  it('shows the relationship block with nothing highlighted when the engine sends no level', async () => {
     mockUseRelationship.mockReturnValue({
       relationship: {
         entityId: 'ent-1',
@@ -373,8 +388,16 @@ describe('CharacterStateSheet', () => {
       refresh: jest.fn(),
     });
 
-    const { queryByTestId } = await renderSheet({ partnerEntityId: 'user-1' });
-    expect(queryByTestId('character-state-relationship-level')).toBeNull();
+    const { getByTestId, queryByTestId } = await renderSheet({
+      partnerEntityId: 'user-1',
+    });
+    expect(getByTestId('character-state-relationship-label')).toBeTruthy();
+    expect(getByTestId('character-state-relationship-caption')).toBeTruthy();
+    expect(
+      getByTestId('relationship-state-familiar').props.accessibilityState
+        .selected,
+    ).toBe(false);
+    expect(queryByTestId('relationship-state-love-shimmer')).toBeNull();
   });
 
   it('re-reads the vector when the State tab regains focus', async () => {

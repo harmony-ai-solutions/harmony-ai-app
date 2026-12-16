@@ -139,6 +139,8 @@
     "love": "Love",
     "love_intimate": "Love"
   },
+  "relationshipStateLabel": "Relationship State:",
+  "relationshipStateCaption": "This shows how {{name}} sees your relationship. It changes with how you interact.",
   "emotionAsOf": "as of {{time}}",
   "emotionAsOfDecay": "as of {{time}} · decays over ~{{duration}}",
   "emotionEmpty": "No emotional state yet — it appears after the first turn.",
