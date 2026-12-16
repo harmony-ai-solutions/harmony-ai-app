@@ -177,10 +177,20 @@ and `providerFieldSchemas.ts` (capability-only fields).
   catalogue filter is strict: only rows declaring the `decision` capability are
   offered, so the general "unknown ⇒ don't hide" rule does not apply there), an
   `Off (use the chat model)` / `"disabled"` empty state, and a per-call
-  **Use the decision model for** switch. Today only the **expression selection
-  (face + stance) and reveal choice** switch is shown, default on; the stored
-  `decision_calls_json` shape already carries `emotion`/`recon`/`outreach`
-  flags so their switches land without a data migration. OpenCode Go and
+  **Use the decision model for** checklist of four switches, in order:
+  **Expression selection (face + stance) and reveal choice** (default on) and
+  the three further calls, default off — **Feelings** (`emotion`: *let the
+  decision model score how this turn changes each of the eight feelings; the
+  chat model still writes the reply*), **Recon / self-reflection** (`recon`:
+  *let the decision model decide whether the character corrects its reply or
+  adds a follow-up; the chat model still writes any added text*) and
+  **Outreach** (`outreach`: *let the decision model decide whether the
+  character wants to reach out and to whom; the chat model still writes the
+  message and inner thoughts*). The persisted `decision_calls_json` carries all
+  four flags (`expression`, `emotion`, `recon`, `outreach`) and an active slot
+  saves all four; a body saved with only `expression` loads the three new
+  switches off and saves all four. No floor/threshold fields are exposed in the
+  screen (engine defaults). OpenCode Go and
   OpenRouter run live discovery with `module=decision` (on account selection
   with the usual debounce/revalidation, plus **Fetch from provider**), guard the
   result to entries declaring the `decision` capability, and fall back to the
@@ -204,8 +214,9 @@ and `providerFieldSchemas.ts` (capability-only fields).
   contract **1.17.0**, mapped by `repositories/modules.ts` to the flat
   `decision_provider`, `decision_provider_account_id`,
   `decision_capability_json` and `decision_calls_json` columns
-  (`CognitionConfig`); an empty slot omits the nested object and a configured
-  slot with untouched calls sends `{expression: true}`. Deleting an account a
+  (`CognitionConfig`); an empty slot omits the nested object, a configured
+  slot with a flat `decision_calls_json` of `'{}'` sends `{expression: true}`,
+  and the screen writes all four flags for an active slot. Deleting an account a
   decision slot references is refused (409) and `isAccountInUse` counts
   decision account references. Seeding leaves the decision slot off/empty (no
   automatic decision account).
