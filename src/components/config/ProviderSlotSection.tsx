@@ -473,14 +473,24 @@ export const ProviderSlotSection: React.FC<ProviderSlotSectionProps> = ({
   const liveFetchAllowed = supportsLiveModelFetch(state.providerType, modelModuleType);
 
   // Account-switch revalidation (§3.2): debounced live fetch on every change
-  // (incl. the initial load, so a persisted ref is revalidated).
-  const prevAccountId = useRef<string | null | undefined>(undefined);
+  // of provider type/module/account (incl. the initial load, so a persisted
+  // ref is revalidated). A provider/account without live discovery sends
+  // nothing — the hook has already cleared the previous provider's rows/error.
+  const fetchIdentity = JSON.stringify([
+    state.providerType,
+    modelModuleType,
+    state.accountId ?? '',
+    account?.api_key ?? '',
+    account?.base_url ?? '',
+    account?.extra ?? '',
+  ]);
+  const prevFetchIdentity = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (liveFetchAllowed && state.accountId && prevAccountId.current !== state.accountId) {
+    if (liveFetchAllowed && state.accountId && prevFetchIdentity.current !== fetchIdentity) {
       scheduleFetch();
     }
-    prevAccountId.current = state.accountId;
-  }, [liveFetchAllowed, state.accountId, scheduleFetch]);
+    prevFetchIdentity.current = fetchIdentity;
+  }, [liveFetchAllowed, fetchIdentity, state.accountId, scheduleFetch]);
 
   if (!theme) return null;
 

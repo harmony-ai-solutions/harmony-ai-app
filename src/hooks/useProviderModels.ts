@@ -9,12 +9,20 @@
  *
  * `models`/`voices` stay `null` until the first fetch so the caller can tell
  * "not fetched yet" (show the offline catalog) from "fetched, empty".
+ *
+ * The discovery state belongs to ONE identity (provider type + module +
+ * account). Changing any of them — a provider-type switch or an account switch
+ * — clears the previous provider's rows and error at once (in the same render),
+ * cancels any pending debounced fetch, and invalidates in-flight work. A late
+ * answer from the old identity is never written: every write is guarded by the
+ * request sequence AND the identity it answers (DM-2e).
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ModelInfoDto, VoiceInfoDto } from '../services/engine/EngineApiClient';
 import { fetchProviderModels } from '../services/providers/providerModelFetch';
 import { parseAccountExtra } from '../constants/accountFieldSchemas';
+import { supportsLiveModelFetch } from '../constants/providerFieldSchemas';
 import type { ProviderAccount } from '../database/models';
 
 /** Default debounce for account-switch revalidation (ms). */
@@ -40,21 +48,55 @@ interface UseProviderModelsParams {
   debounceMs?: number;
 }
 
+interface ProviderModelState {
+  /** Identity of the provider/account the stored values belong to. */
+  identity: string;
+  models: ModelInfoDto[] | null;
+  voices: VoiceInfoDto[] | null;
+  fetching: boolean;
+  error: string | null;
+}
+
+const EMPTY_DISCOVERY = {
+  models: null,
+  voices: null,
+  fetching: false,
+  error: null,
+} as const;
+
 export function useProviderModels({
   type,
   account,
   module,
   debounceMs = PROVIDER_MODEL_DEBOUNCE_MS,
 }: UseProviderModelsParams): UseProviderModelsResult {
-  const [models, setModels] = useState<ModelInfoDto[] | null>(null);
-  const [voices, setVoices] = useState<VoiceInfoDto[] | null>(null);
-  const [fetching, setFetching] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const accountId = account?.id ?? '';
+  const accountKey = account?.api_key ?? '';
+  const accountBase = account?.base_url ?? '';
+  const accountExtra = account?.extra ?? '';
+
+  // Identity of the provider/account the picker shows right now. A change of
+  // provider type, module, account or its connection fields is a new scope.
+  const identity = JSON.stringify([
+    type,
+    module,
+    accountId,
+    accountKey,
+    accountBase,
+    accountExtra,
+  ]);
+
+  const [state, setState] = useState<ProviderModelState>(() => ({
+    identity,
+    ...EMPTY_DISCOVERY,
+  }));
 
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const alive = useRef(true);
   // Guards against a slow in-flight fetch clobbering a newer one.
   const requestSeq = useRef(0);
+  // Identity whose answers may be written to the state.
+  const activeIdentity = useRef(identity);
 
   useEffect(() => {
     alive.current = true;
@@ -64,16 +106,34 @@ export function useProviderModels({
     };
   }, []);
 
-  const accountId = account?.id ?? '';
-  const accountKey = account?.api_key ?? '';
-  const accountBase = account?.base_url ?? '';
-  const accountExtra = account?.extra ?? '';
+  // Provider type / account changed: invalidate in-flight and debounced work
+  // from the previous scope and clear what was showing for it. The render-time
+  // `state.identity === identity` check below already returns the cleared
+  // values for this render, so nothing of the old provider is ever visible
+  // under the new provider's name.
+  useEffect(() => {
+    if (activeIdentity.current === identity) return;
+    activeIdentity.current = identity;
+    requestSeq.current += 1;
+    if (timer.current) {
+      clearTimeout(timer.current);
+      timer.current = null;
+    }
+    setState({ identity, ...EMPTY_DISCOVERY });
+  }, [identity]);
 
   const run = useCallback(async () => {
-    if (!type || !accountId) return;
+    if (!type || !accountId || !supportsLiveModelFetch(type, module)) return;
+    const requestIdentity = identity;
+    if (activeIdentity.current !== requestIdentity) return;
     const seq = ++requestSeq.current;
-    setFetching(true);
-    setError(null);
+    setState((prev) => ({
+      identity: requestIdentity,
+      models: prev.identity === requestIdentity ? prev.models : null,
+      voices: prev.identity === requestIdentity ? prev.voices : null,
+      fetching: true,
+      error: null,
+    }));
     try {
       const res = await fetchProviderModels({
         type,
@@ -82,29 +142,67 @@ export function useProviderModels({
         ...(accountBase ? { base_url: accountBase } : {}),
         extra: parseAccountExtra(accountExtra),
       });
-      if (!alive.current || seq !== requestSeq.current) return;
-      setModels(res.models);
-      setVoices(res.voices);
-      setError(res.error ?? null);
+      if (
+        !alive.current ||
+        seq !== requestSeq.current ||
+        activeIdentity.current !== requestIdentity
+      ) {
+        return;
+      }
+      setState({
+        identity: requestIdentity,
+        models: res.models,
+        voices: res.voices,
+        fetching: false,
+        error: res.error ?? null,
+      });
     } catch (e) {
-      if (!alive.current || seq !== requestSeq.current) return;
-      setError((e as Error)?.message ?? 'Failed to fetch models');
-    } finally {
-      if (alive.current && seq === requestSeq.current) setFetching(false);
+      if (
+        !alive.current ||
+        seq !== requestSeq.current ||
+        activeIdentity.current !== requestIdentity
+      ) {
+        return;
+      }
+      setState((prev) => ({
+        identity: requestIdentity,
+        models: prev.identity === requestIdentity ? prev.models : null,
+        voices: prev.identity === requestIdentity ? prev.voices : null,
+        fetching: false,
+        error: (e as Error)?.message ?? 'Failed to fetch models',
+      }));
     }
-  }, [type, accountId, accountKey, accountBase, accountExtra, module]);
+  }, [identity, type, module, accountId, accountKey, accountBase, accountExtra]);
 
   const fetchNow = useCallback(() => {
-    if (timer.current) clearTimeout(timer.current);
+    if (timer.current) {
+      clearTimeout(timer.current);
+      timer.current = null;
+    }
     void run();
   }, [run]);
 
   const scheduleFetch = useCallback(() => {
-    if (timer.current) clearTimeout(timer.current);
+    if (timer.current) {
+      clearTimeout(timer.current);
+      timer.current = null;
+    }
     timer.current = setTimeout(() => {
+      timer.current = null;
       void run();
     }, debounceMs);
   }, [run, debounceMs]);
 
-  return { models, voices, fetching, error, fetchNow, scheduleFetch };
+  // Never surface state recorded for another provider/account — even before
+  // the reset effect has run.
+  const isCurrent = state.identity === identity;
+
+  return {
+    models: isCurrent ? state.models : null,
+    voices: isCurrent ? state.voices : null,
+    fetching: isCurrent ? state.fetching : false,
+    error: isCurrent ? state.error : null,
+    fetchNow,
+    scheduleFetch,
+  };
 }
