@@ -23,7 +23,8 @@ const MISTRAL_OPTION: ProviderOption = { id: 'mistral', name: 'Mistral', icon: '
 const OLLAMA_OPTION: ProviderOption = { id: 'ollama', name: 'Ollama', icon: 'paw' };
 const LOCALAI_OPTION: ProviderOption = { id: 'localai', name: 'LocalAI', icon: 'server-network' };
 // OpenCode Go — the OpenCode Go / Go Plus / Go Teams subscription (chat-family
-// only: no embeddings/speech, so it is never offered for rag/tts/stt/imagination).
+// modules plus RAG embeddings; still no speech, so it is never offered for
+// tts/stt/imagination).
 const OPENCODEGO_OPTION: ProviderOption = { id: 'opencodego', name: 'OpenCode Go', icon: 'console-line' };
 
 // ── Per-slot STT provider lists (provider-registry 6-5 step 2, A11, R-AUDIO) ─
@@ -143,6 +144,7 @@ export const MODULE_TYPES: ModuleTypeConfig[] = [
     MISTRAL_OPTION,
     OLLAMA_OPTION,
     LOCALAI_OPTION,
+    OPENCODEGO_OPTION,
   ], hasGeneralSettings: false, moduleSpecificFields: [
     {
       key: 'embedding_concurrency',

@@ -41,16 +41,20 @@ reused, while per-use tuning lives on the module config.
 Competitor removal (R9, plan §11) deleted three competitor providers entirely
 — clients, configs, sync tables and every app-side trace — leaving **13**
 provider types; **OpenCode Go** (`opencodego`, the OpenCode Go / Go Plus / Go
-Teams subscription) joins as the 14th. Chat-family only — the engine has no
-embeddings or speech client for it, so the provider pickers offer it for
-Backend, Cognition, Movement and Vision only:
+Teams subscription) joins as the 14th. It serves chat models for the four
+chat-family modules and embeddings for RAG, but has no speech client, so the
+provider pickers offer it for Backend, Cognition, Movement, Vision and RAG
+only (never TTS, STT, VAD or Imagination):
 
 `openai`, `anthropic`, `google`, `xai`, `mistral`, `openrouter`,
 `elevenlabs`, `openaicompatible`, `opencodego`, `ollama`, `localai`,
 `comfyui`, `soulvoice`, `soulbitscloud`.
 
 `opencodego`'s account is a required **OpenCode Console key** plus an optional
-`base_url` (empty = `https://opencode.ai/inference/go/openai/v1`); the stable
+`base_url` service-root override (empty = `https://opencode.ai/inference/go`;
+the chat, models and embeddings paths derive from it). The same account is
+reused by the chat modules and RAG, where the capability model id maps to the
+embedding model and defaults to `qwen3-embedding-8b`. The stable
 `x-opencode-session` header and the self-identifying User-Agent are
 engine-owned, so the app carries no auth-style/fingerprint fields for it.
 
@@ -93,7 +97,9 @@ provider-specific and owned by the engine:
   `meta.min_tier` (used by seeding's model selection).
 - **OpenCode Go** reads the Go model list (`/inference/go/v1/models` — a
   different prefix from the chat base); free-tier models answer `403` from
-  non-OpenCode clients and surface as `scope_limited`.
+  non-OpenCode clients and surface as `scope_limited`. Its live listing is
+  chat/text descriptors only; the RAG embedding model `qwen3-embedding-8b`
+  comes from the offline capability catalog (`embedding` tag).
 
 The app wraps this in `src/services/providers/providerModelFetch.ts`, which
 **caches** results keyed by `(type, module, base_url, api-key tail)` so

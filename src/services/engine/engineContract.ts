@@ -43,7 +43,7 @@
  * against.
  *
  * MUST equal `info.version` in the engine repo's
- * `docs/api/management/openapi.yaml` (today: `1.12.0`). When the engine changes
+ * `docs/api/management/openapi.yaml` (today: `1.16.0`). When the engine changes
  * the app-facing wire surface it bumps its openapi version and this constant is
  * bumped in the same coordinated change; the `engineContractConformance` canary
  * fails if only one side moves.
@@ -139,7 +139,8 @@
  * 1.10.0 → 1.12.0 (opencodego provider, 2026-11-15): the app now ships with an
  * engine whose management contract is 1.12.0 — the **OpenCode Go** provider
  * type (`opencodego`) landed on top of the engine's tier-1 model catalog
- * release (1.11.0). It is chat-family only: a provider account row carries the
+ * release (1.11.0). At that release it covered the chat-family modules only
+ * (RAG embeddings arrived in 1.16.0): a provider account row carries the
  * OpenCode Console `api_key` (required) + optional `base_url`, and a module
  * config's merged provider object carries the OpenAI-style capability overlay
  * (model + sampling + `n`). No app-facing route or existing shape changed; the
@@ -177,8 +178,18 @@
  * `EntitySessionService.selectGreeting` dispatch). The event is emitted over
  * the existing entity WebSocket like `GENERATE_GREETING` /
  * `START_NEW_SCENARIO`, so it carries no manifest row.
+ *
+ * 1.15.0 → 1.16.0 (OG-E1, OpenCode Go RAG embeddings, 2026-12-16): the
+ * `opencodego` provider account is now also accepted for the RAG module as a
+ * first-class embeddings provider. The OpenAPI RAG module-config schema
+ * documents the `ProviderOpenCodeGo` sub-config (service-root `BaseURL`,
+ * `ApiKey`, `EmbeddingModel`) and the capability overlay's `model` id maps to
+ * `EmbeddingModel` (default `qwen3-embedding-8b`, 4,096 dimensions). The engine
+ * catalog gains the curated `qwen3-embedding-8b` row with the `embedding` tag.
+ * No REST path, endpoint manifest entry or shared fixture key changed; the
+ * canonical/vendored fixtures move to `contractVersion` 1.16.0 in lockstep.
  */
-export const ENGINE_CONTRACT_VERSION = '1.15.0';
+export const ENGINE_CONTRACT_VERSION = '1.16.0';
 
 /** Outcome of a contract-version comparison. */
 export interface ContractVersionCheck {

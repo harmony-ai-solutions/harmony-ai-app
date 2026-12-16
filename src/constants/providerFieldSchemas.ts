@@ -257,9 +257,11 @@ export const PROVIDER_SCHEMAS: Record<string, ProviderSchema> = {
     ],
   },
   // OpenCode Go — the OpenCode Go / Go Plus / Go Teams subscription. Chat
-  // capability only (the engine owns the session header + User-Agent; there
+  // capability for the LLM chat modules plus RAG embeddings (scope: `model`
+  // only; the RAG capability card exposes just the model picker, defaulting to
+  // qwen3-embedding-8b). The engine owns the session header + User-Agent; there
   // are deliberately no auth-style/fingerprint fields here or in the account
-  // schema). Sampling surface mirrors `openaicompatible`.
+  // schema. Sampling surface mirrors `openaicompatible` (LLM_CHAT_MODULES).
   opencodego: {
     hasModelFetch: false,
     fields: [

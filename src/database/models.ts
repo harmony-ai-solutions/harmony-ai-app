@@ -189,9 +189,10 @@ export interface OpenAICompatibleProviderConfig {
 
 /**
  * OpenCode Go (`opencodego`) — capability half of the provider overlay for
- * OpenCode's Go / Go Plus / Go Teams subscription (chat-family modules only).
- * Wire keys mirror the engine's `ToSyncModel` (snake_case); the account half
- * (`api_key` / `base_url`) lives on the shared `ProviderAccount`.
+ * OpenCode's Go / Go Plus / Go Teams subscription (chat-family modules and the
+ * RAG embeddings module; no speech). Wire keys mirror the engine's
+ * `ToSyncModel` (snake_case); the account half (`api_key` / `base_url`) lives
+ * on the shared `ProviderAccount`.
  */
 export interface OpenCodeGoProviderConfig {
   id: string;

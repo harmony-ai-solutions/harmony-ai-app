@@ -12,11 +12,13 @@ import {
   accountToFormValues,
   accountValuesToWriteDto,
   canonicalProviderKeys,
+  capabilityDefaultsOf,
   capabilityOverlayOf,
   isAccountManaged,
   maskApiKey,
   validateAccount,
 } from '../accountFieldSchemas';
+import { PROVIDER_DEFAULTS } from '../moduleDefaults';
 
 const keysOf = (type: string) => ACCOUNT_SCHEMAS[type].fields.map(f => f.key);
 
@@ -290,6 +292,37 @@ describe('capabilityOverlayOf — engine squashed-key projection', () => {
       voice_id: 'v',
     });
     expect(canonicalProviderKeys('elevenlabs', null)).toEqual({});
+  });
+});
+
+describe('capabilityDefaultsOf — module-specific defaults', () => {
+  it('seeds the OpenCode Go RAG slot with the embedding model and no chat sampling keys', () => {
+    const rag = capabilityDefaultsOf(
+      'opencodego',
+      PROVIDER_DEFAULTS.opencodego,
+      'rag',
+    );
+    expect(rag).toEqual({ model: 'qwen3-embedding-8b' });
+  });
+
+  it('keeps the OpenCode Go chat default model and sampling keys for chat modules', () => {
+    const chat = capabilityDefaultsOf(
+      'opencodego',
+      PROVIDER_DEFAULTS.opencodego,
+      'backend',
+    );
+    expect(chat.model).toBe('deepseek-v4.1-flash');
+    expect(chat).toHaveProperty('temperature', 0.7);
+    expect(chat).toHaveProperty('extra_params', '{}');
+  });
+
+  it('does not leak the RAG model override into other modules or providers', () => {
+    expect(
+      capabilityDefaultsOf('opencodego', PROVIDER_DEFAULTS.opencodego, 'vision').model,
+    ).toBe('deepseek-v4.1-flash');
+    expect(
+      capabilityDefaultsOf('openai', PROVIDER_DEFAULTS.openai, 'rag').model,
+    ).toBe('gpt-4o');
   });
 });
 

@@ -87,11 +87,12 @@ describe('moduleConfiguration — reactivated providers (6-5)', () => {
 });
 
 describe('moduleConfiguration — OpenCode Go (opencodego)', () => {
-  // OpenCode Go serves chat models only — no embeddings/speech — so it is
-  // offered ONLY by the four chat-family modules.
-  const OPENCODEGO_MODULES = ['backend', 'cognition', 'movement', 'vision'];
+  // OpenCode Go serves chat models for the four chat-family modules plus RAG
+  // embeddings (qwen3-embedding-8b) — still no speech, so it is never offered
+  // by tts/stt/imagination.
+  const OPENCODEGO_MODULES = ['backend', 'cognition', 'movement', 'rag', 'vision'];
 
-  it('lists OpenCode Go in exactly the four chat-family modules', () => {
+  it('lists OpenCode Go in the chat-family modules plus RAG', () => {
     const actualModules = MODULE_TYPES.filter(m =>
       m.providerOptions.some(p => p.id === 'opencodego'),
     )
@@ -100,11 +101,16 @@ describe('moduleConfiguration — OpenCode Go (opencodego)', () => {
     expect(actualModules).toEqual([...OPENCODEGO_MODULES].sort());
   });
 
-  it('never offers OpenCode Go for rag, tts, stt or imagination', () => {
-    for (const moduleType of ['rag', 'tts', 'stt', 'imagination']) {
+  it('never offers OpenCode Go for tts, stt or imagination', () => {
+    for (const moduleType of ['tts', 'stt', 'imagination']) {
       const module = MODULE_TYPES.find(m => m.id === moduleType);
       expect(module?.providerOptions.some(p => p.id === 'opencodego')).toBe(false);
     }
+  });
+
+  it('offers OpenCode Go for RAG embeddings', () => {
+    const rag = MODULE_TYPES.find(m => m.id === 'rag');
+    expect(rag?.providerOptions.some(p => p.id === 'opencodego')).toBe(true);
   });
 
   it('renders as "OpenCode Go" with a console icon', () => {

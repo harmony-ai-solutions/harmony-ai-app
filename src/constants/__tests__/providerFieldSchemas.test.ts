@@ -134,6 +134,12 @@ describe('providerFieldSchemas — OpenCode Go', () => {
       expect(moduleKeys).not.toContain('sampling_preset_name');
     }
   });
+
+  it('exposes only the model field for the RAG embedding capability', () => {
+    const ragKeys = getProviderFieldsForModule('opencodego', 'rag').map(f => f.key);
+    expect(ragKeys).toEqual(['model']);
+    expect(field('opencodego', 'model')).toMatchObject({ catalog: true, label: 'Model' });
+  });
 });
 
 describe('providerFieldSchemas — one logical completion-token limit', () => {

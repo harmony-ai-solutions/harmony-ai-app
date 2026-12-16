@@ -100,10 +100,12 @@ describe('engine contract — version gate', () => {
     expect(checkContractVersion('1.12.0').ok).toBe(false);
     expect(checkContractVersion('1.13.0').ok).toBe(false);
     // 1.15.0 added the SELECT_GREETING event surface (authored-opening
-    // selection); a 1.14.0 artifact lacks it, so the pinning gate now rejects
-    // that artifact too.
+    // selection); a 1.14.0 artifact lacks it.
     expect(checkContractVersion('1.14.0').ok).toBe(false);
-    expect(checkContractVersion('1.15.0').ok).toBe(true);
+    // 1.16.0 adds OpenCode Go as a RAG embeddings provider (the schema now
+    // documents ProviderOpenCodeGo), so the pinning gate rejects 1.15.0 too.
+    expect(checkContractVersion('1.15.0').ok).toBe(false);
+    expect(checkContractVersion('1.16.0').ok).toBe(true);
     expect(checkContractVersion('1.6.0').ok).toBe(false);
     expect(checkContractVersion('1.5.0').ok).toBe(false);
     expect(checkContractVersion('1.4.0').ok).toBe(false);

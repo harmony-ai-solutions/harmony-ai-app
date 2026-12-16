@@ -37,7 +37,9 @@ without implementing them.
      endpoint paths resolve per-capability). Preserve this invariant.
   4. Catalog: `opencodego` Tier-1 entries carry `capabilities: ["chat"]`; a future
      `jev-1.13` entry would carry `["decision"]`; module slots filter on the tag
-     (existing `CatalogModel.Capabilities` field — no schema change).
+     (existing `CatalogModel.Capabilities` field — no schema change). (OG-E1
+     2026-12-16 added the curated `qwen3-embedding-8b` row with
+     `capabilities: ["embedding"]` for RAG.)
 
 ## Phases
 
@@ -113,6 +115,6 @@ from live manifests/bucket, never from the gradle default.
 - **Free-tier models** return 403 from non-OpenCode clients → verify classifies as
   `scope_limited` (existing taxonomy).
 - **Per-model usage limits** (5h / weekly / monthly $ windows) can 429 → `throttled`.
-- OpenCode Go has **no embeddings/speech** → never offered for RAG/TTS/STT/VAD/Imagination.
+- OpenCode Go has **no speech API** → never offered for TTS/STT/VAD/Imagination. (Embeddings for RAG were added later, 2026-12-16 — OG-E1 — using `qwen3-embedding-8b`, 4,096 dimensions, with the existing account.)
 - Per AGENTS.md: run `gitnexus impact` before editing any engine symbol, and
   `gitnexus detect_changes` before committing in either repo.

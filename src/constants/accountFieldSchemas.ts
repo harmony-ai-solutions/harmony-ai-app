@@ -33,6 +33,7 @@ import {
   LLM_CHAT_MODULES,
   PROVIDER_SCHEMAS,
 } from './providerFieldSchemas';
+import { PROVIDER_MODULE_DEFAULTS } from './moduleDefaults';
 import type { ProviderAccountWriteDto } from '../services/engine/EngineApiClient';
 
 export interface AccountSchema {
@@ -140,10 +141,10 @@ export const ACCOUNT_SCHEMAS: Record<string, AccountSchema> = {
     fields: [
       nameField,
       { key: 'api_key', label: 'API Key', type: 'password', required: true,
-        tooltip: 'OpenCode Console key (opencode.ai/console → Go).' },
+        tooltip: 'OpenCode Console key (opencode.ai/console → Go). Shared by chat modules and RAG embeddings.' },
       { key: 'base_url', label: 'Base URL', type: 'text',
-        placeholder: 'https://opencode.ai/inference/go/openai/v1',
-        tooltip: 'Leave empty for the default OpenCode Go endpoint.' },
+        placeholder: 'https://opencode.ai/inference/go',
+        tooltip: 'Optional service-root override (leave empty for the default OpenCode Go root; chat, models and embeddings paths derive from it).' },
     ],
   },
   ollama: {
@@ -447,6 +448,16 @@ export function capabilityDefaultsOf(
       }
     }
     overlay[key] = value;
+  }
+  // Module-specific overrides (e.g. OpenCode Go RAG defaults to the embedding
+  // model instead of the chat model). Only keys exposed for the module apply.
+  if (modelModuleType !== undefined) {
+    const overrides = PROVIDER_MODULE_DEFAULTS[type]?.[modelModuleType];
+    if (overrides) {
+      for (const [key, value] of Object.entries(overrides)) {
+        if (moduleKeys === null || moduleKeys.has(key)) overlay[key] = value;
+      }
+    }
   }
   return overlay;
 }

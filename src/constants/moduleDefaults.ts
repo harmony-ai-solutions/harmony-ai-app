@@ -46,8 +46,9 @@ export const PROVIDER_DEFAULTS: Record<string, Record<string, any>> = {
   },
   opencodego: {
     name: '',
-    // Empty == the engine's canonical OpenCode Go endpoint
-    // (https://opencode.ai/inference/go/openai/v1).
+    // Empty == the engine's canonical OpenCode Go service root
+    // (https://opencode.ai/inference/go; the chat/models/embeddings paths
+    // derive from it). Non-empty values override that root.
     base_url: '',
     api_key: '',
     model: 'deepseek-v4.1-flash',
@@ -251,6 +252,21 @@ export const PROVIDER_DEFAULTS: Record<string, Record<string, any>> = {
     format: 'wav',
     image_aspect_ratio: '1:1',
     image_size: '1k',
+  },
+};
+
+/**
+ * Module-specific capability defaults applied on top of {@link PROVIDER_DEFAULTS}
+ * when a fresh provider slot is seeded for a module. OpenCode Go serves chat
+ * models for the chat-family modules and the embeddings endpoint for RAG, so a
+ * new RAG slot defaults to qwen3-embedding-8b rather than the chat default.
+ */
+export const PROVIDER_MODULE_DEFAULTS: Record<
+  string,
+  Record<string, Record<string, any>>
+> = {
+  opencodego: {
+    rag: { model: 'qwen3-embedding-8b' },
   },
 };
 
