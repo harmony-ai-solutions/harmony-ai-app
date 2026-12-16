@@ -1399,10 +1399,12 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
   useEffect(() => {
     const handleNewMessage = (receivedInteractionId: string) => {
       if (receivedInteractionId === currentInteractionIdRef.current) {
-        // A new turn begins: any reveal note from the previous reveal must not
-        // linger between messages (an APPEARANCE_UPDATE for THIS turn may set
-        // a fresh note right after the reply event).
-        if (chatEntityId) avatarStageActions.clearEntityRevealNote(chatEntityId);
+        // Do NOT clear the reveal note here: the engine dispatches the reply
+        // ENTITY_UTTERANCE and the APPEARANCE_UPDATE flip back-to-back, and
+        // the async utterance handler's message:received can land after the
+        // note was set for this very turn. The note is cleared when the next
+        // user turn starts (send handlers) or by an APPEARANCE_UPDATE without
+        // a note.
         // Reload messages from database
         if (participantKey) {
           getRecentConversationMessages(
@@ -2093,6 +2095,9 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
         return;
       }
 
+      // A new user turn begins: drop any reveal note from the previous turn.
+      if (chatEntityId) avatarStageActions.clearEntityRevealNote(chatEntityId);
+
       try {
         // Resolve emoji actions in the text.
         // OWN entity id — not the interaction id — matching the picker/editor and
@@ -2166,6 +2171,9 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
         return;
       }
 
+      // A new user turn begins: drop any reveal note from the previous turn.
+      if (chatEntityId) avatarStageActions.clearEntityRevealNote(chatEntityId);
+
       try {
         // newAudioMessage stores the message locally and requests transcription.
         // Transcription completes server-side and fires 'transcription:completed'.
@@ -2216,6 +2224,9 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
         // Rethrow so the input bar keeps the previews for a retry.
         throw new Error('Session not active');
       }
+
+      // A new user turn begins: drop any reveal note from the previous turn.
+      if (chatEntityId) avatarStageActions.clearEntityRevealNote(chatEntityId);
 
       try {
         const trimmedCaption = caption?.trim();

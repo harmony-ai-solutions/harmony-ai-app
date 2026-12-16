@@ -135,6 +135,7 @@ jest.mock('../../services/EntitySessionService', () => {
   svc.reconcilePendingMessages = jest.fn();
   svc.clearPendingMessages = jest.fn();
   svc.patchPendingMessage = jest.fn();
+  svc.sendTextMessage = jest.fn().mockResolvedValue(undefined);
   return { __esModule: true, EntitySessionService: svc, default: svc };
 });
 
@@ -423,7 +424,7 @@ describe('ChatDetailScreen — character state (Phase 5)', () => {
     expect(queryByTestId('chat-reveal-note')).toBeNull();
   });
 
-  it('clears the reveal note when a new message arrives', async () => {
+  it('keeps the reveal note when the reply message event arrives (engine dispatch race)', async () => {
     avatarStageActions.setEntityRevealNote(partnerEntityId, {
       key: 'reveal.changed_outfit',
       text: 'Iris changed her outfit.',
@@ -436,6 +437,26 @@ describe('ChatDetailScreen — character state (Phase 5)', () => {
     await act(async () => {
       (EntitySessionService as any).emit('message:received', 'ix-test');
       await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(queryByTestId('chat-reveal-note')).toBeTruthy();
+    });
+    expect(avatarStageActions.revealNoteFor(partnerEntityId)).not.toBeNull();
+  });
+
+  it('clears the reveal note when the user starts the next turn', async () => {
+    avatarStageActions.setEntityRevealNote(partnerEntityId, {
+      key: 'reveal.changed_outfit',
+      text: 'Iris changed her outfit.',
+      params: { name: 'Iris' },
+    });
+
+    const { findByTestId, getByTestId, queryByTestId } = await renderScreen();
+    expect(await findByTestId('chat-reveal-note')).toBeTruthy();
+
+    await act(async () => {
+      await getByTestId('chat-input-mock').props.onSendText('Hello again');
     });
 
     await waitFor(() => {
