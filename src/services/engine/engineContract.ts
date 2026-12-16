@@ -43,7 +43,7 @@
  * against.
  *
  * MUST equal `info.version` in the engine repo's
- * `docs/api/management/openapi.yaml` (today: `1.16.0`). When the engine changes
+ * `docs/api/management/openapi.yaml` (today: `1.17.0`). When the engine changes
  * the app-facing wire surface it bumps its openapi version and this constant is
  * bumped in the same coordinated change; the `engineContractConformance` canary
  * fails if only one side moves.
@@ -188,8 +188,17 @@
  * catalog gains the curated `qwen3-embedding-8b` row with the `embedding` tag.
  * No REST path, endpoint manifest entry or shared fixture key changed; the
  * canonical/vendored fixtures move to `contractVersion` 1.16.0 in lockstep.
+ *
+ * 1.16.0 → 1.17.0 (DM-1A, cognition decision-model slot, 2026-12-16): a
+ * cognition module config now accepts and returns an optional nested `decision`
+ * object (provider, provider_account_id, capability_json, calls, merged
+ * provider block). The OpenAPI schema documents `DecisionConfig` and the nested
+ * decision object on module-config create/update/read. Empty/disabled means
+ * off; no runtime cognition call uses it yet and no REST path, endpoint
+ * manifest entry or shared fixture key changed — the canonical/vendored
+ * fixtures move to `contractVersion` 1.17.0 in lockstep.
  */
-export const ENGINE_CONTRACT_VERSION = '1.16.0';
+export const ENGINE_CONTRACT_VERSION = '1.17.0';
 
 /** Outcome of a contract-version comparison. */
 export interface ContractVersionCheck {
