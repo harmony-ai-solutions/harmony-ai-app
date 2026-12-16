@@ -173,14 +173,23 @@ and `providerFieldSchemas.ts` (capability-only fields).
   OpenRouter requires one while the local server may save an empty model). It
   is a `Provider → Account → Capability` card below the main cognition LLM
   card with a model-only capability scope (`decision` tag; chat pickers exclude
-  decision rows and decision models exclude chat rows), an
+  decision rows and decision models exclude chat rows — the decision slot's
+  catalogue filter is strict: only rows declaring the `decision` capability are
+  offered, so the general "unknown ⇒ don't hide" rule does not apply there), an
   `Off (use the chat model)` / `"disabled"` empty state, and a per-call
   **Use the decision model for** switch. Today only the **expression selection
   (face + stance) and reveal choice** switch is shown, default on; the stored
   `decision_calls_json` shape already carries `emotion`/`recon`/`outreach`
-  flags so their switches land without a data migration. OpenRouter offers the
-  catalogue's decision rows by their labels (notes included) plus
-  **Custom model…**; the local OpenAI-compatible server uses the account's
+  flags so their switches land without a data migration. OpenCode Go and
+  OpenRouter run live discovery with `module=decision` (on account selection
+  with the usual debounce/revalidation, plus **Fetch from provider**), guard the
+  result to entries declaring the `decision` capability, and fall back to the
+  static catalogue's decision rows (by their labels, notes included) plus
+  **Custom model…** when that leaves nothing or the fetch fails, errors or times
+  out — so an engine without decision-aware discovery still shows the
+  catalogue. Labels come from the live list when used, otherwise from the
+  catalogue; a saved model absent from both stays visible as the current value.
+  The local OpenAI-compatible server sends no discovery and uses the account's
   required base URL and optional key and a free-text model. The card carries
   the fallback sentence (*the chat model answers as usual*), the privacy notice
   (*these calls send the conversation's context to the provider chosen here*)
