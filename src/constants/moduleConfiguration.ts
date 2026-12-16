@@ -93,10 +93,10 @@ export function decisionCostNoticeKey(provider: string | null | undefined): stri
 
 // ── Decision slot call flags (DM-2) ──────────────────────────────────────────
 // The persisted shape is a JSON object of booleans keyed by side-call name.
-// Only the expression switch is shown today; emotion/recon/outreach are stored
-// and preserved so their switches can be added without changing the shape.
-// Effective defaults when a slot is configured: expression=true; the other
-// three=false (engine defaults in config.DecisionCallsConfig).
+// All four switches are shown in the decision card (DM-2d): expression,
+// emotion (feelings), recon, outreach. Effective defaults when a slot is
+// configured: expression=true; the other three=false (engine defaults in
+// config.DecisionCallsConfig).
 export const DECISION_CALL_KEYS = ['expression', 'emotion', 'recon', 'outreach'] as const;
 export type DecisionCallKey = (typeof DECISION_CALL_KEYS)[number];
 export const DECISION_CALL_DEFAULTS: Readonly<Record<DecisionCallKey, boolean>> = {

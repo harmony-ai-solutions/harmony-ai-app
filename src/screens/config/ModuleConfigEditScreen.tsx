@@ -66,7 +66,9 @@ import {
   ModuleTypeConfig,
   ProviderOption,
   STT_SLOT_PROVIDER_OPTIONS,
+  DecisionCallKey,
   decisionCostNoticeKey,
+  effectiveDecisionCalls,
   parseDecisionCallsJson,
   serializeDecisionCallsJson,
 } from '../../constants/moduleConfiguration';
@@ -205,6 +207,44 @@ const MODULE_REPOSITORIES: Record<string, {
 };
 
 const EMPTY_SLOT: SlotState = { providerType: '', accountId: null, capability: {} };
+
+/**
+ * Cognition decision slot call switches (DM-2d), in display order: expression
+ * then the three further calls (feelings = `emotion`, recon, outreach). Labels
+ * are the short switch names; hints carry the full sentences from DM-3. The
+ * three further switches default off (`effectiveDecisionCalls`); expression
+ * keeps its existing default on when the slot is configured.
+ */
+const DECISION_CALL_SWITCHES: ReadonlyArray<{
+  key: DecisionCallKey;
+  labelKey: string;
+  hintKey?: string;
+  testID: string;
+}> = [
+  {
+    key: 'expression',
+    labelKey: 'decisionCallExpression',
+    testID: 'decision-call-expression',
+  },
+  {
+    key: 'emotion',
+    labelKey: 'decisionCallEmotion',
+    hintKey: 'decisionCallEmotionHint',
+    testID: 'decision-call-emotion',
+  },
+  {
+    key: 'recon',
+    labelKey: 'decisionCallRecon',
+    hintKey: 'decisionCallReconHint',
+    testID: 'decision-call-recon',
+  },
+  {
+    key: 'outreach',
+    labelKey: 'decisionCallOutreach',
+    hintKey: 'decisionCallOutreachHint',
+    testID: 'decision-call-outreach',
+  },
+];
 
 /** STT's Realtime Stream Buffer fields (Advanced-only; validated on save). */
 const STT_BUFFER_FIELDS: FieldDefinition[] = [
@@ -825,13 +865,11 @@ export const ModuleConfigEditScreen: React.FC = () => {
           moduleFields.decision_capability_json = decisionActive
             ? serializeCapability(decisionSlot?.capability ?? {})
             : '{}';
+          // Every active slot writes all four call flags: expression keeps its
+          // default on (explicit false preserved), the three further calls
+          // default off.
           moduleFields.decision_calls_json = decisionActive
-            ? serializeDecisionCallsJson({
-                ...decisionCalls,
-                // Expression is on by default when the slot is configured; an
-                // explicit false is preserved.
-                expression: decisionCalls.expression !== false,
-              })
+            ? serializeDecisionCallsJson(effectiveDecisionCalls(decisionCalls))
             : '{}';
         }
         moduleConfig = {
@@ -978,11 +1016,12 @@ export const ModuleConfigEditScreen: React.FC = () => {
     );
   };
 
-  /** Cognition decision slot: expression switch + fallback/privacy/cost copy. */
+  /** Cognition decision slot: four call switches + fallback/privacy/cost copy. */
   const renderDecisionSupplement = () => {
     const decisionSlot = slots.decision;
     const decisionActive =
       !!decisionSlot?.providerType && decisionSlot.providerType !== 'disabled';
+    const calls = effectiveDecisionCalls(decisionCalls);
     return (
       <View style={styles.decisionSupplement}>
         {decisionActive ? (
@@ -990,19 +1029,23 @@ export const ModuleConfigEditScreen: React.FC = () => {
             <ThemedText size={12} variant="secondary" weight="medium">
               {t('decisionCallsTitle')}
             </ThemedText>
-            <FormField
-              field={{
-                key: 'decision_call_expression',
-                label: t('decisionCallExpression'),
-                type: 'toggle',
-                toggleValueType: 'boolean',
-              }}
-              value={decisionCalls.expression !== false}
-              onChange={(_key, value) =>
-                setDecisionCalls((prev) => ({ ...prev, expression: !!value }))
-              }
-              testID="decision-call-expression"
-            />
+            {DECISION_CALL_SWITCHES.map((sw) => (
+              <FormField
+                key={sw.key}
+                field={{
+                  key: `decision_call_${sw.key}`,
+                  label: t(sw.labelKey),
+                  tooltip: sw.hintKey ? t(sw.hintKey) : undefined,
+                  type: 'toggle',
+                  toggleValueType: 'boolean',
+                }}
+                value={calls[sw.key]}
+                onChange={(_key, value) =>
+                  setDecisionCalls((prev) => ({ ...prev, [sw.key]: !!value }))
+                }
+                testID={sw.testID}
+              />
+            ))}
           </>
         ) : null}
         <ThemedText size={12} variant="muted" testID="decision-copy-fallback">

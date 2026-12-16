@@ -2049,6 +2049,68 @@ describe('modules adapter — cognition decision slot (DM-2)', () => {
       expect(call.body).not.toHaveProperty('decision');
     }
   });
+
+  it('maps the four call flags flat ↔ nested with the right values (DM-2d)', async () => {
+    const server = createMockManagementServer([
+      {
+        method: 'GET',
+        path: '/api/module-configs/cognition',
+        json: [
+          {
+            id: 'c-legacy',
+            name: 'cog-legacy',
+            provider: 'opencodego',
+            provider_account_id: 'chat-acc',
+            maxcognitionevents: 10,
+            generateexpressions: true,
+            decision: {
+              provider: 'opencodego',
+              provider_account_id: 'dec-acc',
+              capability_json: { model: 'jev-1.14' },
+              calls: { expression: true },
+            },
+            deleted_at: null,
+          },
+        ],
+      },
+      {
+        method: 'POST',
+        path: '/api/module-configs/cognition',
+        status: 201,
+        json: { id: 'c-new', status: 'ok' },
+      },
+    ]);
+    install(server);
+    // A body saved before DM-2d (only expression) reads as only expression;
+    // the screen applies the three off defaults and saves all four flags.
+    const legacy = (await modulesRepo.getAllCognitionConfigs())[0];
+    expect(JSON.parse(legacy.decision_calls_json)).toEqual({ expression: true });
+
+    await modulesRepo.createCognitionConfig({
+      name: 'cog-four',
+      provider: 'opencodego',
+      provider_account_id: 'chat-acc',
+      capability_json: '{}',
+      max_cognition_events: 10,
+      generate_expressions: 0,
+      decision_provider: 'opencodego',
+      decision_provider_account_id: 'dec-acc',
+      decision_capability_json: JSON.stringify({ model: 'jev-1.14' }),
+      decision_calls_json: JSON.stringify({
+        expression: false,
+        emotion: true,
+        recon: false,
+        outreach: true,
+      }),
+    });
+    const body = server.lastCall('POST', '/api/module-configs/cognition')!.body as Record<string, any>;
+    expect(body.decision.calls).toEqual({
+      expression: false,
+      emotion: true,
+      recon: false,
+      outreach: true,
+    });
+  });
 });
 
 describe('providers adapter — decision account in use (DM-2)', () => {

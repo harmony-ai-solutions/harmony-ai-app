@@ -278,3 +278,47 @@ describe('moduleConfiguration — decision call flag helpers (DM-2)', () => {
     expect(serializeDecisionCallsJson({ bogus: true })).toBe('{}');
   });
 });
+
+describe('moduleConfiguration — decision switch copy and four-flag body (DM-2d)', () => {
+  it('pins the feelings, recon and outreach labels and sentences (DM-3 wording)', () => {
+    const copy = enModuleConfig as Record<string, string>;
+    expect(copy.decisionCallEmotion).toBe('Feelings');
+    expect(copy.decisionCallEmotionHint).toBe(
+      'Let the decision model score how this turn changes each of the eight feelings; the chat model still writes the reply.',
+    );
+    expect(copy.decisionCallRecon).toBe('Recon / self-reflection');
+    expect(copy.decisionCallReconHint).toBe(
+      'Let the decision model decide whether the character corrects its reply or adds a follow-up; the chat model still writes any added text.',
+    );
+    expect(copy.decisionCallOutreach).toBe('Outreach');
+    expect(copy.decisionCallOutreachHint).toBe(
+      'Let the decision model decide whether the character wants to reach out and to whom; the chat model still writes the message and inner thoughts.',
+    );
+  });
+
+  it('keeps the generic privacy/fallback sentences and the provider cost sentences unchanged', () => {
+    const copy = enModuleConfig as Record<string, string>;
+    expect(copy.decisionPrivacyNotice).toBe(
+      "When you use a decision model, these calls send the conversation's context to the provider chosen here.",
+    );
+    expect(copy.decisionPrivacyNotice).not.toMatch(/expression/i);
+    expect(copy.decisionFallbackHint).toBe(
+      'If a decision call fails or times out, the chat model answers as usual.',
+    );
+    expect(copy.decisionCostNotice).toBe(
+      'Decision models are billed per use on OpenCode Go, at list price.',
+    );
+    expect(copy.decisionCostNoticeOpenRouter).toBe(
+      "Decision models are billed per use by OpenRouter, at each model's listed price.",
+    );
+    expect(copy.decisionCostNoticeOpenAICompatible).toBe(
+      'These calls go to the server you configured; there is no per-use cost.',
+    );
+  });
+
+  it('emits all four flags in order from the effective defaults (DM-2d)', () => {
+    expect(
+      serializeDecisionCallsJson(effectiveDecisionCalls('{"emotion":true,"outreach":true}')),
+    ).toBe('{"expression":true,"emotion":true,"recon":false,"outreach":true}');
+  });
+});

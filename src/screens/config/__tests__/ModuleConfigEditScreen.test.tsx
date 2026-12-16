@@ -787,10 +787,21 @@ describe('ModuleConfigEditScreen — cognition decision slot (DM-2)', () => {
     expect(callSwitch.props.value).toBe(true);
     expect(utils.getByText('decisionCallsTitle')).toBeTruthy();
     expect(utils.getByText('decisionCallExpression')).toBeTruthy();
-    // Hidden experimental call switches are not rendered yet.
-    expect(utils.queryByText('decisionCallEmotion')).toBeNull();
-    expect(utils.queryByText('decisionCallRecon')).toBeNull();
-    expect(utils.queryByText('decisionCallOutreach')).toBeNull();
+    // Four switches render in order: expression, feelings, recon, outreach.
+    const switches = utils.getAllByTestId(/^decision-call-(expression|emotion|recon|outreach)$/);
+    expect(switches.map((s) => s.props.testID)).toEqual([
+      'decision-call-expression',
+      'decision-call-emotion',
+      'decision-call-recon',
+      'decision-call-outreach',
+    ]);
+    expect(switches.map((s) => s.props.value)).toEqual([true, false, false, false]);
+    expect(utils.getByText('decisionCallEmotion')).toBeTruthy();
+    expect(utils.getByText('decisionCallEmotionHint')).toBeTruthy();
+    expect(utils.getByText('decisionCallRecon')).toBeTruthy();
+    expect(utils.getByText('decisionCallReconHint')).toBeTruthy();
+    expect(utils.getByText('decisionCallOutreach')).toBeTruthy();
+    expect(utils.getByText('decisionCallOutreachHint')).toBeTruthy();
     // Decision model defaults to jev-1.14 and is the only capability field.
     expect(utils.getByLabelText('decisionSlotModel')).toBeTruthy();
 
@@ -803,7 +814,12 @@ describe('ModuleConfigEditScreen — cognition decision slot (DM-2)', () => {
     expect(body.decision_provider).toBe('opencodego');
     expect(body.decision_provider_account_id).toBe('dg1');
     expect(JSON.parse(body.decision_capability_json)).toEqual({ model: 'jev-1.14' });
-    expect(JSON.parse(body.decision_calls_json)).toEqual({ expression: true });
+    expect(JSON.parse(body.decision_calls_json)).toEqual({
+      expression: true,
+      emotion: false,
+      recon: false,
+      outreach: false,
+    });
     // No account secrets leak into the flat module config.
     expect(JSON.stringify(body)).not.toContain('sk-');
   });
@@ -826,7 +842,144 @@ describe('ModuleConfigEditScreen — cognition decision slot (DM-2)', () => {
 
     await waitFor(() => expect(createCognitionConfig).toHaveBeenCalledTimes(1));
     const body = (createCognitionConfig as jest.Mock).mock.calls[0][0];
-    expect(JSON.parse(body.decision_calls_json)).toEqual({ expression: false });
+    expect(JSON.parse(body.decision_calls_json)).toEqual({
+      expression: false,
+      emotion: false,
+      recon: false,
+      outreach: false,
+    });
+  });
+
+  it('toggles each of the three new switches and saves all four right values (DM-2d)', async () => {
+    mockModuleType = 'cognition';
+    (listAccounts as jest.Mock).mockResolvedValue([
+      account({ id: 'dg1', type: 'opencodego', name: 'Go' }),
+    ]);
+    const utils = await renderScreen();
+    await fireEvent.press(utils.getByTestId('provider-option-provider-opencodego'));
+    await fireEvent.press(utils.getByTestId('provider-option-decision-opencodego'));
+
+    const byId = (id: string) => utils.getByTestId(id);
+    await waitFor(() => expect(byId('decision-call-emotion')).toBeTruthy());
+    expect([
+      byId('decision-call-expression').props.value,
+      byId('decision-call-emotion').props.value,
+      byId('decision-call-recon').props.value,
+      byId('decision-call-outreach').props.value,
+    ]).toEqual([true, false, false, false]);
+
+    // Toggle each new switch on; the value flips in state immediately.
+    await fireEvent(byId('decision-call-emotion'), 'valueChange', true);
+    expect(byId('decision-call-emotion').props.value).toBe(true);
+    await fireEvent(byId('decision-call-recon'), 'valueChange', true);
+    expect(byId('decision-call-recon').props.value).toBe(true);
+    await fireEvent(byId('decision-call-outreach'), 'valueChange', true);
+    expect(byId('decision-call-outreach').props.value).toBe(true);
+
+    // Mixed final state: expression off, emotion on, recon off, outreach on.
+    await fireEvent(byId('decision-call-expression'), 'valueChange', false);
+    await fireEvent(byId('decision-call-recon'), 'valueChange', false);
+    expect([
+      byId('decision-call-expression').props.value,
+      byId('decision-call-emotion').props.value,
+      byId('decision-call-recon').props.value,
+      byId('decision-call-outreach').props.value,
+    ]).toEqual([false, true, false, true]);
+
+    await fireEvent.changeText(utils.getByTestId('config-name-provider'), 'Subconscious');
+    await fireEvent.press(utils.getByLabelText('Save configuration'));
+
+    await waitFor(() => expect(createCognitionConfig).toHaveBeenCalledTimes(1));
+    const body = (createCognitionConfig as jest.Mock).mock.calls[0][0];
+    expect(JSON.parse(body.decision_calls_json)).toEqual({
+      expression: false,
+      emotion: true,
+      recon: false,
+      outreach: true,
+    });
+  });
+
+  it('loads a saved body with only expression with the three new switches off and saves all four (DM-2d)', async () => {
+    mockModuleType = 'cognition';
+    mockConfigId = 'cog-1';
+    (listAccounts as jest.Mock).mockResolvedValue([
+      account({ id: 'dg1', type: 'opencodego', name: 'Go' }),
+    ]);
+    (getCognitionConfig as jest.Mock).mockResolvedValue(
+      cognitionRow({
+        decision_provider: 'opencodego',
+        decision_provider_account_id: 'dg1',
+        decision_capability_json: JSON.stringify({ model: 'jev-1.14' }),
+        decision_calls_json: JSON.stringify({ expression: true }),
+      }),
+    );
+
+    const utils = await renderScreen();
+    await waitFor(() => expect(utils.getByTestId('decision-call-expression')).toBeTruthy());
+    expect([
+      utils.getByTestId('decision-call-expression').props.value,
+      utils.getByTestId('decision-call-emotion').props.value,
+      utils.getByTestId('decision-call-recon').props.value,
+      utils.getByTestId('decision-call-outreach').props.value,
+    ]).toEqual([true, false, false, false]);
+
+    await fireEvent.press(utils.getByLabelText('Save configuration'));
+    await waitFor(() => expect(updateCognitionConfig).toHaveBeenCalledTimes(1));
+    const body = (updateCognitionConfig as jest.Mock).mock.calls[0][0];
+    expect(JSON.parse(body.decision_calls_json)).toEqual({
+      expression: true,
+      emotion: false,
+      recon: false,
+      outreach: false,
+    });
+  });
+
+  it('persists the four switches across leaving the screen and a fresh launch (DM-2d)', async () => {
+    mockModuleType = 'cognition';
+    mockConfigId = 'cog-1';
+    (listAccounts as jest.Mock).mockResolvedValue([
+      account({ id: 'dg1', type: 'opencodego', name: 'Go' }),
+    ]);
+    let stored: Record<string, any> = cognitionRow({
+      decision_provider: 'opencodego',
+      decision_provider_account_id: 'dg1',
+      decision_capability_json: JSON.stringify({ model: 'jev-1.14' }),
+      decision_calls_json: JSON.stringify({
+        expression: true,
+        emotion: false,
+        recon: false,
+        outreach: false,
+      }),
+    });
+    (getCognitionConfig as jest.Mock).mockImplementation(async () => stored);
+    (updateCognitionConfig as jest.Mock).mockImplementation(async (body: Record<string, any>) => {
+      stored = { ...stored, ...body };
+    });
+
+    const first = await renderScreen();
+    await waitFor(() => expect(first.getByTestId('decision-call-emotion')).toBeTruthy());
+    await fireEvent(first.getByTestId('decision-call-emotion'), 'valueChange', true);
+    await fireEvent(first.getByTestId('decision-call-outreach'), 'valueChange', true);
+    await fireEvent.press(first.getByLabelText('Save configuration'));
+    await waitFor(() => expect(updateCognitionConfig).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(stored.decision_calls_json)).toEqual({
+      expression: true,
+      emotion: true,
+      recon: false,
+      outreach: true,
+    });
+
+    // Leave the screen, then mount fresh against the same persisted body
+    // (the unit-level stand-in for a process restart).
+    await first.unmount();
+    const fresh = await renderScreen();
+    await waitFor(() => expect(fresh.getByTestId('decision-call-expression')).toBeTruthy());
+    expect([
+      fresh.getByTestId('decision-call-expression').props.value,
+      fresh.getByTestId('decision-call-emotion').props.value,
+      fresh.getByTestId('decision-call-recon').props.value,
+      fresh.getByTestId('decision-call-outreach').props.value,
+    ]).toEqual([true, true, false, true]);
   });
 
   it('leaves an empty decision slot valid on save', async () => {
@@ -871,7 +1024,12 @@ describe('ModuleConfigEditScreen — cognition decision slot (DM-2)', () => {
     expect(body.id).toBe('cog-1');
     expect(body.decision_provider).toBe('opencodego');
     expect(JSON.parse(body.decision_capability_json)).toEqual({ model: 'jev-1.14' });
-    expect(JSON.parse(body.decision_calls_json)).toEqual({ expression: true });
+    expect(JSON.parse(body.decision_calls_json)).toEqual({
+      expression: true,
+      emotion: false,
+      recon: false,
+      outreach: false,
+    });
   });
 
   it('clearing the decision provider via Off gives the empty state and clears the slot', async () => {
@@ -885,16 +1043,30 @@ describe('ModuleConfigEditScreen — cognition decision slot (DM-2)', () => {
         decision_provider: 'opencodego',
         decision_provider_account_id: 'dg1',
         decision_capability_json: JSON.stringify({ model: 'jev-1.14' }),
-        decision_calls_json: JSON.stringify({ expression: false }),
+        decision_calls_json: JSON.stringify({
+          expression: false,
+          emotion: true,
+          recon: true,
+          outreach: true,
+        }),
       }),
     );
 
     const utils = await renderScreen();
     await waitFor(() => expect(utils.getByTestId('decision-call-expression')).toBeTruthy());
+    expect([
+      utils.getByTestId('decision-call-expression').props.value,
+      utils.getByTestId('decision-call-emotion').props.value,
+      utils.getByTestId('decision-call-recon').props.value,
+      utils.getByTestId('decision-call-outreach').props.value,
+    ]).toEqual([false, true, true, true]);
     await fireEvent.press(utils.getByTestId('provider-disabled-decision'));
 
     // Empty state: no capability model field and no call switch.
     await waitFor(() => expect(utils.queryByTestId('decision-call-expression')).toBeNull());
+    expect(utils.queryByTestId('decision-call-emotion')).toBeNull();
+    expect(utils.queryByTestId('decision-call-recon')).toBeNull();
+    expect(utils.queryByTestId('decision-call-outreach')).toBeNull();
     expect(utils.queryByLabelText('decisionSlotModel')).toBeNull();
 
     await fireEvent.press(utils.getByLabelText('Save configuration'));
@@ -1035,7 +1207,12 @@ describe('ModuleConfigEditScreen — cognition decision slot (DM-2)', () => {
     expect(JSON.parse(body.decision_capability_json)).toEqual({
       model: 'cloudflare/clef-flash',
     });
-    expect(JSON.parse(body.decision_calls_json)).toEqual({ expression: true });
+    expect(JSON.parse(body.decision_calls_json)).toEqual({
+      expression: true,
+      emotion: false,
+      recon: false,
+      outreach: false,
+    });
     expect(JSON.stringify(body)).not.toContain('sk-');
   });
 
@@ -1080,7 +1257,12 @@ describe('ModuleConfigEditScreen — cognition decision slot (DM-2)', () => {
     expect(body.decision_provider).toBe('openaicompatible');
     expect(body.decision_provider_account_id).toBe('local1');
     expect(JSON.parse(body.decision_capability_json)).toEqual({ model: '' });
-    expect(JSON.parse(body.decision_calls_json)).toEqual({ expression: true });
+    expect(JSON.parse(body.decision_calls_json)).toEqual({
+      expression: true,
+      emotion: false,
+      recon: false,
+      outreach: false,
+    });
     expect(JSON.stringify(body)).not.toContain('localhost');
     expect(JSON.stringify(body)).not.toContain('sk-');
   });
