@@ -1933,6 +1933,58 @@ describe('modules adapter — cognition decision slot (DM-2)', () => {
     expect(JSON.stringify(body)).not.toContain('api_key');
   });
 
+  it('writes OpenRouter with a model and OpenAI Compatible with an empty model (DM-2b)', async () => {
+    const server = createMockManagementServer([
+      {
+        method: 'POST',
+        path: '/api/module-configs/cognition',
+        status: 201,
+        json: { id: 'c-new', status: 'ok' },
+      },
+    ]);
+    install(server);
+    await modulesRepo.createCognitionConfig({
+      name: 'cog-router',
+      provider: 'opencodego',
+      provider_account_id: 'chat-acc',
+      capability_json: '{}',
+      max_cognition_events: 10,
+      generate_expressions: 0,
+      decision_provider: 'openrouter',
+      decision_provider_account_id: 'or-acc',
+      decision_capability_json: JSON.stringify({ model: 'cloudflare/clef-flash' }),
+      decision_calls_json: '{}',
+    });
+    await modulesRepo.createCognitionConfig({
+      name: 'cog-local',
+      provider: 'opencodego',
+      provider_account_id: 'chat-acc',
+      capability_json: '{}',
+      max_cognition_events: 10,
+      generate_expressions: 0,
+      decision_provider: 'openaicompatible',
+      decision_provider_account_id: 'local-acc',
+      decision_capability_json: JSON.stringify({ model: '' }),
+      decision_calls_json: '{}',
+    });
+    const calls = server.calls.filter(
+      (c) => c.method === 'POST' && c.path === '/api/module-configs/cognition',
+    );
+    expect(calls).toHaveLength(2);
+    expect((calls[0].body as Record<string, any>).decision).toEqual({
+      provider: 'openrouter',
+      provider_account_id: 'or-acc',
+      capability_json: { model: 'cloudflare/clef-flash' },
+      calls: { expression: true },
+    });
+    expect((calls[1].body as Record<string, any>).decision).toEqual({
+      provider: 'openaicompatible',
+      provider_account_id: 'local-acc',
+      capability_json: { model: '' },
+      calls: { expression: true },
+    });
+  });
+
   it('defaults an untouched call switch to expression true when the slot is configured', async () => {
     const server = createMockManagementServer([
       {
