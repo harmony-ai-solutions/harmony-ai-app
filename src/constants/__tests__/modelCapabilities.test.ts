@@ -193,6 +193,53 @@ describe('liveModelsForModule — decision-only guard and fallback (DM-2c)', () 
   });
 });
 
+describe('liveModelsForModule — embedding guard for RAG (DM-2d)', () => {
+  const embedLive: ModelInfoDto = { id: 'text-embedding-3-small', capabilities: ['embedding'] };
+  const embedAndChat: ModelInfoDto = { id: 'embed-chat', capabilities: ['embedding', 'chat'] };
+  const chatLive: ModelInfoDto = { id: 'gpt-chat', capabilities: ['chat'] };
+  const ttsLive: ModelInfoDto = { id: 'tts-live', capabilities: ['text_to_speech'] };
+  const visionLive: ModelInfoDto = { id: 'vision-live', capabilities: ['vision'] };
+  const untypedA: ModelInfoDto = { id: 'untyped-a' };
+  const untypedB: ModelInfoDto = { id: 'untyped-b', capabilities: [] };
+
+  it('offers embedding and untyped entries from a mixed live list, never chat or other typed ones', () => {
+    expect(
+      liveModelsForModule([embedLive, chatLive, untypedA], 'rag')?.map((m) => m.id),
+    ).toEqual(['text-embedding-3-small', 'untyped-a']);
+    expect(
+      liveModelsForModule([embedAndChat, chatLive, ttsLive, visionLive], 'rag')?.map((m) => m.id),
+    ).toEqual(['embed-chat']);
+  });
+
+  it('passes a live list of untyped entries through unchanged', () => {
+    const untyped = [untypedA, untypedB];
+    expect(liveModelsForModule(untyped, 'rag')).toEqual(untyped);
+  });
+
+  it('falls back to the offline catalogue when no live entry is embedding/untyped or the fetch errored', () => {
+    expect(liveModelsForModule([chatLive, ttsLive, visionLive], 'rag')).toBeNull();
+    expect(liveModelsForModule([], 'rag')).toBeNull();
+    expect(liveModelsForModule(null, 'rag')).toBeNull();
+    expect(liveModelsForModule([embedLive], 'rag', 'Request timed out')).toBeNull();
+  });
+
+  it('leaves the decision guard and the other modules’ passthrough unchanged', () => {
+    const decisionLive: ModelInfoDto = { id: 'jev-1.14', capabilities: ['decision'] };
+    expect(
+      liveModelsForModule([decisionLive, chatLive, embedLive, untypedA], 'decision')?.map(
+        (m) => m.id,
+      ),
+    ).toEqual(['jev-1.14']);
+    expect(liveModelsForModule([chatLive, embedLive, untypedA], 'backend')).toEqual([
+      chatLive,
+      embedLive,
+      untypedA,
+    ]);
+    expect(liveModelsForModule([chatLive, embedLive], 'cognition')).toEqual([chatLive, embedLive]);
+    expect(liveModelsForModule([chatLive, embedLive], 'tts')).toEqual([chatLive, embedLive]);
+  });
+});
+
 describe('param support (R12 warnings)', () => {
   it('classifies the sampling-param keys', () => {
     expect(isSamplingParamKey('temperature')).toBe(true);

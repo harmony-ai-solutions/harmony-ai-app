@@ -460,6 +460,43 @@ describe('ModuleConfigEditScreen — module-scoped fields per module', () => {
     expect(utils.getByText('embeddingDimensions')).toBeTruthy();
   });
 
+  it('fetches the RAG live list with module=rag and hides chat models from the embedding picker (DM-2d)', async () => {
+    mockModuleType = 'rag';
+    mockCatalog = {
+      openai: [{ id: 'cat-embed', label: 'Catalog Embed', capabilities: ['embedding'] }],
+    };
+    (listAccounts as jest.Mock).mockResolvedValue([
+      account({ id: 'a1', type: 'openai', name: 'Personal' }),
+    ]);
+    (engineApiClient.listProviderModels as jest.Mock).mockResolvedValue({
+      models: [
+        { id: 'live-embed', label: 'Live Embed', capabilities: ['embedding'] },
+        { id: 'live-embed-chat', label: 'Live Embed Chat', capabilities: ['embedding', 'chat'] },
+        { id: 'live-chat', label: 'Live Chat', capabilities: ['chat'] },
+        { id: 'live-untyped', label: 'Live Untyped' },
+      ],
+      voices: [],
+    });
+    const utils = await renderScreen();
+    await fireEvent.press(utils.getByText('OpenAI'));
+
+    // The request body for the embedding slot is unchanged: module=rag.
+    await waitFor(() =>
+      expect(engineApiClient.listProviderModels).toHaveBeenCalledWith({
+        type: 'openai',
+        module: 'rag',
+        api_key: 'sk-1234567890',
+        extra: {},
+      }),
+    );
+    await fireEvent.press(utils.getByLabelText('embeddingModel'));
+    await waitFor(() => expect(utils.getAllByText('Live Embed').length).toBeGreaterThan(0));
+    expect(utils.getAllByText('Live Embed Chat').length).toBeGreaterThan(0);
+    expect(utils.getAllByText('Live Untyped').length).toBeGreaterThan(0);
+    expect(utils.queryByText('Live Chat')).toBeNull();
+    expect(utils.queryByText('Catalog Embed')).toBeNull();
+  });
+
   it('Imagination xAI uses image_model and aspect-ratio chips', async () => {
     mockModuleType = 'imagination';
     mockCatalog = {

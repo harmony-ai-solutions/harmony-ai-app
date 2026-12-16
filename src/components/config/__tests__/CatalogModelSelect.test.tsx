@@ -288,6 +288,41 @@ describe('CatalogModelSelect — registry-backed picker', () => {
     expect(utils.getByText('modelCustom')).toBeTruthy();
   });
 
+  it('RAG slot offers only embedding and untyped live entries, hiding chat models (DM-2d)', async () => {
+    mockCatalog = {
+      openai: [
+        { id: 'cat-embed', label: 'Catalog Embed', capabilities: ['embedding'] },
+        { id: 'cat-chat', label: 'Catalog Chat', capabilities: ['chat'] },
+      ],
+    };
+    const live: ModelInfoDto[] = [
+      { id: 'live-embed', label: 'Live Embed', capabilities: ['embedding'] },
+      { id: 'live-embed-chat', label: 'Live Embed Chat', capabilities: ['embedding', 'chat'] },
+      { id: 'live-chat', label: 'Live Chat', capabilities: ['chat'] },
+      { id: 'live-untyped', label: 'Live Untyped' },
+    ];
+    const utils = await render(
+      <CatalogModelSelect
+        providerType="openai"
+        moduleType="rag"
+        value=""
+        onChange={jest.fn()}
+        label="Model"
+        liveModels={live}
+        canFetch
+        onFetch={jest.fn()}
+      />,
+    );
+    fireEvent.press(utils.getByLabelText('Model'));
+    await waitFor(() => expect(utils.getAllByText('Live Embed').length).toBeGreaterThan(0));
+    expect(utils.getAllByText('Live Embed Chat').length).toBeGreaterThan(0);
+    expect(utils.getAllByText('Live Untyped').length).toBeGreaterThan(0);
+    expect(utils.queryByText('Live Chat')).toBeNull();
+    // The catalogue is not merged in while the guarded live list is used.
+    expect(utils.queryByText('Catalog Embed')).toBeNull();
+    expect(utils.queryByText('Catalog Chat')).toBeNull();
+  });
+
   it('decision slot falls back to catalogue rows when the live list has no decision entry (DM-2c)', async () => {
     mockCatalog = {
       openrouter: [

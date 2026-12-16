@@ -9,8 +9,9 @@
  * pickers + capability forms share:
  *
  *  - {@link catalogModelsForModule} — filter a provider's OFFLINE catalog slice
- *    to the models applicable to a module (live lists are already
- *    engine-filtered via the route's `module` param and pass through unfiltered).
+ *    to the models applicable to a module (the decision and RAG slots also guard
+ *    their LIVE lists — see {@link liveModelsForModule}; other modules pass the
+ *    live list through unchanged).
  *  - {@link isSamplingParamKey} / {@link isParamSupported} — the R12 param
  *    warnings: a model whose `param_support` is DECLARED and omits a param →
  *    warn (never block); UNDECLARED → no warning (sparse coverage pre-5-2,
@@ -75,6 +76,30 @@ function declaresDecisionCapability(model: ModelInfoDto): boolean {
 }
 
 /**
+ * Whether a model declares the `embedding` capability. Unlike the strict
+ * decision slot, the RAG guard keeps entries with NO capability information
+ * at all (a local server or an untyped provider must still offer its models).
+ */
+function declaresEmbeddingCapability(model: ModelInfoDto): boolean {
+  return (model.capabilities ?? []).includes('embedding');
+}
+
+/**
+ * The RAG live guard (DM-2d): keep entries that declare `embedding`, leave out
+ * entries that declare at least one capability without `embedding` (chat,
+ * text-to-speech, vision-only, …), and keep entries with no capability
+ * information at all. An empty result falls back to the offline catalogue.
+ */
+function guardRagLiveModels(liveModels: ModelInfoDto[]): ModelInfoDto[] | null {
+  const guarded = liveModels.filter((model) => {
+    const capabilities = model.capabilities ?? [];
+    if (capabilities.length === 0) return true;
+    return declaresEmbeddingCapability(model);
+  });
+  return guarded.length > 0 ? guarded : null;
+}
+
+/**
  * Modules whose offline catalogue filter is STRICT: a model is offered only if
  * it explicitly declares a tag on the module's accept-list. The decision slot
  * must never accept an untyped legacy row ("unknown ⇒ don't hide" does not
@@ -118,12 +143,22 @@ export function catalogModelsForModule(
  * entries declaring the `decision` capability are offered, and an empty result
  * — or a failed/errored/timed-out fetch (`fetchError`) — falls back to the
  * catalogue's decision rows.
+ *
+ * The RAG (embedding) slot gets the same shape of guard for live lists: chat
+ * and other non-embedding typed models are hidden, embedding and untyped
+ * entries stay, and an empty guarded list (or a failed fetch) falls back to the
+ * offline catalogue's embedding rows. The request sent to the engine is
+ * unchanged (`module: 'rag'`).
  */
 export function liveModelsForModule(
   liveModels: ModelInfoDto[] | null | undefined,
   moduleType: string,
   fetchError?: string | null,
 ): ModelInfoDto[] | null {
+  if (moduleType === 'rag') {
+    if (fetchError || liveModels == null) return null;
+    return guardRagLiveModels(liveModels);
+  }
   if (moduleType !== 'decision') return liveModels ?? null;
   if (fetchError || liveModels == null) return null;
   const decision = liveModels.filter(declaresDecisionCapability);
