@@ -808,7 +808,7 @@ export const CharacterAppearancesScreen: React.FC = () => {
         ) : null}
 
         <View style={styles.headRow}>
-          <ThemedText size={14} weight="bold">
+          <ThemedText size={14} weight="bold" style={styles.headTitle}>
             {t('bindings.title')}
           </ThemedText>
           <ThemedButton
@@ -1075,8 +1075,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    flexWrap: 'wrap',
     gap: 10,
   },
+  headTitle: { flexShrink: 1 },
   card: { padding: 12, gap: 8 },
   bindingRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   bindingBody: { flex: 1, gap: 2 },
