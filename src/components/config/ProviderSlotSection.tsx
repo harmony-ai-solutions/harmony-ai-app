@@ -467,15 +467,22 @@ export const ProviderSlotSection: React.FC<ProviderSlotSectionProps> = ({
     }
   }, [singleId, state.accountId, onAccountChange]);
 
+  // The decision slot's providers (opencodego today, openrouter later) do not
+  // expose a live listing (hasModelFetch false): the picker is catalog +
+  // Custom… only, and no account-switch discovery runs against them.
+  const liveFetchAllowed =
+    modelModuleType !== 'decision' ||
+    PROVIDER_SCHEMAS[state.providerType]?.hasModelFetch === true;
+
   // Account-switch revalidation (§3.2): debounced live fetch on every change
   // (incl. the initial load, so a persisted ref is revalidated).
   const prevAccountId = useRef<string | null | undefined>(undefined);
   useEffect(() => {
-    if (state.accountId && prevAccountId.current !== state.accountId) {
+    if (liveFetchAllowed && state.accountId && prevAccountId.current !== state.accountId) {
       scheduleFetch();
     }
     prevAccountId.current = state.accountId;
-  }, [state.accountId, scheduleFetch]);
+  }, [liveFetchAllowed, state.accountId, scheduleFetch]);
 
   if (!theme) return null;
 
@@ -729,15 +736,9 @@ export const ProviderSlotSection: React.FC<ProviderSlotSectionProps> = ({
             canFetch={account != null}
             fetching={fetching}
             fetchError={fetchError}
-            // The decision slot's providers (opencodego today, openrouter
-            // later) do not expose a live listing — the picker is
-            // catalog + Custom… only (hasModelFetch false).
-            onFetch={
-              modelModuleType === 'decision' &&
-              !PROVIDER_SCHEMAS[state.providerType]?.hasModelFetch
-                ? undefined
-                : fetchNow
-            }
+            // Decision-slot providers without a live listing get no Fetch
+            // button (catalog + Custom… only).
+            onFetch={liveFetchAllowed ? fetchNow : undefined}
             stale={modelStale}
           />
         )}
