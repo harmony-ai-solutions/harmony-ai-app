@@ -130,6 +130,33 @@ export interface ProviderSchema {
 }
 
 /**
+ * Providers whose engine dialect serves a typed decision-model discovery list.
+ *
+ * Evaluated per provider AND module by {@link supportsLiveModelFetch} — the
+ * provider-wide `hasModelFetch` mark stays untouched so enabling discovery for
+ * the decision slot never changes the provider's other pickers. A local
+ * OpenAI-compatible server is a single-model server with no typed list and
+ * stays catalogue + Custom only.
+ */
+export const DECISION_LIVE_FETCH_PROVIDERS: readonly string[] = ['opencodego', 'openrouter'];
+
+/**
+ * Whether a slot runs live model discovery (`POST /api/providers/models`) and
+ * shows the "Fetch from provider" action. Other slots keep their existing
+ * behaviour; the decision slot allows live discovery only for the providers
+ * listed in {@link DECISION_LIVE_FETCH_PROVIDERS}.
+ */
+export function supportsLiveModelFetch(
+  providerType: string,
+  modelModuleType: string,
+): boolean {
+  if (modelModuleType === 'decision') {
+    return DECISION_LIVE_FETCH_PROVIDERS.includes(providerType);
+  }
+  return true;
+}
+
+/**
  * The capability fields that apply to `modelModuleType` for a provider type.
  * Fields without a `modules` list apply everywhere.
  */

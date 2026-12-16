@@ -66,11 +66,29 @@ function declaredTags(model: ModelInfoDto): string[] {
 }
 
 /**
+ * Whether a model declares the `decision` capability. The decision slot is
+ * strict: an entry with no capability metadata is NOT treated as a decision
+ * model (unlike the general "unknown ⇒ don't hide" rule below).
+ */
+function declaresDecisionCapability(model: ModelInfoDto): boolean {
+  return (model.capabilities ?? []).includes('decision');
+}
+
+/**
+ * Modules whose offline catalogue filter is STRICT: a model is offered only if
+ * it explicitly declares a tag on the module's accept-list. The decision slot
+ * must never accept an untyped legacy row ("unknown ⇒ don't hide" does not
+ * apply there).
+ */
+const STRICT_CAPABILITY_MODULES: ReadonlySet<string> = new Set(['decision']);
+
+/**
  * The OFFLINE catalog models applicable to a module: those declaring ANY tag on
  * the module's accept-list. A model that declares NO capability/modality
  * metadata is kept (unknown ⇒ don't hide — offline-first, never hide a model
- * just because the catalog is sparse). An unknown module type (e.g. the STT VAD
- * slot) yields `[]` (live-only).
+ * just because the catalog is sparse). Exception: the decision slot is strict —
+ * only rows declaring the `decision` capability are offered. An unknown module
+ * type (e.g. the STT VAD slot) yields `[]` (live-only).
  */
 export function catalogModelsForModule(
   models: ModelInfoDto[] | null | undefined,
@@ -82,10 +100,34 @@ export function catalogModelsForModule(
     ? MODULE_CAPABILITY_TAGS[moduleType]
     : undefined;
   if (!Array.isArray(accepted) || accepted.length === 0) return [];
+  const strict = STRICT_CAPABILITY_MODULES.has(moduleType);
   return (models ?? []).filter((model) => {
+    if (strict) return declaresDecisionCapability(model);
     const tags = declaredTags(model);
     return tags.length === 0 || tags.some((tag) => accepted.includes(tag));
   });
+}
+
+/**
+ * The live discovery list to offer for a module, or `null` when the picker
+ * must use the offline catalogue.
+ *
+ * Other modules pass the live list through unchanged (null before the first
+ * fetch). The decision slot is defensive because the management contract does
+ * not tell the app whether the engine has decision-aware discovery: only
+ * entries declaring the `decision` capability are offered, and an empty result
+ * — or a failed/errored/timed-out fetch (`fetchError`) — falls back to the
+ * catalogue's decision rows.
+ */
+export function liveModelsForModule(
+  liveModels: ModelInfoDto[] | null | undefined,
+  moduleType: string,
+  fetchError?: string | null,
+): ModelInfoDto[] | null {
+  if (moduleType !== 'decision') return liveModels ?? null;
+  if (fetchError || liveModels == null) return null;
+  const decision = liveModels.filter(declaresDecisionCapability);
+  return decision.length > 0 ? decision : null;
 }
 
 /**

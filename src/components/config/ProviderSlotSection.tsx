@@ -52,6 +52,7 @@ import {
   AUDIO_TAG_KINDS,
   catalogModelsForModule,
   findModel,
+  liveModelsForModule,
   resolveEffectiveSpeechOptions,
   getAudioTagCapabilities,
   getLegacyTagList,
@@ -68,7 +69,7 @@ import {
   getProviderFieldsForModule,
   getProviderModelFieldKey,
   LLM_CHAT_MODULES,
-  PROVIDER_SCHEMAS,
+  supportsLiveModelFetch,
 } from '../../constants/providerFieldSchemas';
 import type { FieldDefinition } from '../../constants/providerFieldSchemas';
 import { isSimpleFieldKey } from '../../constants/moduleConfigVisibility';
@@ -467,12 +468,9 @@ export const ProviderSlotSection: React.FC<ProviderSlotSectionProps> = ({
     }
   }, [singleId, state.accountId, onAccountChange]);
 
-  // The decision slot's providers (opencodego, openrouter, openaicompatible)
-  // do not expose a live listing (hasModelFetch false): the picker is catalog +
-  // Custom… only, and no account-switch discovery runs against them.
-  const liveFetchAllowed =
-    modelModuleType !== 'decision' ||
-    PROVIDER_SCHEMAS[state.providerType]?.hasModelFetch === true;
+  // Live discovery runs per provider AND module: the decision slot fetches for
+  // opencodego / openrouter only (openaicompatible stays catalogue + Custom).
+  const liveFetchAllowed = supportsLiveModelFetch(state.providerType, modelModuleType);
 
   // Account-switch revalidation (§3.2): debounced live fetch on every change
   // (incl. the initial load, so a persisted ref is revalidated).
@@ -486,7 +484,10 @@ export const ProviderSlotSection: React.FC<ProviderSlotSectionProps> = ({
 
   if (!theme) return null;
 
-  const entries = liveModels ?? catalogModelsForModule(catalog[state.providerType], modelModuleType);
+  // Decision slot: decision-only live guard + catalogue fallback on empty/error.
+  const effectiveLiveModels = liveModelsForModule(liveModels, modelModuleType, fetchError);
+  const entries =
+    effectiveLiveModels ?? catalogModelsForModule(catalog[state.providerType], modelModuleType);
   // The model key is provider-specific (ElevenLabs uses `model_id` /
   // `stt_model_id`, xAI imagination uses `image_model`), so resolve it from the
   // schema rather than assuming `model`.
@@ -494,7 +495,9 @@ export const ProviderSlotSection: React.FC<ProviderSlotSectionProps> = ({
   const currentModelId = state.capability[capabilityModelKey] ?? '';
   const selectedModel = findModel(entries, currentModelId);
   const modelStale =
-    liveModels != null && !!currentModelId && !liveModels.some((m) => m.id === currentModelId);
+    effectiveLiveModels != null &&
+    !!currentModelId &&
+    !effectiveLiveModels.some((m) => m.id === currentModelId);
   const voiceStale =
     voices != null &&
     !!state.capability.voice_id &&

@@ -6,6 +6,7 @@
 import {
   MODULE_CAPABILITY_TAGS,
   catalogModelsForModule,
+  liveModelsForModule,
   getAudioTagCapabilities,
   getAudioTagCapabilitiesForModel,
   getLegacyTagList,
@@ -125,6 +126,70 @@ describe('catalogModelsForModule', () => {
     expect(catalogModelsForModule([decisionRow, chat], 'backend').map((m) => m.id)).toEqual([
       'chat-1',
     ]);
+  });
+
+  it('is strict for the decision slot: only declared decision capability rows are offered (DM-2c)', () => {
+    const decisionRow: ModelInfoDto = { id: 'gemini-decision-2', capabilities: ['decision'] };
+    // A row with no capability metadata is NOT offered as a decision model …
+    expect(catalogModelsForModule([unknown], 'decision')).toEqual([]);
+    expect(
+      catalogModelsForModule([decisionRow, chat, unknown, embeddingsModel], 'decision').map(
+        (m) => m.id,
+      ),
+    ).toEqual(['gemini-decision-2']);
+    // … while the general unknown ⇒ don't hide rule stays in force elsewhere.
+    expect(catalogModelsForModule([unknown], 'backend').map((m) => m.id)).toEqual(['unknown-1']);
+    expect(catalogModelsForModule([unknown], 'tts').map((m) => m.id)).toEqual(['unknown-1']);
+  });
+});
+
+describe('liveModelsForModule — decision-only guard and fallback (DM-2c)', () => {
+  const decisionLive: ModelInfoDto = {
+    id: 'jev-1.14',
+    label: 'Jev 1.14 (live)',
+    capabilities: ['decision', 'reasoning'],
+  };
+  const decisionLive2: ModelInfoDto = {
+    id: 'gemini-decision-1',
+    label: 'Gemini Decision 1',
+    capabilities: ['decision'],
+  };
+  const chatLive: ModelInfoDto = { id: 'deepseek-v4.1-flash', label: 'DeepSeek', capabilities: ['chat'] };
+  const embedLive: ModelInfoDto = { id: 'text-embedding-3-small', label: 'Embeddings', capabilities: ['embedding'] };
+  const untypedLive: ModelInfoDto = { id: 'untyped-live', label: 'Untyped' };
+
+  it('keeps only decision-capability entries from a mixed live list', () => {
+    expect(
+      liveModelsForModule([decisionLive, chatLive, embedLive, untypedLive], 'decision')?.map(
+        (m) => m.id,
+      ),
+    ).toEqual(['jev-1.14']);
+    expect(
+      liveModelsForModule([decisionLive2, decisionLive, chatLive], 'decision')?.map((m) => m.id),
+    ).toEqual(['gemini-decision-1', 'jev-1.14']);
+  });
+
+  it('returns null when the live list has no decision entry (engine before discovery change)', () => {
+    // An old engine returns the provider's whole untyped list for module=decision.
+    expect(liveModelsForModule([chatLive, embedLive, untypedLive], 'decision')).toBeNull();
+    expect(liveModelsForModule([], 'decision')).toBeNull();
+    expect(liveModelsForModule(null, 'decision')).toBeNull();
+  });
+
+  it('returns null on a failed/errored/timed-out fetch for the decision slot', () => {
+    expect(liveModelsForModule([decisionLive], 'decision', 'Provider unreachable')).toBeNull();
+    expect(liveModelsForModule([decisionLive], 'decision', 'Request timed out')).toBeNull();
+  });
+
+  it('leaves the live list unchanged for other modules', () => {
+    expect(liveModelsForModule([chatLive, decisionLive], 'backend')).toEqual([
+      chatLive,
+      decisionLive,
+    ]);
+    // A fetch error does not discard an existing live list on other slots.
+    expect(liveModelsForModule([decisionLive], 'cognition', 'err')).toEqual([decisionLive]);
+    expect(liveModelsForModule([], 'backend')).toEqual([]);
+    expect(liveModelsForModule(null, 'backend')).toBeNull();
   });
 });
 

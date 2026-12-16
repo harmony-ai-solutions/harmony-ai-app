@@ -252,4 +252,118 @@ describe('CatalogModelSelect — registry-backed picker', () => {
     // The stale value is never dropped — it stays selectable.
     expect(utils.getByText('removed-model')).toBeTruthy();
   });
+
+  it('decision slot offers only decision-capability entries from a mixed live list (DM-2c)', async () => {
+    mockCatalog = {
+      openrouter: [
+        { id: 'cat-decision', label: 'Catalog Decision', capabilities: ['decision'] },
+        { id: 'cat-chat', label: 'Catalog Chat', capabilities: ['chat'] },
+      ],
+    };
+    const live: ModelInfoDto[] = [
+      { id: 'live-decision', label: 'Live Decision Label', capabilities: ['decision'] },
+      { id: 'live-chat', label: 'Live Chat', capabilities: ['chat'] },
+      { id: 'live-embed', label: 'Live Embed', capabilities: ['embedding'] },
+      { id: 'live-untyped', label: 'Live Untyped' },
+    ];
+    const utils = await render(
+      <CatalogModelSelect
+        providerType="openrouter"
+        moduleType="decision"
+        value=""
+        onChange={jest.fn()}
+        label="Model"
+        liveModels={live}
+        canFetch
+        onFetch={jest.fn()}
+      />,
+    );
+    fireEvent.press(utils.getByLabelText('Model'));
+    await waitFor(() => expect(utils.getByText('Live Decision Label')).toBeTruthy());
+    expect(utils.queryByText('Live Chat')).toBeNull();
+    expect(utils.queryByText('Live Embed')).toBeNull();
+    expect(utils.queryByText('Live Untyped')).toBeNull();
+    // The catalogue is not merged in while the guarded live list is used.
+    expect(utils.queryByText('Catalog Decision')).toBeNull();
+    expect(utils.getByText('modelCustom')).toBeTruthy();
+  });
+
+  it('decision slot falls back to catalogue rows when the live list has no decision entry (DM-2c)', async () => {
+    mockCatalog = {
+      openrouter: [
+        { id: 'cat-decision', label: 'Catalog Decision', capabilities: ['decision'] },
+        { id: 'cat-chat', label: 'Catalog Chat', capabilities: ['chat'] },
+      ],
+    };
+    const live: ModelInfoDto[] = [
+      { id: 'live-chat', label: 'Live Chat', capabilities: ['chat'] },
+      { id: 'live-embed', label: 'Live Embed', capabilities: ['embedding'] },
+    ];
+    const utils = await render(
+      <CatalogModelSelect
+        providerType="openrouter"
+        moduleType="decision"
+        value=""
+        onChange={jest.fn()}
+        label="Model"
+        liveModels={live}
+        canFetch
+        onFetch={jest.fn()}
+      />,
+    );
+    fireEvent.press(utils.getByLabelText('Model'));
+    await waitFor(() => expect(utils.getByText('Catalog Decision')).toBeTruthy());
+    expect(utils.queryByText('Live Chat')).toBeNull();
+    expect(utils.queryByText('Catalog Chat')).toBeNull();
+  });
+
+  it('decision slot falls back on fetch error and shows the error (DM-2c)', async () => {
+    mockCatalog = {
+      openrouter: [{ id: 'cat-decision', label: 'Catalog Decision', capabilities: ['decision'] }],
+    };
+    const live: ModelInfoDto[] = [
+      { id: 'live-decision', label: 'Live Decision Label', capabilities: ['decision'] },
+    ];
+    const utils = await render(
+      <CatalogModelSelect
+        providerType="openrouter"
+        moduleType="decision"
+        value=""
+        onChange={jest.fn()}
+        label="Model"
+        liveModels={live}
+        fetchError="Request timed out"
+        canFetch
+        onFetch={jest.fn()}
+      />,
+    );
+    expect(utils.getByText(/modelFetchError/)).toBeTruthy();
+    fireEvent.press(utils.getByLabelText('Model'));
+    await waitFor(() => expect(utils.getByText('Catalog Decision')).toBeTruthy());
+    expect(utils.queryByText('Live Decision Label')).toBeNull();
+  });
+
+  it('decision slot keeps a saved model absent from both lists visible (DM-2c)', async () => {
+    mockCatalog = {
+      openrouter: [{ id: 'cat-decision', label: 'Catalog Decision', capabilities: ['decision'] }],
+    };
+    const live: ModelInfoDto[] = [
+      { id: 'live-decision', label: 'Live Decision Label', capabilities: ['decision'] },
+    ];
+    const utils = await render(
+      <CatalogModelSelect
+        providerType="openrouter"
+        moduleType="decision"
+        value="retired-decision"
+        onChange={jest.fn()}
+        label="Model"
+        liveModels={live}
+        stale
+        canFetch
+        onFetch={jest.fn()}
+      />,
+    );
+    expect(utils.getByText('retired-decision')).toBeTruthy();
+    expect(utils.getByTestId(MODEL_STALE_TESTID)).toBeTruthy();
+  });
 });

@@ -55,6 +55,8 @@ export async function fetchProviderModels(
     voices: res?.voices ?? [],
     ...(res?.error ? { error: res.error } : {}),
   };
-  cache.set(key, result);
+  // Never cache a failed listing: a later "Fetch from provider" (or account
+  // revalidation) must be able to retry once the provider is reachable again.
+  if (!result.error) cache.set(key, result);
   return result;
 }

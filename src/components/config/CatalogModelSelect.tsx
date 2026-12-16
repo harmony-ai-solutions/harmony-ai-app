@@ -28,7 +28,11 @@ import { ThemedText } from '../themed/ThemedText';
 import { useKeyboardAwareFocus } from '../themed/KeyboardAwareScrollView';
 import { SelectPicker } from './SelectPicker';
 import { useProviderCapabilityCatalog } from '../../hooks/useProviderCapabilityCatalog';
-import { catalogModelsForModule, findModel } from '../../constants/modelCapabilities';
+import {
+  catalogModelsForModule,
+  findModel,
+  liveModelsForModule,
+} from '../../constants/modelCapabilities';
 import { formatTokenCount } from '../../utils/contextSize';
 import type { ModelInfoDto } from '../../services/engine/EngineApiClient';
 
@@ -98,10 +102,13 @@ export const CatalogModelSelect: React.FC<CatalogModelSelectProps> = ({
   const { catalog } = useProviderCapabilityCatalog();
 
   // Merge order (plan §6.3): a live result wins; otherwise the offline catalog
-  // slice filtered to the module.
+  // slice filtered to the module. The decision slot guards the live list to
+  // declared-`decision` entries and falls back to the catalogue when that
+  // leaves nothing or the fetch errored/timed out.
+  const effectiveLiveModels = liveModelsForModule(liveModels, moduleType, fetchError);
   const entries: ModelInfoDto[] =
-    liveModels ?? catalogModelsForModule(catalog[providerType], moduleType);
-  const usingLive = liveModels != null;
+    effectiveLiveModels ?? catalogModelsForModule(catalog[providerType], moduleType);
+  const usingLive = effectiveLiveModels != null;
   const selectedEntry = findModel(entries, value);
 
   // "Custom…" tapped this session (value may still hold a catalog id).

@@ -958,9 +958,9 @@ describe('ModuleConfigEditScreen — cognition decision slot (DM-2)', () => {
     await fireEvent.press(utils.getByTestId('provider-option-decision-opencodego'));
 
     const modelSelect = await waitFor(() => utils.getByLabelText('decisionSlotModel'));
-    // opencodego has no live listing (hasModelFetch false): no Fetch button and
-    // no automatic account-switch discovery that could replace the catalog.
-    expect(utils.queryByTestId('catalog-model-fetch')).toBeNull();
+    // The decision slot offers live discovery (Fetch button), but no account
+    // exists here, so no discovery request can run yet.
+    expect(utils.getByTestId('catalog-model-fetch')).toBeTruthy();
     await new Promise((r) => setTimeout(r, 300));
     expect(engineApiClient.listProviderModels).not.toHaveBeenCalled();
     await fireEvent.press(modelSelect);
@@ -990,14 +990,20 @@ describe('ModuleConfigEditScreen — cognition decision slot (DM-2)', () => {
     ]);
     const utils = await renderScreen();
 
-    // Decision slot only (primary unset): no live listing for the OpenRouter
-    // decision dialect (hasModelFetch false), no Fetch button and no discovery.
+    // Decision slot only (primary unset): OpenRouter runs live discovery with
+    // module=decision; the default empty/error-free mock keeps the catalogue.
     await fireEvent.press(utils.getByTestId('provider-option-decision-openrouter'));
     await waitFor(() => expect(utils.getByText('decisionCostNoticeOpenRouter')).toBeTruthy());
     expect(utils.getByTestId('account-collapse-decision')).toBeTruthy();
-    expect(utils.queryByTestId('catalog-model-fetch')).toBeNull();
-    await new Promise((r) => setTimeout(r, 300));
-    expect(engineApiClient.listProviderModels).not.toHaveBeenCalled();
+    expect(utils.getByTestId('catalog-model-fetch')).toBeTruthy();
+    await waitFor(() =>
+      expect(engineApiClient.listProviderModels).toHaveBeenCalledWith({
+        type: 'openrouter',
+        module: 'decision',
+        api_key: 'sk-1234567890',
+        extra: {},
+      }),
+    );
 
     // A model is required: saving without one is blocked.
     await fireEvent.press(utils.getByTestId('provider-option-provider-opencodego'));
@@ -1061,6 +1067,9 @@ describe('ModuleConfigEditScreen — cognition decision slot (DM-2)', () => {
     const modelInput = await waitFor(() => utils.getByTestId(CUSTOM_MODEL_INPUT_TESTID));
     expect(modelInput.props.value).toBe('');
     expect(utils.queryByTestId('catalog-model-fetch')).toBeNull();
+    // A local single-model server sends no discovery for the decision slot.
+    await new Promise((r) => setTimeout(r, 300));
+    expect(engineApiClient.listProviderModels).not.toHaveBeenCalled();
 
     await fireEvent.press(utils.getByTestId('provider-option-provider-opencodego'));
     await fireEvent.changeText(utils.getByTestId('config-name-provider'), 'Subconscious');
@@ -1113,6 +1122,220 @@ describe('ModuleConfigEditScreen — cognition decision slot (DM-2)', () => {
     expect(body.decision_provider).toBe('openaicompatible');
     expect(body.decision_provider_account_id).toBe('acc-new');
     expect(JSON.parse(body.decision_capability_json)).toEqual({ model: '' });
+  });
+
+  it('fetches the decision catalogue with module=decision and the account key + base URL (DM-2c)', async () => {
+    mockModuleType = 'cognition';
+    mockCatalog = {
+      opencodego: [{ id: 'jev-1.14', label: 'Catalog Jev', capabilities: ['decision'] }],
+    };
+    (listAccounts as jest.Mock).mockResolvedValue([
+      account({
+        id: 'dg1',
+        type: 'opencodego',
+        name: 'Go',
+        api_key: 'sk-go-key',
+        base_url: 'https://go.example.test/v1',
+      }),
+    ]);
+    (engineApiClient.listProviderModels as jest.Mock).mockResolvedValue({
+      models: [{ id: 'jev-1.14', label: 'Jev 1.14 (live)', capabilities: ['decision'] }],
+      voices: [],
+    });
+    const utils = await renderScreen();
+
+    await fireEvent.press(utils.getByTestId('provider-option-decision-opencodego'));
+    await waitFor(() =>
+      expect(engineApiClient.listProviderModels).toHaveBeenCalledWith({
+        type: 'opencodego',
+        module: 'decision',
+        api_key: 'sk-go-key',
+        base_url: 'https://go.example.test/v1',
+        extra: {},
+      }),
+    );
+    // Labels come from the live list when it is used.
+    await waitFor(() => expect(utils.getAllByText('Jev 1.14 (live)').length).toBeGreaterThan(0));
+    const modelSelect = utils.getByLabelText('decisionSlotModel');
+    await fireEvent.press(modelSelect);
+    await waitFor(() => expect(utils.getAllByText('Jev 1.14 (live)').length).toBeGreaterThan(0));
+    expect(utils.queryByText('Catalog Jev')).toBeNull();
+    expect(utils.getByText('modelCustom')).toBeTruthy();
+  });
+
+  it('offers only the decision entries from a mixed live decision list (DM-2c)', async () => {
+    mockModuleType = 'cognition';
+    mockCatalog = {
+      opencodego: [{ id: 'jev-1.14', label: 'Catalog Jev', capabilities: ['decision'] }],
+    };
+    (listAccounts as jest.Mock).mockResolvedValue([
+      account({ id: 'dg1', type: 'opencodego', name: 'Go' }),
+    ]);
+    (engineApiClient.listProviderModels as jest.Mock).mockResolvedValue({
+      models: [
+        { id: 'jev-1.14', label: 'Jev 1.14 live', capabilities: ['decision'] },
+        { id: 'chat-live', label: 'Chat Live', capabilities: ['chat'] },
+        { id: 'embed-live', label: 'Embed Live', capabilities: ['embedding'] },
+        { id: 'untyped-live', label: 'Untyped Live' },
+      ],
+      voices: [],
+    });
+    const utils = await renderScreen();
+
+    await fireEvent.press(utils.getByTestId('provider-option-decision-opencodego'));
+    await waitFor(() => expect(engineApiClient.listProviderModels).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(utils.getAllByText('Jev 1.14 live').length).toBeGreaterThan(0));
+    await fireEvent.press(utils.getByLabelText('decisionSlotModel'));
+    await waitFor(() => expect(utils.getAllByText('Jev 1.14 live').length).toBeGreaterThan(0));
+    expect(utils.queryByText('Chat Live')).toBeNull();
+    expect(utils.queryByText('Embed Live')).toBeNull();
+    expect(utils.queryByText('Untyped Live')).toBeNull();
+    expect(utils.queryByText('Catalog Jev')).toBeNull();
+    expect(utils.getByText('modelCustom')).toBeTruthy();
+  });
+
+  it('falls back to the catalogue when the live list has no decision entry (engine without discovery change, DM-2c)', async () => {
+    mockModuleType = 'cognition';
+    mockCatalog = {
+      opencodego: [
+        { id: 'jev-1.14', label: 'Catalog Jev', capabilities: ['decision'] },
+        { id: 'gemini-decision-2', label: 'Catalog Gemini Decision 2', capabilities: ['decision'] },
+      ],
+    };
+    (listAccounts as jest.Mock).mockResolvedValue([
+      account({ id: 'dg1', type: 'opencodego', name: 'Go' }),
+    ]);
+    (engineApiClient.listProviderModels as jest.Mock).mockResolvedValue({
+      // Pre-DM-1E engine returns the provider's whole untyped list.
+      models: [
+        { id: 'deepseek-v4.1-flash', label: 'Chat Live', capabilities: ['chat'] },
+        { id: 'text-embedding-3-small', label: 'Embed Live', capabilities: ['embedding'] },
+        { id: 'legacy-untyped', label: 'Untyped Live' },
+      ],
+      voices: [],
+    });
+    const utils = await renderScreen();
+
+    await fireEvent.press(utils.getByTestId('provider-option-decision-opencodego'));
+    await waitFor(() => expect(engineApiClient.listProviderModels).toHaveBeenCalledTimes(1));
+    await new Promise((r) => setTimeout(r, 60));
+    await fireEvent.press(utils.getByLabelText('decisionSlotModel'));
+    await waitFor(() => expect(utils.getAllByText('Catalog Jev').length).toBeGreaterThan(0));
+    expect(utils.getAllByText('Catalog Gemini Decision 2').length).toBeGreaterThan(0);
+    expect(utils.getByText('modelCustom')).toBeTruthy();
+    expect(utils.queryByText('Chat Live')).toBeNull();
+    expect(utils.queryByText('Embed Live')).toBeNull();
+    expect(utils.queryByText('Untyped Live')).toBeNull();
+  });
+
+  it('falls back to the catalogue on an engine error and shows the fetch error (DM-2c)', async () => {
+    mockModuleType = 'cognition';
+    mockCatalog = {
+      opencodego: [{ id: 'jev-1.14', label: 'Catalog Jev', capabilities: ['decision'] }],
+    };
+    (listAccounts as jest.Mock).mockResolvedValue([
+      account({ id: 'dg1', type: 'opencodego', name: 'Go' }),
+    ]);
+    (engineApiClient.listProviderModels as jest.Mock).mockResolvedValue({
+      models: [],
+      voices: [],
+      error: 'Provider unreachable',
+    });
+    const utils = await renderScreen();
+
+    await fireEvent.press(utils.getByTestId('provider-option-decision-opencodego'));
+    await waitFor(() => expect(engineApiClient.listProviderModels).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(utils.getByText('modelFetchError')).toBeTruthy());
+    await fireEvent.press(utils.getByLabelText('decisionSlotModel'));
+    await waitFor(() => expect(utils.getAllByText('Catalog Jev').length).toBeGreaterThan(0));
+    expect(utils.getByText('modelCustom')).toBeTruthy();
+  });
+
+  it('falls back on a failed/timed-out decision fetch and Fetch retries after the failure (DM-2c)', async () => {
+    mockModuleType = 'cognition';
+    mockCatalog = {
+      opencodego: [{ id: 'jev-1.14', label: 'Catalog Jev', capabilities: ['decision'] }],
+    };
+    (listAccounts as jest.Mock).mockResolvedValue([
+      account({ id: 'dg1', type: 'opencodego', name: 'Go' }),
+    ]);
+    (engineApiClient.listProviderModels as jest.Mock)
+      .mockRejectedValueOnce(new Error('Request timed out'))
+      .mockResolvedValueOnce({
+        models: [{ id: 'jev-1.14', label: 'Jev 1.14 live', capabilities: ['decision'] }],
+        voices: [],
+      });
+    const utils = await renderScreen();
+
+    await fireEvent.press(utils.getByTestId('provider-option-decision-opencodego'));
+    await waitFor(() => expect(engineApiClient.listProviderModels).toHaveBeenCalledTimes(1));
+    // Failed fetch: error shown, catalogue still offered.
+    await waitFor(() => expect(utils.getByText('modelFetchError')).toBeTruthy());
+    expect(utils.getAllByText('Catalog Jev').length).toBeGreaterThan(0);
+    // The explicit Fetch action retries (failed listings are not cached).
+    await fireEvent.press(utils.getByTestId('catalog-model-fetch'));
+    await waitFor(() => expect(engineApiClient.listProviderModels).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(utils.getAllByText('Jev 1.14 live').length).toBeGreaterThan(0));
+    expect(utils.queryByText('modelFetchError')).toBeNull();
+  });
+
+  it('keeps a saved decision model absent from both lists visible as the current value (DM-2c)', async () => {
+    mockModuleType = 'cognition';
+    mockConfigId = 'cog-1';
+    mockCatalog = {
+      opencodego: [
+        { id: 'jev-1.14', label: 'Catalog Jev', capabilities: ['decision'] },
+        { id: 'gemini-decision-2', label: 'Catalog Gemini Decision 2', capabilities: ['decision'] },
+      ],
+    };
+    (listAccounts as jest.Mock).mockResolvedValue([
+      account({ id: 'dg1', type: 'opencodego', name: 'Go' }),
+    ]);
+    (engineApiClient.listProviderModels as jest.Mock).mockResolvedValue({
+      models: [
+        // Keeps the primary cognition slot's saved model valid (no stale mark there).
+        { id: 'deepseek-v4.1-flash', label: 'Live DeepSeek', capabilities: ['chat'] },
+        { id: 'gemini-decision-1', label: 'Live Gemini Decision 1', capabilities: ['decision'] },
+        { id: 'jev-1.14', label: 'Live Jev', capabilities: ['decision'] },
+      ],
+      voices: [],
+    });
+    (getCognitionConfig as jest.Mock).mockResolvedValue(
+      cognitionRow({
+        decision_provider: 'opencodego',
+        decision_provider_account_id: 'dg1',
+        decision_capability_json: JSON.stringify({ model: 'retired-decision-model' }),
+        decision_calls_json: '{}',
+      }),
+    );
+    const utils = await renderScreen();
+
+    // The primary cognition slot and the decision slot each discover; the
+    // decision slot must send module=decision.
+    await waitFor(() =>
+      expect(
+        (engineApiClient.listProviderModels as jest.Mock).mock.calls.some(
+          ([body]) => body.type === 'opencodego' && body.module === 'decision',
+        ),
+      ).toBe(true),
+    );
+    // Stale marker only appears after the live list is in use.
+    await waitFor(() => expect(utils.getByTestId(MODEL_STALE_TESTID)).toBeTruthy());
+    // The saved model is absent from both lists but stays the current value.
+    expect(utils.getAllByText('retired-decision-model').length).toBeGreaterThan(0);
+    await fireEvent.press(utils.getByLabelText('decisionSlotModel'));
+    await waitFor(() =>
+      expect(utils.getAllByText('Live Gemini Decision 1').length).toBeGreaterThan(0),
+    );
+    expect(utils.getAllByText('retired-decision-model').length).toBeGreaterThan(0);
+    expect(utils.getByText('modelCustom')).toBeTruthy();
+
+    await fireEvent.press(utils.getByLabelText('Save configuration'));
+    await waitFor(() => expect(updateCognitionConfig).toHaveBeenCalledTimes(1));
+    const body = (updateCognitionConfig as jest.Mock).mock.calls[0][0];
+    expect(JSON.parse(body.decision_capability_json)).toEqual({
+      model: 'retired-decision-model',
+    });
   });
 });
 

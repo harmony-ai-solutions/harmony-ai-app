@@ -6,9 +6,11 @@
  */
 
 import {
+  DECISION_LIVE_FETCH_PROVIDERS,
   PROVIDER_SCHEMAS,
   getProviderFieldsForModule,
   getProviderModelFieldKey,
+  supportsLiveModelFetch,
   withCanonicalCompletionTokens,
 } from '../providerFieldSchemas';
 
@@ -169,6 +171,27 @@ describe('providerFieldSchemas — OpenCode Go', () => {
       getProviderFieldsForModule('openrouter', 'decision').find((f) => f.key === 'model')
         ?.required,
     ).toBe(true);
+  });
+});
+
+describe('providerFieldSchemas — decision live discovery (DM-2c)', () => {
+  it('allows live discovery for the decision slot on opencodego and openrouter only', () => {
+    expect(DECISION_LIVE_FETCH_PROVIDERS).toEqual(['opencodego', 'openrouter']);
+    expect(supportsLiveModelFetch('opencodego', 'decision')).toBe(true);
+    expect(supportsLiveModelFetch('openrouter', 'decision')).toBe(true);
+    // The local server is a single-model server with no typed list.
+    expect(supportsLiveModelFetch('openaicompatible', 'decision')).toBe(false);
+    expect(supportsLiveModelFetch('openai', 'decision')).toBe(false);
+  });
+
+  it('keeps the provider-wide hasModelFetch marks and other slots unchanged', () => {
+    expect(PROVIDER_SCHEMAS.opencodego.hasModelFetch).toBe(false);
+    expect(PROVIDER_SCHEMAS.openrouter.hasModelFetch).toBe(false);
+    expect(PROVIDER_SCHEMAS.openaicompatible.hasModelFetch).toBe(false);
+    expect(supportsLiveModelFetch('opencodego', 'backend')).toBe(true);
+    expect(supportsLiveModelFetch('openrouter', 'cognition')).toBe(true);
+    expect(supportsLiveModelFetch('openaicompatible', 'backend')).toBe(true);
+    expect(supportsLiveModelFetch('elevenlabs', 'tts')).toBe(true);
   });
 });
 
