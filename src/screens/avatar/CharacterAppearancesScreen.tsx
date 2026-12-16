@@ -13,10 +13,16 @@
  *   2. exactly one binding may be active (the engine deactivates the rest in the
  *      same transaction; the UI mirrors it optimistically).
  *
+ * Unlocked outfits only (owner ruling, card F-B3 rework): the list and picker
+ * are filtered to the engine unlock ledger for this character entity and the
+ * current own persona. Outfits that are not unlocked are not rendered at all —
+ * no lock icon, no gate text, no hint. Selecting an unlocked outfit activates
+ * it as the one worn through the existing is_active update route.
+ *
  * Phone ergonomics: each binding is a card with the thumb, the active state and
  * a compact action row; the per-binding editor expands inline under its card
- * (label, visibility, gating text with live lint, key subset chips, one-active
- * toggle), so the list keeps its position while editing.
+ * (label, visibility, key subset chips, one-active toggle), so the list keeps
+ * its position while editing.
  */
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
@@ -57,7 +63,6 @@ import {
   appearanceToDraft,
   createAppearanceDraft,
   expressionKeyOptions,
-  gatingLintFor,
   keySubsetLabel,
   moveAppearance,
   nextSortOrder,
@@ -91,6 +96,9 @@ import type {
   AvatarVisibility,
   ExpressionSetDoc,
 } from '../../services/avatar/avatarClient';
+import { getEntityByCharacterProfileId, resolvePersonaId } from '../../database/repositories';
+import ChatPreferencesService from '../../services/ChatPreferencesService';
+import { getEntityRelationship } from '../../services/avatar/avatarService';
 import { hapticLightPress } from '../../utils/haptics';
 import { createLogger } from '../../utils/logger';
 
@@ -217,12 +225,8 @@ const BindingEditor: React.FC<BindingEditorProps> = ({
   const { theme } = useAppTheme();
 
   const validation = useMemo(
-    () => validateAppearanceDraft(draft, { doc }),
+    () => validateAppearanceDraft({ ...draft, gatingText: '' }, { doc }),
     [draft, doc],
-  );
-  const lint = useMemo(
-    () => gatingLintFor(draft.gatingText),
-    [draft.gatingText],
   );
 
   const issues = useMemo(() => {
@@ -240,9 +244,6 @@ const BindingEditor: React.FC<BindingEditorProps> = ({
   const stanceKeys = stanceKeyOptions(doc);
 
   const issueText = (issue: AppearanceIssue): string => {
-    if (issue.code === 'gating_text_too_long') {
-      return t('bindings.gatingTooLong', { message: issue.message });
-    }
     return t(`bindings.errors.${issue.code}`, {
       keys: Array.isArray(issue.keys) ? issue.keys.join(', ') : '',
       defaultValue: issue.message,
@@ -295,51 +296,6 @@ const BindingEditor: React.FC<BindingEditorProps> = ({
         ))}
       </View>
 
-      <View style={styles.labelRow}>
-        <ThemedText size={11} variant="muted" weight="medium">
-          {t('bindings.gating')}
-        </ThemedText>
-        <ThemedText size={10} variant="muted">
-          {t('bindings.gatingCount', {
-            used: lint.length,
-            max: lint.maxLength,
-          })}
-        </ThemedText>
-      </View>
-      <TextInput
-        value={draft.gatingText}
-        onChangeText={gatingText => onChange({ gatingText })}
-        multiline
-        numberOfLines={3}
-        editable={!busy}
-        style={[styles.input, styles.textArea, inputStyle(theme)]}
-        testID="appearance-editor-gating"
-      />
-      <ThemedText size={10} variant="muted">
-        {t('bindings.gatingHint')}
-      </ThemedText>
-      {lint.errors.map(issue => (
-        <ThemedText
-          key={issue.code}
-          size={10}
-          style={{ color: theme?.colors.status.error }}
-          testID={`appearance-gating-error-${issue.code}`}
-        >
-          {t('bindings.gatingTooLong', { message: issue.message })}
-        </ThemedText>
-      ))}
-      {lint.warnings.map(issue => (
-        <ThemedText
-          key={issue.code}
-          size={10}
-          style={{ color: theme?.colors.status.warning }}
-          testID={`appearance-gating-warning-${issue.code}`}
-        >
-          {t('bindings.gatingWarning', { message: issue.message })}
-          {issue.match ? ` (${issue.match})` : ''}
-        </ThemedText>
-      ))}
-
       <KeySubsetPicker
         title={t('bindings.expressionKeys')}
         hint={t('bindings.expressionKeysHint')}
@@ -376,9 +332,7 @@ const BindingEditor: React.FC<BindingEditorProps> = ({
         testID="appearance-editor-active"
       />
 
-      {issues
-        .filter(issue => issue.code !== 'gating_text_too_long')
-        .map((issue, index) => (
+      {issues.map((issue, index) => (
           <ThemedText
             key={`${issue.code}-${index}`}
             size={10}
@@ -569,6 +523,7 @@ export const CharacterAppearancesScreen: React.FC = () => {
 
   const [appearances, setAppearances] = useState<AvatarAppearance[]>([]);
   const [items, setItems] = useState<AvatarLibraryItem[]>([]);
+  const [unlockedItemIds, setUnlockedItemIds] = useState<string[]>([]);
   const [doc, setDoc] = useState<ExpressionSetDoc | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -590,6 +545,31 @@ export const CharacterAppearancesScreen: React.FC = () => {
       setItems(loadedItems);
       const editor = safeCreateEditorState(source.raw);
       setDoc(editor.ok ? editor.state.doc : null);
+
+      // Outfits the user can wear come from the engine's unlock ledger for this
+      // character entity + the current own persona. Anything not unlocked is
+      // not shown anywhere on this screen.
+      let entityId: string | null = null;
+      try {
+        const entity = await getEntityByCharacterProfileId(profileId);
+        entityId = entity?.id ?? null;
+      } catch (entityErr) {
+        log.warn('failed to resolve entity for profile:', String(entityErr));
+      }
+      let unlocks: string[] = [];
+      if (entityId) {
+        try {
+          const storedPersona = await ChatPreferencesService.getGlobalImpersonatedEntity();
+          const partnerId = await resolvePersonaId(storedPersona);
+          if (partnerId && partnerId !== entityId) {
+            const relationship = await getEntityRelationship(entityId, partnerId);
+            unlocks = relationship.unlocks;
+          }
+        } catch (relErr) {
+          log.warn('failed to read unlocked outfits:', String(relErr));
+        }
+      }
+      setUnlockedItemIds(unlocks);
     } catch (err) {
       log.warn('failed to load appearances:', String(err));
       setError(avatarErrorMessage(err));
@@ -615,6 +595,15 @@ export const CharacterAppearancesScreen: React.FC = () => {
     () => new Map(items.map(item => [item.id, item])),
     [items],
   );
+  const unlockedIds = useMemo(() => new Set(unlockedItemIds), [unlockedItemIds]);
+  const visibleAppearances = useMemo(
+    () => appearances.filter(appearance => unlockedIds.has(appearance.libraryItemId)),
+    [appearances, unlockedIds],
+  );
+  const visibleItems = useMemo(
+    () => items.filter(item => unlockedIds.has(item.id)),
+    [items, unlockedIds],
+  );
 
   const openAdd = () => {
     setSaveErrors([]);
@@ -622,12 +611,12 @@ export const CharacterAppearancesScreen: React.FC = () => {
   };
 
   const handlePick = (item: AvatarLibraryItem) => {
-    const hasActive = appearances.some(appearance => appearance.isActive);
+    const hasActive = visibleAppearances.some(appearance => appearance.isActive);
     setDraft({
       ...createAppearanceDraft({
         libraryItemId: item.id,
         label: item.name,
-        sortOrder: nextSortOrder(appearances),
+        sortOrder: nextSortOrder(visibleAppearances),
         isActive: !hasActive,
       }),
       id: null,
@@ -641,7 +630,7 @@ export const CharacterAppearancesScreen: React.FC = () => {
 
   const handleSave = async () => {
     if (!draft || busy) return;
-    const result = validateAppearanceDraft(draft, { doc });
+    const result = validateAppearanceDraft({ ...draft, gatingText: '' }, { doc });
     if (!result.ok) {
       setSaveErrors(result.errors);
       return;
@@ -650,7 +639,6 @@ export const CharacterAppearancesScreen: React.FC = () => {
     setSaveErrors([]);
     const payload = {
       label: draft.label,
-      gatingText: draft.gatingText,
       visibility: draft.visibility as AvatarVisibility,
       expressionKeys: draft.expressionKeys,
       stanceKeys: draft.stanceKeys,
@@ -693,7 +681,9 @@ export const CharacterAppearancesScreen: React.FC = () => {
       withSingleActive(current, active ? appearance.id : null),
     );
     try {
-      await updateAppearance(profileId, appearance.id, { isActive: active });
+      await updateAppearance(profileId, appearance.id, {
+        isActive: active ? true : false,
+      });
       await load();
     } catch (err) {
       showToast(
@@ -743,11 +733,11 @@ export const CharacterAppearancesScreen: React.FC = () => {
 
   const handleMove = async (appearance: AvatarAppearance, delta: -1 | 1) => {
     if (busy) return;
-    const { ids, changed } = moveAppearance(appearances, appearance.id, delta);
+    const { ids, changed } = moveAppearance(visibleAppearances, appearance.id, delta);
     if (!changed) return;
     setBusy(true);
     const ordered = ids
-      .map(id => appearances.find(entry => entry.id === id))
+      .map(id => visibleAppearances.find(entry => entry.id === id))
       .filter((entry): entry is AvatarAppearance => Boolean(entry))
       .map((entry, index) => ({ ...entry, sortOrder: index }));
     setAppearances(ordered);
@@ -830,11 +820,11 @@ export const CharacterAppearancesScreen: React.FC = () => {
           />
         </View>
 
-        {loading && appearances.length === 0 ? (
+        {loading && visibleAppearances.length === 0 ? (
           <ActivityIndicator size="small" color={accent} />
         ) : null}
 
-        {!loading && appearances.length === 0 && !error ? (
+        {!loading && visibleAppearances.length === 0 && !error ? (
           <ThemedEmptyState
             icon="robot-outline"
             title={t('bindings.empty')}
@@ -851,7 +841,7 @@ export const CharacterAppearancesScreen: React.FC = () => {
           />
         ) : null}
 
-        {appearances.map((appearance, index) => {
+        {visibleAppearances.map((appearance, index) => {
           const item = itemsById.get(appearance.libraryItemId) ?? null;
           const editing = draft?.id === appearance.id;
           return (
@@ -951,7 +941,7 @@ export const CharacterAppearancesScreen: React.FC = () => {
                   onPress={() => {
                     void handleMove(appearance, 1);
                   }}
-                  disabled={busy || index === appearances.length - 1}
+                  disabled={busy || index === visibleAppearances.length - 1}
                   accessibilityRole="button"
                   accessibilityLabel={t('bindings.moveDown')}
                   testID={`appearance-down-${appearance.id}`}
@@ -969,7 +959,11 @@ export const CharacterAppearancesScreen: React.FC = () => {
                   disabled={busy}
                   onPress={() => {
                     setSaveErrors([]);
-                    setDraft(editing ? null : appearanceToDraft(appearance));
+                    setDraft(
+                      editing
+                        ? null
+                        : { ...appearanceToDraft(appearance), gatingText: '' },
+                    );
                   }}
                   testID={`appearance-edit-${appearance.id}`}
                 />
@@ -1049,8 +1043,8 @@ export const CharacterAppearancesScreen: React.FC = () => {
 
       <AppearanceLibraryPicker
         visible={pickerOpen}
-        items={items}
-        boundItemIds={appearances.map(appearance => appearance.libraryItemId)}
+        items={visibleItems}
+        boundItemIds={visibleAppearances.map(appearance => appearance.libraryItemId)}
         onSelect={handlePick}
         onClose={() => setPickerOpen(false)}
       />

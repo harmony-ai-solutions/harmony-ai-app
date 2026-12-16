@@ -226,11 +226,6 @@
       "private": "Private",
       "public": "Public"
     },
-    "gating": "Availability text",
-    "gatingHint": "One or two sentences shown to this partner. Plain text (v1).",
-    "gatingCount": "{{used}} / {{max}}",
-    "gatingWarning": "Heads-up: {{message}}",
-    "gatingTooLong": "{{message}}",
     "keys": {
       "all": "All keys",
       "none": "No keys"

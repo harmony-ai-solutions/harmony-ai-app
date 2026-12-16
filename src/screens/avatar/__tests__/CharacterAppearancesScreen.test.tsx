@@ -33,10 +33,44 @@ import {
   updateAppearance,
 } from '../../../services/avatar/avatarClient';
 
+const mockGetEntityByCharacterProfileId = jest.fn();
+const mockResolvePersonaId = jest.fn();
+const mockGetGlobalImpersonatedEntity = jest.fn();
+const mockGetEntityRelationship = jest.fn();
+
+jest.mock('../../../database/repositories', () => ({
+  getEntityByCharacterProfileId: (...args: unknown[]) =>
+    mockGetEntityByCharacterProfileId(...args),
+  resolvePersonaId: (...args: unknown[]) => mockResolvePersonaId(...args),
+}));
+
+jest.mock('../../../services/ChatPreferencesService', () => ({
+  __esModule: true,
+  default: {
+    getGlobalImpersonatedEntity: (...args: unknown[]) =>
+      mockGetGlobalImpersonatedEntity(...args),
+  },
+}));
+
+jest.mock('../../../services/avatar/avatarService', () => ({
+  getEntityRelationship: (...args: unknown[]) =>
+    mockGetEntityRelationship(...args),
+}));
+
 afterEach(cleanup);
 beforeEach(() => {
   cleanup();
   jest.clearAllMocks();
+  mockGetEntityByCharacterProfileId.mockResolvedValue({ id: 'ent-1' });
+  mockResolvePersonaId.mockResolvedValue('user');
+  mockGetGlobalImpersonatedEntity.mockResolvedValue(null);
+  mockGetEntityRelationship.mockResolvedValue({
+    entityId: 'ent-1',
+    partnerId: 'user',
+    hasHistory: true,
+    unlocks: ['avli-1', 'avli-2'],
+    tierBadge: 'close',
+  });
 });
 
 const mockNavigate = jest.fn();
@@ -297,12 +331,20 @@ const item = (overrides: Record<string, unknown> = {}) => ({
 function primeLoads(
   appearances: unknown[] = [appearance()],
   items: unknown[] = [item(), item({ id: 'avli-2', name: 'Bramble' })],
+  unlocks: string[] = ['avli-1', 'avli-2'],
 ) {
   mockedListAppearances.mockResolvedValue(appearances);
   mockedListLibrary.mockResolvedValue(items);
   mockedLoadSource.mockResolvedValue({
     profile: { id: 'prof-1', extensions: '{}' },
     raw: null,
+  });
+  mockGetEntityRelationship.mockResolvedValue({
+    entityId: 'ent-1',
+    partnerId: 'user',
+    hasHistory: true,
+    unlocks,
+    tierBadge: 'close',
   });
 }
 
@@ -372,41 +414,79 @@ describe('CharacterAppearancesScreen', () => {
     ).toBeUndefined();
   });
 
-  it('opens the inline editor for a free item and blocks save on a long gate', async () => {
-    primeLoads();
+  it('lists only unlocked outfits and never shows gate text, lock hints or unlock copy', async () => {
+    primeLoads(
+      [
+        appearance({
+          gatingText: 'Reach close to unlock this secret outfit',
+        }),
+        appearance({
+          id: 'avap-locked',
+          libraryItemId: 'avli-3',
+          label: 'Locked Dress',
+          gatingText: 'Reach close to unlock',
+          isActive: false,
+          sortOrder: 1,
+        }),
+        appearance({
+          id: 'avap-locked-only',
+          libraryItemId: 'avli-4',
+          label: 'Hidden Cape',
+          gatingText: 'Trusted hearts only',
+          isActive: false,
+          sortOrder: 2,
+        }),
+      ],
+      [
+        item({ description: 'Silver silk' }),
+        item({ id: 'avli-2', name: 'Bramble' }),
+        item({ id: 'avli-3', name: 'Locked Dress' }),
+        item({ id: 'avli-4', name: 'Hidden Cape' }),
+      ],
+      ['avli-1', 'avli-2'],
+    );
 
     const screen = await render(<CharacterAppearancesScreen />);
     await waitFor(() =>
-      expect(screen.getByTestId('appearances-add')).toBeTruthy(),
+      expect(screen.getByTestId('appearance-avap-1')).toBeTruthy(),
     );
 
+    // Locked bindings are absent entirely.
+    expect(screen.queryByTestId('appearance-avap-locked')).toBeNull();
+    expect(screen.queryByTestId('appearance-avap-locked-only')).toBeNull();
+    // No gate text or locked/unlock explanations anywhere.
+    expect(screen.queryByText(/unlock/i)).toBeNull();
+    expect(screen.queryByText(/locked/i)).toBeNull();
+    expect(screen.queryByText(/reach close/i)).toBeNull();
+    expect(screen.queryByText(/trusted hearts/i)).toBeNull();
+
+    // The picker only offers unlocked library items.
     await act(async () => {
       fireEvent.press(screen.getByTestId('appearances-add'));
     });
+    expect(screen.getByTestId('appearance-picker-item-avli-1')).toBeTruthy();
+    expect(screen.getByTestId('appearance-picker-item-avli-2')).toBeTruthy();
+    expect(screen.queryByTestId('appearance-picker-item-avli-3')).toBeNull();
+    expect(screen.queryByTestId('appearance-picker-item-avli-4')).toBeNull();
+
     await act(async () => {
       fireEvent.press(screen.getByTestId('appearance-picker-item-avli-2'));
     });
-
     expect(screen.getByTestId('appearance-editor')).toBeTruthy();
-    expect(
-      screen.getByTestId('appearance-editor-save').props.accessibilityState
-        .disabled,
-    ).toBe(false);
+    // The editor exposes no gate text authoring field.
+    expect(screen.queryByTestId('appearance-editor-gating')).toBeNull();
+    expect(screen.queryByText(/reach close/i)).toBeNull();
+  });
 
-    await act(async () => {
-      fireEvent.changeText(
-        screen.getByTestId('appearance-editor-gating'),
-        'x'.repeat(300),
-      );
-    });
+  it('shows the empty state when no bound outfit is unlocked', async () => {
+    primeLoads([appearance()], [item()], []);
 
-    expect(
-      screen.getByTestId('appearance-gating-error-gating_text_too_long'),
-    ).toBeTruthy();
-    expect(
-      screen.getByTestId('appearance-editor-save').props.accessibilityState
-        .disabled,
-    ).toBe(true);
+    const screen = await render(<CharacterAppearancesScreen />);
+    await waitFor(() =>
+      expect(screen.getByTestId('appearances-empty')).toBeTruthy(),
+    );
+    expect(screen.queryByTestId('appearance-avap-1')).toBeNull();
+    expect(screen.queryByText(/unlock/i)).toBeNull();
   });
 
   it('creates the binding with the chosen library item', async () => {
@@ -438,6 +518,8 @@ describe('CharacterAppearancesScreen', () => {
         expressionKeys: null,
       }),
     );
+    const createPayload = mockedCreate.mock.calls[0][1];
+    expect(createPayload).not.toHaveProperty('gatingText');
   });
 
   it('activates a binding through is_active', async () => {
