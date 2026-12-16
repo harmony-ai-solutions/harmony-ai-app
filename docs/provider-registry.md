@@ -151,6 +151,14 @@ and `providerFieldSchemas.ts` (capability-only fields).
   **provenance chips** (detected / known / assumed / overridden) and a retained
   **Custom…** escape. ElevenLabs voices come from the models-route `voices`
   envelope. The **preset dropdown** (`SamplingPresetSelect`) sits here too.
+  The decision and RAG (embedding) slots guard their live lists in
+  `liveModelsForModule`: the decision slot keeps only declared `decision`
+  entries; the RAG slot keeps entries declaring `embedding` and entries with no
+  capability information at all (untyped/local servers), hides entries that
+  declare other capabilities (chat, text-to-speech, vision-only, …), and falls
+  back to the offline catalogue when the guarded list is empty or the fetch
+  errored. The RAG discovery request is unchanged (`module: 'rag'`), and no
+  other slot's passthrough changes.
 - **Param warnings** — unsupported parameters (from `ModelInfo.param_support` /
   capabilities) are hidden in Simple mode and shown as a warning chip in
   Advanced mode, but are **never hard-blocked** (R12). Sparse coverage ⇒
