@@ -24,8 +24,8 @@ import { getEngineConnection } from '../engine/EngineService';
 import { createLogger } from '../../utils/logger';
 import {
   normalizeAvatarRelationship,
-  type BondRelationship,
-} from './avatarBond';
+  type AvatarRelationship,
+} from './avatarRelationship';
 import type { AppearanceManifest, AvatarStateSnapshot } from '@soulbitsai/avatar-stage';
 
 const log = createLogger('[avatarService]');
@@ -83,13 +83,14 @@ export async function getEntityAvatarExpressionSet(
 }
 
 /**
- * `GET /api/avatar/entities/:id/relationships/:partnerId` — the Bond card
- * projection (phase 8-5), normalized to the app model.
+ * `GET /api/avatar/entities/:id/relationships/:partnerId` — the engine's
+ * relationship level + unlock ledger for one partner (phases 8-5/8-6),
+ * normalized to the app model.
  */
 export async function getEntityRelationship(
   entityId: string,
   partnerId: string,
-): Promise<BondRelationship> {
+): Promise<AvatarRelationship> {
   const raw = await engineApiClient.getAvatarRelationship(entityId, partnerId);
   return normalizeAvatarRelationship(raw, entityId, partnerId);
 }

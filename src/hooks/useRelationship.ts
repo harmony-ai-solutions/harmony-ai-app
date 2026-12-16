@@ -1,39 +1,38 @@
 /**
- * useBondRelationship — pull-based Bond card reader (avatar feature 8-5/8-6).
+ * useRelationship — pull-based reader for the engine relationship projection
+ * (phase 8-5/8-6: the recomputed level word and the unlock ledger).
  *
- * The engine owns the bond journal and computes the relationship projection on
- * read, so this hook is a thin fetch with the same shape as `useEmotionState`:
- * latest-request-wins, coalesced concurrent refreshes for the same
+ * Latest-request-wins, coalesced concurrent refreshes for the same
  * `(entityId, partnerId)` pair, failures keep the last good value and surface
  * `error`, and an invalid pair (missing ids or entity == partner) never fetches.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getEntityRelationship } from '../services/avatar/avatarService';
-import type { BondRelationship } from '../services/avatar/avatarBond';
+import type { AvatarRelationship } from '../services/avatar/avatarRelationship';
 import { createLogger } from '../utils/logger';
 
-const log = createLogger('[useBondRelationship]');
+const log = createLogger('[useRelationship]');
 
-export interface UseBondRelationshipOptions {
+export interface UseRelationshipOptions {
   /** Fetch gate — when false nothing is requested (default true). */
   enabled?: boolean;
   /** Any value change triggers a re-read. */
   refreshToken?: number | string;
 }
 
-export interface UseBondRelationshipResult {
-  relationship: BondRelationship | null;
+export interface UseRelationshipResult {
+  relationship: AvatarRelationship | null;
   loading: boolean;
   error: string | null;
   refresh: () => Promise<void>;
 }
 
-export function useBondRelationship(
+export function useRelationship(
   entityId: string | null | undefined,
   partnerId: string | null | undefined,
-  options: UseBondRelationshipOptions = {},
-): UseBondRelationshipResult {
+  options: UseRelationshipOptions = {},
+): UseRelationshipResult {
   const { enabled = true, refreshToken } = options;
   const validPair =
     typeof entityId === 'string' &&
@@ -43,7 +42,7 @@ export function useBondRelationship(
     entityId !== partnerId;
   const pairKey = validPair ? `${entityId}\u0000${partnerId}` : '';
 
-  const [relationship, setRelationship] = useState<BondRelationship | null>(null);
+  const [relationship, setRelationship] = useState<AvatarRelationship | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -60,7 +59,7 @@ export function useBondRelationship(
     };
   }, []);
 
-  // A different pair must never keep showing the previous partner's bond.
+  // A different pair must never keep showing the previous partner's data.
   useEffect(() => {
     setRelationship(null);
     setError(null);
@@ -82,7 +81,7 @@ export function useBondRelationship(
       } catch (err) {
         if (!mountedRef.current || requestId !== requestIdRef.current) return;
         const message = err instanceof Error ? err.message : String(err);
-        log.warn(`Bond relationship read failed for ${entityId}/${partnerId}:`, err);
+        log.warn(`Relationship read failed for ${entityId}/${partnerId}:`, err);
         setError(message);
       } finally {
         if (mountedRef.current && requestId === requestIdRef.current) {

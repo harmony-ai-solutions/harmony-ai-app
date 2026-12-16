@@ -12,6 +12,7 @@ import { fireEvent, render, within } from '@testing-library/react-native';
 import type { EmotionState } from '../../../database/models';
 import type { DominantEmotion } from '../../../hooks/useEmotionState';
 import type { EmotionDerived } from '../../../services/engine/engineApiMappers';
+import { useRelationship } from '../../../hooks/useRelationship';
 import {
   CharacterStateSheet,
   normalizeVocalExpressiveness,
@@ -70,15 +71,16 @@ jest.mock('../KnowledgeTab', () => {
   };
 });
 
-jest.mock('../BondCard', () => {
-  const React = require('react');
-  const { View } = require('react-native');
-  return {
-    __esModule: true,
-    BondCard: (props: Record<string, unknown>) =>
-      React.createElement(View, { testID: 'bond-card-mock', ...props }),
-  };
-});
+jest.mock('../../../hooks/useRelationship', () => ({
+  useRelationship: jest.fn(() => ({
+    relationship: null,
+    loading: false,
+    error: null,
+    refresh: jest.fn(),
+  })),
+}));
+
+const mockUseRelationship = useRelationship as jest.Mock;
 
 function buildState(): EmotionState {
   const state: any = {
@@ -155,6 +157,12 @@ function renderSheet(overrides: Partial<React.ComponentProps<typeof CharacterSta
 describe('CharacterStateSheet', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockUseRelationship.mockReturnValue({
+      relationship: null,
+      loading: false,
+      error: null,
+      refresh: jest.fn(),
+    });
   });
 
   it('renders nothing while closed', async () => {
@@ -316,21 +324,57 @@ describe('CharacterStateSheet', () => {
     expect(queryByTestId('memories-tab-mock')).toBeNull();
   });
 
-  it('mounts the Bond card lazily on the Bond tab with the partner entity id', async () => {
+  it('has no Bond tab or bond mechanics — only State, Memories and Knowledge', async () => {
+    const { queryByTestId } = await renderSheet({ partnerEntityId: 'user-1' });
+
+    expect(queryByTestId('character-state-tab-state')).toBeTruthy();
+    expect(queryByTestId('character-state-tab-memories')).toBeTruthy();
+    expect(queryByTestId('character-state-tab-knowledge')).toBeTruthy();
+    expect(queryByTestId('character-state-tab-bond')).toBeNull();
+  });
+
+  it('shows the relationship level as one word on the State screen', async () => {
+    mockUseRelationship.mockReturnValue({
+      relationship: {
+        entityId: 'ent-1',
+        partnerId: 'user-1',
+        hasHistory: true,
+        unlocks: ['avli-2'],
+        tierBadge: 'familiar',
+      },
+      loading: false,
+      error: null,
+      refresh: jest.fn(),
+    });
+
     const { getByTestId, queryByTestId } = await renderSheet({
       partnerEntityId: 'user-1',
     });
 
-    expect(queryByTestId('bond-card-mock')).toBeNull();
+    const level = getByTestId('character-state-relationship-level');
+    expect(within(level).getByText('relationshipLevel.familiar')).toBeTruthy();
+    // No explanatory sentence, never-falls hint, meters or refresh button.
+    expect(queryByTestId('bond-refresh')).toBeNull();
+    expect(queryByTestId('character-state-relationship-level')?.props.children)
+      .toBeDefined();
+  });
 
-    await fireEvent.press(getByTestId('character-state-tab-bond'));
-    const card = getByTestId('bond-card-mock');
-    expect(card.props.entityId).toBe('ent-1');
-    expect(card.props.partnerEntityId).toBe('user-1');
-    expect(queryByTestId('emotion-bars')).toBeNull();
+  it('shows nothing for the relationship level when the engine sends none', async () => {
+    mockUseRelationship.mockReturnValue({
+      relationship: {
+        entityId: 'ent-1',
+        partnerId: 'user-1',
+        hasHistory: true,
+        unlocks: [],
+        tierBadge: '',
+      },
+      loading: false,
+      error: null,
+      refresh: jest.fn(),
+    });
 
-    await fireEvent.press(getByTestId('character-state-tab-state'));
-    expect(queryByTestId('bond-card-mock')).toBeNull();
+    const { queryByTestId } = await renderSheet({ partnerEntityId: 'user-1' });
+    expect(queryByTestId('character-state-relationship-level')).toBeNull();
   });
 
   it('re-reads the vector when the State tab regains focus', async () => {

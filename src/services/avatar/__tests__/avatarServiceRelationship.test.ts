@@ -1,8 +1,8 @@
 /**
- * avatarService.getEntityRelationship — the Bond card read path (phase 8-5).
- * The engine client returns the raw relationship DTO; the service normalizes it
- * through `normalizeAvatarRelationship` and preserves the caller's ids as
- * fallbacks.
+ * avatarService.getEntityRelationship — relationship level + unlock ledger
+ * read path (phases 8-5/8-6). The engine client returns the raw relationship
+ * DTO; the service normalizes the two app-consumed fields and keeps only the
+ * caller's ids as fallbacks. Meters and baselines are never exposed to the UI.
  */
 
 const mockGetAvatarRelationship = jest.fn();
@@ -34,13 +34,13 @@ beforeEach(() => {
 });
 
 describe('getEntityRelationship', () => {
-  it('calls the engine with both ids and normalizes the response', async () => {
+  it('calls the engine with both ids and keeps only level and unlocks', async () => {
     mockGetAvatarRelationship.mockResolvedValue({
       entity_id: 'char-1',
       partner_id: 'user-1',
       has_history: true,
-      unlocks: ['avli-2'],
-      tier_badge: 'close',
+      unlocks: ['avli-2', 'avli-2', ''],
+      tier_badge: 'Close',
       meters: { trust: 1.5, affection: 2.5, interactions_count: 21 },
       achievements: { appearance_unlocks: ['avli-2'], milestones: [] },
       effective_baselines: { trust: 1.5, affection: 2.5 },
@@ -49,14 +49,32 @@ describe('getEntityRelationship', () => {
     const rel = await getEntityRelationship('char-1', 'user-1');
 
     expect(mockGetAvatarRelationship).toHaveBeenCalledWith('char-1', 'user-1');
-    expect(rel).toMatchObject({
+    expect(rel).toEqual({
       entityId: 'char-1',
       partnerId: 'user-1',
-      tierBadge: 'close',
+      hasHistory: true,
       unlocks: ['avli-2'],
-      meters: { trust: 1.5, affection: 2.5, interactionsCount: 21 },
+      tierBadge: 'close',
     });
-    expect(rel.effectiveBaselines).toEqual({ trust: 1.5, affection: 2.5 });
+    expect(rel as unknown as Record<string, unknown>).not.toHaveProperty('meters');
+    expect(rel as unknown as Record<string, unknown>).not.toHaveProperty(
+      'effectiveBaselines',
+    );
+  });
+
+  it('degrades malformed fields to empty values and falls back to caller ids', async () => {
+    mockGetAvatarRelationship.mockResolvedValue({
+      unlocks: 'not-an-array',
+      tier_badge: '  ',
+    });
+
+    await expect(getEntityRelationship('char-1', 'user-1')).resolves.toEqual({
+      entityId: 'char-1',
+      partnerId: 'user-1',
+      hasHistory: false,
+      unlocks: [],
+      tierBadge: '',
+    });
   });
 
   it('propagates engine failures to the caller', async () => {

@@ -38,13 +38,13 @@ import { hapticLightPress } from '../../utils/haptics';
 import { createLogger } from '../../utils/logger';
 import { EmotionBars, emotionBandLabelKey, emotionScaleMax, getEmotionDisplay } from './EmotionBars';
 import { EmotionalCurrents } from './EmotionalCurrents';
-import { BondCard } from './BondCard';
 import { MemoriesTab } from './MemoriesTab';
+import { useRelationship } from '../../hooks/useRelationship';
 import { KnowledgeTab } from './KnowledgeTab';
 
 const log = createLogger('[CharacterStateSheet]');
 
-export type CharacterStateTab = 'state' | 'bond' | 'memories' | 'knowledge';
+export type CharacterStateTab = 'state' | 'memories' | 'knowledge';
 
 /** Engine budget for each derived vocal-expressiveness level. */
 const VOICE_BUDGETS: Record<string, { cues: number; tones: number }> = {
@@ -84,7 +84,7 @@ export interface CharacterStateSheetProps {
   onClose: () => void;
   /** Partner entity whose inner life is shown. */
   entityId: string | null;
-  /** The chat's own persona / partner entity for the Bond card (phase 8-5). */
+  /** The chat's own persona / partner entity for the relationship level (phase 8-5). */
   partnerEntityId?: string | null;
   characterName: string;
   avatarUri?: string | null;
@@ -125,6 +125,10 @@ export const CharacterStateSheet: React.FC<CharacterStateSheetProps> = ({
 
   const [tab, setTab] = useState<CharacterStateTab>('state');
   const previousTabRef = useRef<CharacterStateTab>('state');
+  const { relationship } = useRelationship(entityId, partnerEntityId ?? null, {
+    enabled: visible && tab === 'state',
+  });
+  const relationshipLevel = relationship?.tierBadge?.trim() ?? '';
 
   // Re-read the (pull-based) emotion vector when the State tab regains focus
   // while the sheet is open (a close must not trigger a read).
@@ -157,10 +161,36 @@ export const CharacterStateSheet: React.FC<CharacterStateSheetProps> = ({
 
   const tabs: Array<{ key: CharacterStateTab; label: string }> = [
     { key: 'state', label: t('tabState') },
-    { key: 'bond', label: t('tabBond') },
     { key: 'memories', label: t('tabMemories') },
     { key: 'knowledge', label: t('tabKnowledge') },
   ];
+
+  const renderRelationshipLevel = () => {
+    if (!relationshipLevel) return null;
+    return (
+      <View
+        style={[
+          styles.levelPill,
+          {
+            borderColor: theme.colors.accent.primary + '55',
+            backgroundColor: theme.colors.accent.primary + '14',
+          },
+        ]}
+        testID="character-state-relationship-level"
+      >
+        <ThemedText
+          size={12}
+          weight="medium"
+          style={{ color: theme.colors.accent.primary }}
+          testID="character-state-relationship-level-text"
+        >
+          {t(`relationshipLevel.${relationshipLevel}`, {
+            defaultValue: relationshipLevel,
+          })}
+        </ThemedText>
+      </View>
+    );
+  };
 
   const renderStateTab = () => {
     if (emotionLoading && !emotion) {
@@ -174,6 +204,7 @@ export const CharacterStateSheet: React.FC<CharacterStateSheetProps> = ({
     if (!emotion) {
       return (
         <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+          {renderRelationshipLevel()}
           <View style={styles.centered} testID="character-state-empty">
             <ThemedText variant="muted" size={13} style={styles.emptyText}>
               {t('emotionEmpty')}
@@ -219,6 +250,7 @@ export const CharacterStateSheet: React.FC<CharacterStateSheetProps> = ({
         showsVerticalScrollIndicator={false}
         testID="character-state-content"
       >
+        {renderRelationshipLevel()}
         {dominant && dominantDisplay ? (
           <View
             style={[
@@ -422,8 +454,6 @@ export const CharacterStateSheet: React.FC<CharacterStateSheetProps> = ({
           {/* ── Active tab (lazy: only this one is mounted) ── */}
           {tab === 'state' ? (
             renderStateTab()
-          ) : tab === 'bond' ? (
-            <BondCard entityId={entityId} partnerEntityId={partnerEntityId} />
           ) : tab === 'memories' ? (
             <MemoriesTab entityId={entityId} />
           ) : (
@@ -492,6 +522,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingTop: 12,
     paddingBottom: 8,
+  },
+  levelPill: {
+    alignSelf: 'flex-start',
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    marginBottom: 10,
   },
   centered: {
     paddingHorizontal: 20,
