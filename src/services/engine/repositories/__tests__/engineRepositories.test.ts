@@ -1820,6 +1820,229 @@ describe('modules adapter (flat account FK + capability overlay)', () => {
   });
 });
 
+describe('modules adapter — cognition decision slot (DM-2)', () => {
+  it('maps the nested decision object into the flat decision_* fields without secrets', async () => {
+    const server = createMockManagementServer([
+      {
+        method: 'GET',
+        path: '/api/module-configs/cognition',
+        json: [
+          {
+            id: 'c1',
+            name: 'cog',
+            provider: 'opencodego',
+            provider_account_id: 'chat-acc',
+            opencodego: { id: 'chat-acc', api_key: 'chat-key', model: 'deepseek-v4.1-flash' },
+            maxcognitionevents: 10,
+            generateexpressions: true,
+            decision: {
+              provider: 'opencodego',
+              provider_account_id: 'dec-acc',
+              capability_json: { model: 'jev-1.14', timeout_ms: 1500 },
+              calls: { expression: true, emotion: false },
+              opencodego: {
+                id: 'dec-acc',
+                name: 'Decision',
+                api_key: 'dec-secret',
+                model: 'jev-1.14',
+                timeout_ms: 1500,
+              },
+            },
+            deleted_at: null,
+          },
+        ],
+      },
+    ]);
+    install(server);
+    const configs = await modulesRepo.getAllCognitionConfigs();
+    expect(configs[0]).toMatchObject({
+      provider: 'opencodego',
+      provider_account_id: 'chat-acc',
+      decision_provider: 'opencodego',
+      decision_provider_account_id: 'dec-acc',
+    });
+    expect(JSON.parse(configs[0].decision_capability_json)).toEqual({
+      model: 'jev-1.14',
+      timeout_ms: 1500,
+    });
+    expect(configs[0].decision_capability_json).not.toContain('dec-secret');
+    expect(JSON.parse(configs[0].decision_calls_json)).toEqual({
+      expression: true,
+      emotion: false,
+    });
+  });
+
+  it('maps an absent/empty decision slot to empty flat fields and "{}" calls', async () => {
+    const server = createMockManagementServer([
+      {
+        method: 'GET',
+        path: '/api/module-configs/cognition',
+        json: [
+          {
+            id: 'c2',
+            name: 'cog-off',
+            provider: 'opencodego',
+            provider_account_id: 'chat-acc',
+            maxcognitionevents: 10,
+            generateexpressions: false,
+            decision: { provider: '', calls: {} },
+            deleted_at: null,
+          },
+        ],
+      },
+    ]);
+    install(server);
+    const configs = await modulesRepo.getAllCognitionConfigs();
+    expect(configs[0]).toMatchObject({
+      decision_provider: '',
+      decision_provider_account_id: null,
+      decision_capability_json: '{}',
+      decision_calls_json: '{}',
+    });
+  });
+
+  it('writes the nested decision body with calls and no secrets', async () => {
+    const server = createMockManagementServer([
+      {
+        method: 'POST',
+        path: '/api/module-configs/cognition',
+        status: 201,
+        json: { id: 'c-new', status: 'ok' },
+      },
+    ]);
+    install(server);
+    await modulesRepo.createCognitionConfig({
+      name: 'cog',
+      provider: 'opencodego',
+      provider_account_id: 'chat-acc',
+      capability_json: JSON.stringify({ model: 'deepseek-v4.1-flash' }),
+      max_cognition_events: 10,
+      generate_expressions: 1,
+      decision_provider: 'opencodego',
+      decision_provider_account_id: 'dec-acc',
+      decision_capability_json: JSON.stringify({ model: 'jev-1.14', timeout_ms: 1500 }),
+      decision_calls_json: JSON.stringify({ expression: false }),
+    });
+    const body = server.lastCall('POST', '/api/module-configs/cognition')!.body as Record<string, any>;
+    expect(body.decision).toEqual({
+      provider: 'opencodego',
+      provider_account_id: 'dec-acc',
+      capability_json: { model: 'jev-1.14', timeout_ms: 1500 },
+      calls: { expression: false },
+    });
+    expect(JSON.stringify(body)).not.toContain('api_key');
+  });
+
+  it('defaults an untouched call switch to expression true when the slot is configured', async () => {
+    const server = createMockManagementServer([
+      {
+        method: 'PUT',
+        path: '/api/module-configs/cognition/c1',
+        json: { status: 'ok' },
+      },
+    ]);
+    install(server);
+    await modulesRepo.updateCognitionConfig({
+      id: 'c1',
+      name: 'cog',
+      provider: 'opencodego',
+      provider_account_id: 'chat-acc',
+      capability_json: '{}',
+      max_cognition_events: 10,
+      generate_expressions: 0,
+      decision_provider: 'opencodego',
+      decision_provider_account_id: 'dec-acc',
+      decision_capability_json: JSON.stringify({ model: 'jev-1.14' }),
+      decision_calls_json: '{}',
+      deleted_at: null,
+    });
+    const body = server.lastCall('PUT', '/api/module-configs/cognition/c1')!.body as Record<string, any>;
+    expect(body.decision).toEqual({
+      provider: 'opencodego',
+      provider_account_id: 'dec-acc',
+      capability_json: { model: 'jev-1.14' },
+      calls: { expression: true },
+    });
+  });
+
+  it('omits the decision object for an empty or disabled slot', async () => {
+    const server = createMockManagementServer([
+      {
+        method: 'POST',
+        path: '/api/module-configs/cognition',
+        status: 201,
+        json: { id: 'c-new', status: 'ok' },
+      },
+    ]);
+    install(server);
+    for (const decisionProvider of ['', 'disabled']) {
+      await modulesRepo.createCognitionConfig({
+        name: 'cog',
+        provider: 'opencodego',
+        provider_account_id: 'chat-acc',
+        capability_json: '{}',
+        max_cognition_events: 10,
+        generate_expressions: 0,
+        decision_provider: decisionProvider,
+        decision_provider_account_id: null,
+        decision_capability_json: '{}',
+        decision_calls_json: '{}',
+      });
+    }
+    const calls = server.calls.filter(
+      (c) => c.method === 'POST' && c.path === '/api/module-configs/cognition',
+    );
+    expect(calls).toHaveLength(2);
+    for (const call of calls) {
+      expect(call.body).not.toHaveProperty('decision');
+    }
+  });
+});
+
+describe('providers adapter — decision account in use (DM-2)', () => {
+  it('counts a flat decision_provider_account_id reference', async () => {
+    const server = createMockManagementServer([
+      {
+        method: 'GET',
+        path: '/api/module-configs/cognition',
+        json: [
+          {
+            id: 'c1',
+            name: 'cog',
+            provider: 'opencodego',
+            provider_account_id: 'chat-acc',
+            decision_provider: 'opencodego',
+            decision_provider_account_id: 'dec-acc',
+          },
+        ],
+      },
+    ]);
+    install(server);
+    await expect(providersRepo.isAccountInUse('dec-acc')).resolves.toBe(true);
+    await expect(providersRepo.isAccountInUse('someone-else')).resolves.toBe(false);
+  });
+
+  it('counts a nested decision provider block reference', async () => {
+    const server = createMockManagementServer([
+      {
+        method: 'GET',
+        path: '/api/module-configs/cognition',
+        json: [
+          {
+            id: 'c1',
+            name: 'cog',
+            provider: 'opencodego',
+            provider_account_id: 'chat-acc',
+            decision: { provider: 'opencodego', opencodego: { id: 'dec-nested' } },
+          },
+        ],
+      },
+    ]);
+    install(server);
+    await expect(providersRepo.isAccountInUse('dec-nested')).resolves.toBe(true);
+  });
+});
+
 describe('userEntities adapter', () => {
   it('derives personas from user-type entities', async () => {
     const server = createMockManagementServer([

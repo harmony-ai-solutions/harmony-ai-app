@@ -167,6 +167,12 @@ export async function isAccountInUse(id: string): Promise<boolean> {
           if (nestedMatches(tx, id) || nestedMatches(vad, id)) return true;
           continue;
         }
+        if (module === 'cognition') {
+          // Cognition carries an optional second (decision) provider slot.
+          if (cfg.decision_provider_account_id === id) return true;
+          const decision = cfg.decision as Record<string, unknown> | undefined;
+          if (nestedMatches(decision, id)) return true;
+        }
         const providerName = cfg.provider;
         if (typeof providerName === 'string') {
           const nested = cfg[providerName] as { id?: string } | undefined;

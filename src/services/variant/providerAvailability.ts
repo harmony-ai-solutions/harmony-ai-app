@@ -91,6 +91,14 @@ export function moduleConfigProviderTypes(
       (p): p is string => p !== null,
     );
   }
+  if (moduleType === 'cognition') {
+    // Cognition's optional decision slot is a second provider reference: a
+    // store build must not offer a config wired to a non-cloud decision
+    // provider either.
+    return [pick(config.provider), pick(config.decision_provider)].filter(
+      (p): p is string => p !== null,
+    );
+  }
   const single = pick(config.provider);
   return single ? [single] : [];
 }

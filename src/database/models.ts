@@ -434,6 +434,13 @@ export interface CognitionConfig {
   capability_json: string;
   max_cognition_events: number | null;
   generate_expressions: number | null;
+  /** Optional decision-model slot (empty provider / "disabled" = off). */
+  decision_provider: string;
+  decision_provider_account_id: string | null;
+  /** Capability overlay JSON, e.g. {"model":"jev-1.14","timeout_ms":1500}. */
+  decision_capability_json: string;
+  /** Per-side-call enablement flags JSON, e.g. {"expression":true}. */
+  decision_calls_json: string;
   deleted_at: Date | null;
 }
 

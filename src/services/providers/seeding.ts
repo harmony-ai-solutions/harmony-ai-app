@@ -447,6 +447,11 @@ async function createDefaultModuleConfig(
         capability_json,
         max_cognition_events: MODULE_DEFAULTS.cognition.max_cognition_events,
         generate_expressions: MODULE_DEFAULTS.cognition.generate_expressions,
+        // The decision slot is opt-in: seeded configs leave it off.
+        decision_provider: '',
+        decision_provider_account_id: null,
+        decision_capability_json: '{}',
+        decision_calls_json: '{}',
       });
       return;
     case 'movement':

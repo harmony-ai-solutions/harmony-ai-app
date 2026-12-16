@@ -35,6 +35,10 @@ import { engineApiClient } from '../EngineApiClient';
 import { EngineApiError } from '../EngineApiClient';
 import type { ModuleConfigWriteDto } from '../EngineApiClient';
 import { capabilityOverlayOf } from '../../../constants/accountFieldSchemas';
+import {
+  parseDecisionCallsJson,
+  serializeDecisionCallsJson,
+} from '../../../constants/moduleConfiguration';
 
 type Composite = Record<string, any>;
 
@@ -76,10 +80,27 @@ function compositeToFlat(module: string, c: Composite): Composite {
     deleted_at: coerceDeleted(c),
   };
   switch (module) {
-    case 'cognition':
+    case 'cognition': {
       flat.max_cognition_events = c.maxcognitionevents ?? null;
       flat.generate_expressions = c.generateexpressions ?? null;
+      // Optional decision-model slot (contract 1.17.0): nested `decision` →
+      // flat decision_* fields. An absent/off slot reads as empty/off.
+      const decision: Composite = (c.decision ?? {}) as Composite;
+      const decisionProvider: string = decision.provider ?? '';
+      const decisionNested: Composite | undefined = decisionProvider
+        ? (decision[decisionProvider] as Composite | undefined)
+        : undefined;
+      flat.decision_provider = decisionProvider;
+      flat.decision_provider_account_id =
+        decisionNested?.id ?? decision.provider_account_id ?? null;
+      flat.decision_capability_json = capabilityJsonString(
+        decisionNested
+          ? capabilityOverlayOf(decisionProvider, decisionNested)
+          : parseCapability(decision.capability_json),
+      );
+      flat.decision_calls_json = serializeDecisionCallsJson(decision.calls);
       break;
+    }
     case 'movement':
       flat.startup_sync_timeout = c.startupsynctimeout ?? null;
       flat.execution_threshold = c.executionthreshold ?? null;
@@ -137,10 +158,31 @@ function flatToWriteBody(module: string, flat: Composite): ModuleConfigWriteDto 
   if (Object.keys(capability).length > 0) body.capability_json = capability;
 
   switch (module) {
-    case 'cognition':
+    case 'cognition': {
       body.maxcognitionevents = flat.max_cognition_events ?? 0;
       body.generateexpressions = !!flat.generate_expressions;
+      // Optional nested decision slot: empty/disabled omits the object entirely
+      // (the engine clears the stored slot columns); a configured slot sends
+      // provider + account + overlay + call flags (never secrets).
+      const rawDecisionProvider = String(flat.decision_provider ?? '').trim();
+      const decisionProvider =
+        rawDecisionProvider === 'disabled' ? '' : rawDecisionProvider;
+      if (decisionProvider) {
+        const decisionBody: Composite = { provider: decisionProvider };
+        const decisionAccountId: string | null =
+          flat.decision_provider_account_id ?? null;
+        if (decisionAccountId) decisionBody.provider_account_id = decisionAccountId;
+        const decisionCap = parseCapability(flat.decision_capability_json);
+        if (Object.keys(decisionCap).length > 0) {
+          decisionBody.capability_json = decisionCap;
+        }
+        const parsedCalls = parseDecisionCallsJson(flat.decision_calls_json);
+        decisionBody.calls =
+          Object.keys(parsedCalls).length > 0 ? parsedCalls : { expression: true };
+        body.decision = decisionBody;
+      }
       break;
+    }
     case 'movement':
       body.startupsynctimeout = flat.startup_sync_timeout ?? 0;
       body.executionthreshold = flat.execution_threshold ?? 0;

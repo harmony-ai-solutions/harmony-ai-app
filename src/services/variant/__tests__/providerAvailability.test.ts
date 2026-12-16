@@ -96,6 +96,27 @@ describe('providerAvailability (7-14 V3)', () => {
         }),
       ).toEqual([]);
     });
+
+    it('reads the cognition decision slot provider alongside the primary (DM-2)', () => {
+      expect(
+        moduleConfigProviderTypes('cognition', {
+          provider: 'soulbitscloud',
+          decision_provider: 'opencodego',
+        }),
+      ).toEqual(['soulbitscloud', 'opencodego']);
+      expect(
+        moduleConfigProviderTypes('cognition', {
+          provider: 'soulbitscloud',
+          decision_provider: 'disabled',
+        }),
+      ).toEqual(['soulbitscloud']);
+      expect(
+        moduleConfigProviderTypes('cognition', {
+          provider: 'soulbitscloud',
+          decision_provider: '',
+        }),
+      ).toEqual(['soulbitscloud']);
+    });
   });
 
   describe('filterModuleConfigsForVariant', () => {
@@ -119,6 +140,19 @@ describe('providerAvailability (7-14 V3)', () => {
       expect(
         filterModuleConfigsForVariant('backend', [{ id: 'x', provider: '' }]).map(c => c.id),
       ).toEqual([]);
+    });
+
+    it('store drops cognition configs wired to a non-cloud decision provider (DM-2)', () => {
+      setAppVariantForTests('store');
+      const rows = [
+        { id: 'c-ok', provider: 'soulbitscloud', decision_provider: '' },
+        { id: 'c-bad', provider: 'soulbitscloud', decision_provider: 'opencodego' },
+        { id: 'c-off', provider: 'soulbitscloud', decision_provider: 'disabled' },
+      ];
+      expect(filterModuleConfigsForVariant('cognition', rows).map(c => c.id)).toEqual([
+        'c-ok',
+        'c-off',
+      ]);
     });
   });
 });
