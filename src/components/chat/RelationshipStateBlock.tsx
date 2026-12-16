@@ -4,7 +4,7 @@
  * Three parts, in order:
  *   1. "Relationship State:" caption label;
  *   2. one non-interactive row of the six states (Familiar, Close, Trusted,
- *      Devoted, Intimate, Love), with the current state (engine `tier_badge`)
+ *      Loyal [engine id `devoted`], Intimate, Love), with the current state (engine `tier_badge`)
  *      as a filled pill in its own colour with a soft glow, and the other
  *      states as muted text tinted with a dimmed version of their own colour,
  *      separated by thin vertical dividers;

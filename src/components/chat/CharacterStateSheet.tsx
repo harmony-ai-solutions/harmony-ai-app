@@ -3,8 +3,8 @@
  * (tts-voice-ux Phase 5 + 6).
  *
  * Opened from the chat header's mood chip or from chat settings. Three tabs:
- *   - `State`     — emotional vector (pull-based, "as of" stamped), the eight
- *                   Ekman intensity bars and the READ-ONLY vocal expressiveness.
+ *   - `State`     — emotional vector (pull-based), the eight Ekman intensity
+ *                   bars and the READ-ONLY vocal expressiveness.
  *   - `Memories`  — the AI's memory timeline.
  *   - `Knowledge` — its RAG collections / documents / similarity test query.
  *
@@ -64,20 +64,6 @@ const VOICE_LABEL_KEYS: Record<string, string> = {
 export function normalizeVocalExpressiveness(value: string | null | undefined): string {
   const normalized = (value ?? '').trim().toLowerCase();
   return normalized === 'subdued' || normalized === 'expressive' ? normalized : 'natural';
-}
-
-function formatAsOf(date: Date | null | undefined): string {
-  if (!date) return '';
-  const parsed = new Date(date);
-  if (Number.isNaN(parsed.getTime())) return '';
-  return parsed.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-}
-
-function formatDecay(tau: number | null | undefined): string {
-  if (!Number.isFinite(tau ?? NaN) || (tau ?? 0) <= 0) return '';
-  const hours = tau as number;
-  if (hours < 1) return `${Math.max(1, Math.round(hours * 60))}m`;
-  return `${Math.round(hours)}h`;
 }
 
 export interface CharacterStateSheetProps {
@@ -155,8 +141,6 @@ export const CharacterStateSheet: React.FC<CharacterStateSheetProps> = ({
 
   if (!theme) return null;
 
-  const asOf = formatAsOf(emotion?.last_update);
-  const decay = formatDecay(emotion?.decay_tau);
   const level = normalizeVocalExpressiveness(vocalExpressiveness);
   const budget = VOICE_BUDGETS[level];
 
@@ -385,12 +369,8 @@ export const CharacterStateSheet: React.FC<CharacterStateSheetProps> = ({
               <ThemedText size={16} weight="bold" numberOfLines={1} hierarchy="header">
                 {characterName}
               </ThemedText>
-              <ThemedText size={11} variant="muted" testID="character-state-as-of">
-                {asOf
-                  ? decay
-                    ? t('emotionAsOfDecay', { time: asOf, duration: decay })
-                    : t('emotionAsOf', { time: asOf })
-                  : t('characterState')}
+              <ThemedText size={11} variant="muted" testID="character-state-subtitle">
+                {t('emotionSubtitle')}
               </ThemedText>
             </View>
             <TouchableOpacity

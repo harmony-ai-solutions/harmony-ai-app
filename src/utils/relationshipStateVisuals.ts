@@ -3,8 +3,8 @@
  * derived with the active theme's surface/background/text tokens so the block
  * works in every shipped theme (dark and light).
  *
- * Hues (cool → warm): Familiar slate, Close blue, Trusted teal, Devoted violet,
- * Intimate magenta/pink, Love rose/red. Active pill colours are chosen to keep
+ * Hues (cool → warm): Familiar slate, Close blue, Trusted teal, Loyal (engine
+ * id `devoted`) violet, Intimate magenta/pink, Love rose/red. Active pill colours are chosen to keep
  * text contrast at or above 4.5:1; inactive labels are dimmed tints of the same
  * hue.
  */

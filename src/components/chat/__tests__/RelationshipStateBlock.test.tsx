@@ -51,7 +51,7 @@ const TRANSLATIONS: Record<string, string> = {
   'relationshipLevel.familiar': 'Familiar',
   'relationshipLevel.close': 'Close',
   'relationshipLevel.trusted': 'Trusted',
-  'relationshipLevel.devoted': 'Devoted',
+  'relationshipLevel.devoted': 'Loyal',
   'relationshipLevel.intimate': 'Intimate',
   'relationshipLevel.love': 'Love',
 };
@@ -79,9 +79,14 @@ function renderBlock(level: string | null | undefined = 'close', name = 'Mira') 
   );
 }
 
-const sortedLabels = RELATIONSHIP_STATES.map(key =>
-  key.charAt(0).toUpperCase() + key.slice(1),
-);
+const sortedLabels = [
+  'Familiar',
+  'Close',
+  'Trusted',
+  'Loyal',
+  'Intimate',
+  'Love',
+];
 
 describe('RelationshipStateBlock', () => {
   it('renders the label, the six states in order with dividers, and the sentence', async () => {
@@ -188,12 +193,30 @@ describe('RelationshipStateBlock', () => {
     expect(normalizeRelationshipState('love_intimate')).toBe('love');
     expect(normalizeRelationshipState('close')).toBe('close');
     expect(normalizeRelationshipState('trusted')).toBe('trusted');
+    // Display-only rename: the engine id stays `devoted`.
     expect(normalizeRelationshipState('devoted')).toBe('devoted');
     expect(normalizeRelationshipState('intimate')).toBe('intimate');
     expect(normalizeRelationshipState('love')).toBe('love');
     expect(normalizeRelationshipState('')).toBeNull();
     expect(normalizeRelationshipState(undefined)).toBeNull();
     expect(normalizeRelationshipState('something_else')).toBeNull();
+  });
+
+  it('displays Loyal for the engine devoted id (no screen says Devoted)', async () => {
+    const screen = await renderBlock('devoted');
+    const labels = within(screen.getByTestId('character-state-relationship-row'))
+      .getAllByTestId(/^relationship-state-text-/)
+      .map(node => node.props.children);
+    expect(labels).toEqual([
+      'Familiar',
+      'Close',
+      'Trusted',
+      'Loyal',
+      'Intimate',
+      'Love',
+    ]);
+    expect(screen.getByTestId('relationship-state-devoted').props.accessibilityState.selected).toBe(true);
+    expect(screen.queryByText('Devoted')).toBeNull();
   });
 
   it('gives every state its own colour and keeps active text contrast >= 4.5:1 in every shipped theme', () => {

@@ -174,10 +174,21 @@ describe('CharacterStateSheet', () => {
     expect(queryByTestId('character-state-sheet')).toBeNull();
   });
 
-  it('stamps the vector ("as of … decays over …") instead of claiming real-time', async () => {
-    const { getByTestId } = await renderSheet();
-    const stamp = getByTestId('character-state-as-of');
-    expect(stamp.props.children).toBe('emotionAsOfDecay');
+  it('shows the fixed decay note instead of an as-of time or a duration figure', async () => {
+    const { getByTestId, queryByTestId, queryByText } = await renderSheet({
+      emotion: { ...buildState(), decay_tau: 3600 },
+    });
+    const subtitle = getByTestId('character-state-subtitle');
+    expect(subtitle.props.children).toBe('emotionSubtitle');
+    expect(queryByTestId('character-state-as-of')).toBeNull();
+    expect(queryByText(/3600|as of|decays over/i)).toBeNull();
+
+    const en = require('../../../i18n/locales/en/chatDetail.json');
+    expect(en.emotionSubtitle).toBe(
+      'Emotions decay over time. Memories remain.',
+    );
+    expect(en.emotionAsOf).toBeUndefined();
+    expect(en.emotionAsOfDecay).toBeUndefined();
   });
 
   it('shows the dominant emotion card and all eight bars', async () => {
