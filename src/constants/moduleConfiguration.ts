@@ -60,6 +60,70 @@ export const STT_SLOT_PROVIDER_OPTIONS: Record<'transcription' | 'vad', Provider
   vad: STT_VAD_PROVIDERS,
 };
 
+// ── Cognition decision-slot provider list (DM-2) ─────────────────────────────
+// The decision slot only offers providers that expose a DecisionClient in the
+// engine. Today that is OpenCode Go (`opencodego`); later provider-dialects
+// cards extend this list (OpenRouter, local OpenAI-compatible). Shared option
+// objects keep the chip identical to the module lists; the store variant still
+// filters through filterAvailableProviders (Soulbits Cloud only), so a store
+// build shows no decision provider and hides the slot.
+export const DECISION_PROVIDERS: ProviderOption[] = [OPENCODEGO_OPTION];
+export const COGNITION_DECISION_PROVIDER_OPTIONS: ProviderOption[] = DECISION_PROVIDERS;
+
+// ── Decision slot call flags (DM-2) ──────────────────────────────────────────
+// The persisted shape is a JSON object of booleans keyed by side-call name.
+// Only the expression switch is shown today; emotion/recon/outreach are stored
+// and preserved so their switches can be added without changing the shape.
+// Effective defaults when a slot is configured: expression=true; the other
+// three=false (engine defaults in config.DecisionCallsConfig).
+export const DECISION_CALL_KEYS = ['expression', 'emotion', 'recon', 'outreach'] as const;
+export type DecisionCallKey = (typeof DECISION_CALL_KEYS)[number];
+export const DECISION_CALL_DEFAULTS: Readonly<Record<DecisionCallKey, boolean>> = {
+  expression: true,
+  emotion: false,
+  recon: false,
+  outreach: false,
+};
+
+/** Parse a decision calls JSON column (string or object) into known boolean keys only. */
+export function parseDecisionCallsJson(raw: unknown): Partial<Record<DecisionCallKey, boolean>> {
+  let source: unknown = raw;
+  if (typeof raw === 'string') {
+    if (raw.trim() === '') return {};
+    try {
+      source = JSON.parse(raw);
+    } catch {
+      return {};
+    }
+  }
+  if (!source || typeof source !== 'object' || Array.isArray(source)) return {};
+  const obj = source as Record<string, unknown>;
+  const out: Partial<Record<DecisionCallKey, boolean>> = {};
+  for (const key of DECISION_CALL_KEYS) {
+    if (typeof obj[key] === 'boolean') out[key] = obj[key] as boolean;
+  }
+  return out;
+}
+
+/**
+ * Serialize decision call flags to the persisted JSON string. Only known keys
+ * with boolean values are written ('{}' when none).
+ */
+export function serializeDecisionCallsJson(calls: unknown): string {
+  const parsed = parseDecisionCallsJson(calls);
+  return Object.keys(parsed).length > 0 ? JSON.stringify(parsed) : '{}';
+}
+
+/** Effective call flags after applying defaults (expression=true, others=false). */
+export function effectiveDecisionCalls(raw: unknown): Record<DecisionCallKey, boolean> {
+  const parsed = parseDecisionCallsJson(raw);
+  const out = { ...DECISION_CALL_DEFAULTS };
+  for (const key of DECISION_CALL_KEYS) {
+    if (typeof parsed[key] === 'boolean') out[key] = parsed[key] as boolean;
+  }
+  return out;
+}
+
 export const MODULE_TYPES: ModuleTypeConfig[] = [
   { id: 'backend', name: 'Backend', icon: 'brain', description: 'Main chat backend', providerOptions: [
     { id: 'openai', name: 'OpenAI', icon: 'api' },

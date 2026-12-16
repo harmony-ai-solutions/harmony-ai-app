@@ -103,6 +103,29 @@ describe('catalogModelsForModule', () => {
     expect(catalogModelsForModule([unknown], 'backend').map((m) => m.id)).toEqual(['unknown-1']);
     expect(catalogModelsForModule([unknown], 'tts').map((m) => m.id)).toEqual(['unknown-1']);
   });
+
+  it('separates decision models from chat pickers (DM-2)', () => {
+    const decisionRow: ModelInfoDto = {
+      id: 'jev-1.14',
+      capabilities: ['decision'],
+    };
+    expect(MODULE_CAPABILITY_TAGS.decision).toEqual(['decision']);
+    // Decision rows appear only in the decision slot.
+    expect(catalogModelsForModule([decisionRow, chat], 'decision').map((m) => m.id)).toEqual([
+      'jev-1.14',
+    ]);
+    // Chat-bearing rows are not offered as decision models.
+    expect(catalogModelsForModule([decisionRow, chat], 'decision').map((m) => m.id)).not.toContain(
+      'chat-1',
+    );
+    // Decision rows never leak into cognition's chat slot (or any LLM picker).
+    expect(catalogModelsForModule([decisionRow, chat], 'cognition').map((m) => m.id)).toEqual([
+      'chat-1',
+    ]);
+    expect(catalogModelsForModule([decisionRow, chat], 'backend').map((m) => m.id)).toEqual([
+      'chat-1',
+    ]);
+  });
 });
 
 describe('param support (R12 warnings)', () => {

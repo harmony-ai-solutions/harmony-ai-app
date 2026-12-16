@@ -1,7 +1,14 @@
 import {
+  COGNITION_DECISION_PROVIDER_OPTIONS,
+  DECISION_PROVIDERS,
   MODULE_TYPES,
   STT_SLOT_PROVIDER_OPTIONS,
+  effectiveDecisionCalls,
+  parseDecisionCallsJson,
+  serializeDecisionCallsJson,
 } from '../moduleConfiguration';
+import { capabilityDefaultsOf } from '../accountFieldSchemas';
+import { PROVIDER_DEFAULTS } from '../moduleDefaults';
 import { SOULBITS_MODEL_QUERY } from '../soulbitsModels';
 
 describe('moduleConfiguration — provider list consistency', () => {
@@ -160,5 +167,69 @@ describe('moduleConfiguration — STT per-slot provider lists (6-5 step 2 / A11 
     expect(stt?.providerOptions.map(p => p.id)).toEqual(
       STT_SLOT_PROVIDER_OPTIONS.transcription.map(p => p.id),
     );
+  });
+});
+
+describe('moduleConfiguration — cognition decision slot list (DM-2)', () => {
+  it('offers opencodego only today (list extended by provider-dialects cards)', () => {
+    expect(DECISION_PROVIDERS.map(p => p.id)).toEqual(['opencodego']);
+    expect(COGNITION_DECISION_PROVIDER_OPTIONS.map(p => p.id)).toEqual(['opencodego']);
+    expect(COGNITION_DECISION_PROVIDER_OPTIONS[0]).toMatchObject({
+      name: 'OpenCode Go',
+      icon: 'console-line',
+    });
+  });
+
+  it('seeds jev-1.14 as the default decision capability overlay', () => {
+    const overlay = capabilityDefaultsOf(
+      'opencodego',
+      PROVIDER_DEFAULTS.opencodego ?? {},
+      'decision',
+    );
+    expect(overlay).toEqual({ model: 'jev-1.14' });
+  });
+});
+
+describe('moduleConfiguration — decision call flag helpers (DM-2)', () => {
+  it('defaults expression on and the other three calls off', () => {
+    expect(effectiveDecisionCalls('{}')).toEqual({
+      expression: true,
+      emotion: false,
+      recon: false,
+      outreach: false,
+    });
+    expect(effectiveDecisionCalls(undefined)).toEqual({
+      expression: true,
+      emotion: false,
+      recon: false,
+      outreach: false,
+    });
+  });
+
+  it('preserves explicit false and known future keys', () => {
+    expect(parseDecisionCallsJson('{"expression":false,"emotion":true}')).toEqual({
+      expression: false,
+      emotion: true,
+    });
+    expect(effectiveDecisionCalls('{"expression":false}').expression).toBe(false);
+    expect(effectiveDecisionCalls('{"emotion":true}')).toMatchObject({
+      expression: true,
+      emotion: true,
+    });
+  });
+
+  it('filters unknown keys, non-booleans and malformed JSON', () => {
+    expect(parseDecisionCallsJson('{"expression":true,"bogus":true,"emotion":"yes"}')).toEqual({
+      expression: true,
+    });
+    expect(parseDecisionCallsJson('{not json')).toEqual({});
+    expect(parseDecisionCallsJson(null)).toEqual({});
+  });
+
+  it('serializes known keys to canonical JSON (empty → "{}")', () => {
+    expect(serializeDecisionCallsJson({ expression: true })).toBe('{"expression":true}');
+    expect(serializeDecisionCallsJson({ expression: false })).toBe('{"expression":false}');
+    expect(serializeDecisionCallsJson({})).toBe('{}');
+    expect(serializeDecisionCallsJson({ bogus: true })).toBe('{}');
   });
 });

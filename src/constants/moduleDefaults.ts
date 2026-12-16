@@ -267,6 +267,9 @@ export const PROVIDER_MODULE_DEFAULTS: Record<
 > = {
   opencodego: {
     rag: { model: 'qwen3-embedding-8b' },
+    // Cognition's optional decision slot defaults to the OpenCode Go decision
+    // model (the engine only accepts `jev-1.14` on opencodego today).
+    decision: { model: 'jev-1.14' },
   },
 };
 

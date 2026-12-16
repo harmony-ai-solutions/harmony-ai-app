@@ -140,6 +140,16 @@ describe('providerFieldSchemas — OpenCode Go', () => {
     expect(ragKeys).toEqual(['model']);
     expect(field('opencodego', 'model')).toMatchObject({ catalog: true, label: 'Model' });
   });
+
+  it('exposes only the model field for the decision capability (DM-2)', () => {
+    const decisionKeys = getProviderFieldsForModule('opencodego', 'decision').map(f => f.key);
+    expect(decisionKeys).toEqual(['model']);
+    expect(getProviderModelFieldKey('opencodego', 'decision')).toBe('model');
+    // Other decision-capable provider dialects keep model-only decision scope too.
+    for (const type of ['openaicompatible', 'openrouter']) {
+      expect(getProviderFieldsForModule(type, 'decision').map(f => f.key)).toEqual(['model']);
+    }
+  });
 });
 
 describe('providerFieldSchemas — one logical completion-token limit', () => {

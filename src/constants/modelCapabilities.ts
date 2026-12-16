@@ -33,6 +33,11 @@ import type { ModelInfoDto } from '../services/engine/EngineApiClient';
  * The STT VAD slot is intentionally absent: VAD models are live-only (the
  * engine's `module=vad` discovery), so the offline catalog offers nothing for it
  * and an unknown module type yields `[]`.
+ *
+ * The cognition decision slot carries its own `decision` tag and is deliberately
+ * NOT part of {@link LLM_CAPABILITY_TAGS}: decision models (e.g. `jev-1.14`)
+ * must never appear in chat pickers, and chat-only models must not be offered
+ * as decision models.
  */
 const LLM_CAPABILITY_TAGS: readonly string[] = [
   'chat',
@@ -52,6 +57,7 @@ export const MODULE_CAPABILITY_TAGS: Record<string, readonly string[]> = {
   stt: ['stt', 'speech_to_text'],
   vision: ['vision'],
   imagination: ['image'],
+  decision: ['decision'],
 };
 
 /** The capability/modality tags a model declares (empty = undeclared). */

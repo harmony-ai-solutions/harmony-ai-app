@@ -29,7 +29,8 @@ export type ModuleCapabilityScope =
   | 'stt'
   | 'vad'
   | 'vision'
-  | 'imagination';
+  | 'imagination'
+  | 'decision';
 
 /** The modules that speak the LLM chat dialect (sampling params et al.). */
 export const LLM_CHAT_MODULES: readonly ModuleCapabilityScope[] = [
