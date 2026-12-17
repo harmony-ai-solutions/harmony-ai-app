@@ -37,15 +37,3 @@ export function normalizeGender(raw: unknown): CharacterGender {
       return '';
   }
 }
-
-/** Possessive determiner for the gender option (her / his / their). */
-export function possessivePronoun(raw: unknown): 'her' | 'his' | 'their' {
-  switch (normalizeGender(raw)) {
-    case 'female':
-      return 'her';
-    case 'male':
-      return 'his';
-    default:
-      return 'their';
-  }
-}
