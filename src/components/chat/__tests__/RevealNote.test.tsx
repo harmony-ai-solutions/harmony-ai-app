@@ -10,6 +10,7 @@
 import React from 'react';
 import { render } from '@testing-library/react-native';
 import { RevealNote, revealNoteText } from '../RevealNote';
+import { normalizeAppearanceUpdatePayload } from '../../../services/avatar/avatarStageEvents';
 
 jest.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -148,6 +149,25 @@ describe('revealNoteText', () => {
     expect(revealNoteText(null, translate)).toBe('');
     expect(revealNoteText(undefined, translate)).toBe('');
     expect(revealNoteText({ key: '', text: '   ' }, translate)).toBe('');
+  });
+
+  it('renders the line from a normalized APPEARANCE_UPDATE note (possessive survives)', () => {
+    const payload = normalizeAppearanceUpdatePayload({
+      entity_id: 'ent-1',
+      appearance_id: 'avap-2',
+      reason: 'reveal',
+      note: {
+        key: 'reveal.changed_outfit',
+        text: '*Mira switches to their Moon Gown*',
+        params: { name: 'Mira', design: 'Moon Gown', possessive: 'their', junk: 4 },
+      },
+    });
+    expect(payload?.note?.params).toEqual({
+      name: 'Mira',
+      design: 'Moon Gown',
+      possessive: 'their',
+    });
+    expect(revealNoteText(payload?.note, translate)).toBe('Mira switches to their Moon Gown');
   });
 });
 

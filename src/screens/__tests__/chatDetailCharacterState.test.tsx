@@ -1,4 +1,4 @@
-﻿/**
+/**
  * ChatDetailScreen — character state wiring (tts-voice-ux Phase 5).
  *
  * Verifies:
@@ -496,4 +496,3 @@ describe('ChatDetailScreen — character state (Phase 5)', () => {
     expect(await findByTestId('chat-mood-chip')).toBeTruthy();
   });
 });
-

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Reveal note slice of the avatar stage store (phases 8-3/8-6).
  *
  * `setEntityRevealNote` records the engine-composed note when present and
@@ -99,4 +99,3 @@ describe('avatarStageActions reveal note', () => {
     expect(avatarStageActions.revealNoteFor('char-1')).toBeNull();
   });
 });
-

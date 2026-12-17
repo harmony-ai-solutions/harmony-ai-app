@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Engine-event ↔ avatar stage wiring helpers (avatar feature 5-1; desktop 4-1
  * parity).
  *
@@ -136,7 +136,7 @@ describe('payload normalization', () => {
       note: {
         key: ' reveal.changed_outfit ',
         text: ' *Mira switches to their Gown* ',
-        params: { name: 'Mira', design: 'Moon Gown', junk: 4 },
+        params: { name: 'Mira', design: 'Moon Gown', possessive: 'their', junk: 4 },
       },
     });
     expect(withNote).toEqual({
@@ -147,7 +147,7 @@ describe('payload normalization', () => {
       note: {
         key: 'reveal.changed_outfit',
         text: '*Mira switches to their Gown*',
-        params: { name: 'Mira', design: 'Moon Gown' },
+        params: { name: 'Mira', design: 'Moon Gown', possessive: 'their' },
       },
     });
 
@@ -184,6 +184,19 @@ describe('payload normalization', () => {
         note: 'not-an-object',
       }),
     ).toEqual({ entity_id: 'ent-1', appearance_id: 'avap-2' });
+  });
+
+  it('drops a non-string possessive param while keeping the note', () => {
+    const withNote = normalizeAppearanceUpdatePayload({
+      entity_id: 'ent-1',
+      appearance_id: 'avap-2',
+      note: {
+        key: 'reveal.changed_outfit',
+        text: '*Mira switches to their Moon Gown*',
+        params: { name: 'Mira', design: 'Moon Gown', possessive: 3 },
+      },
+    });
+    expect(withNote?.note?.params).toEqual({ name: 'Mira', design: 'Moon Gown' });
   });
 
   it('parses key lists, tolerating the literal "null" and raw arrays', () => {
@@ -389,4 +402,3 @@ describe('expressionChipView', () => {
     expect(expressionChipView({})).toBeNull();
   });
 });
-

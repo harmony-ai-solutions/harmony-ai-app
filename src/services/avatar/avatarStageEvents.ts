@@ -124,8 +124,8 @@ export function normalizeExpressionPayload(raw: unknown): CharacterExpressionPay
 /**
  * The engine-composed reveal note (`avatar/reveal_note.go`
  * `AppearanceUpdateNote`): a localizable key, an English fallback text and the
- * interpolation params (`name`, `design`). Present only when the character's
- * reply did not mention the revealed outfit (phase 8-3 / 8-6).
+ * interpolation params (`name`, `design`, `possessive`). Present only when the
+ * character's reply did not mention the revealed outfit (phase 8-3 / 8-6).
  */
 export interface AvatarRevealNote {
   key: string;

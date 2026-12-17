@@ -1,4 +1,4 @@
-﻿/**
+/**
  * EntitySessionService — avatar engine-event wiring (avatar feature 5-1).
  *
  * Drives real events through `handleEntityEvent` against a mocked
@@ -683,4 +683,3 @@ describe('activity and mouth event forwarding', () => {
     });
   });
 });
-
