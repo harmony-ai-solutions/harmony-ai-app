@@ -191,6 +191,8 @@ import type { CharacterImage } from '../database/models';
 import { ProfileImagePicker } from '../components/characters/ProfileImagePicker';
 import { MacroHighlighter } from '../components/character-card/MacroHighlighter';
 import { parseJsonColumn, parseLorebook } from '../components/character-card/lorebook';
+import { CHARACTER_GENDERS, normalizeGender } from '../utils/gender';
+import type { CharacterGender } from '../utils/gender';
 import type { LifecycleConfig } from '../components/character-card/LifecycleConfigEditor';
 import {
   AlternateGreetingsSection,
@@ -286,6 +288,7 @@ export const CreateAIScreen: React.FC<Props> = ({ route, navigation }) => {
   // Read-only Dossier preview toggle for the Description field (editor keeps TextInput).
   const [descriptionPreview, setDescriptionPreview] = useState(false);
   const [personality, setPersonality] = useState('');
+  const [gender, setGender] = useState<CharacterGender>('');
   const [voiceCharacteristics, setVoiceCharacteristics] = useState('');
   const [typingSpeedWpm, setTypingSpeedWpm] = useState('60');
   const [audioResponseChance, setAudioResponseChance] = useState('50');
@@ -635,6 +638,7 @@ export const CreateAIScreen: React.FC<Props> = ({ route, navigation }) => {
         setName(profile.name);
         setDescription(profile.description ?? '');
         setPersonality(profile.personality ?? '');
+        setGender(normalizeGender(profile.gender));
         setVoiceCharacteristics(profile.voice_characteristics ?? '');
         setTypingSpeedWpm(String(profile.typing_speed_wpm ?? 60));
         setAudioResponseChance(String(profile.audio_response_chance_percent ?? 50));
@@ -693,6 +697,7 @@ export const CreateAIScreen: React.FC<Props> = ({ route, navigation }) => {
       setName(profile.name);
       setDescription(profile.description ?? '');
       setPersonality(profile.personality ?? '');
+      setGender(normalizeGender(profile.gender));
       setVoiceCharacteristics(profile.voice_characteristics ?? '');
       setTypingSpeedWpm(String(profile.typing_speed_wpm ?? 60));
       setAudioResponseChance(String(profile.audio_response_chance_percent ?? 50));
@@ -704,6 +709,7 @@ export const CreateAIScreen: React.FC<Props> = ({ route, navigation }) => {
       // V3/RP fields via the shared editor-state mapping (single source of
       // truth — same mapping the round-trip test pins down).
       const editorState = profileToEditorState(profile);
+      setGender(normalizeGender(editorState.gender ?? profile.gender));
       setNickname(editorState.nickname);
       setFirstMes(editorState.firstMes);
       setAlternateGreetings(editorState.alternateGreetings);
@@ -942,6 +948,7 @@ export const CreateAIScreen: React.FC<Props> = ({ route, navigation }) => {
       name,
       description,
       personality,
+      gender,
       voiceCharacteristics,
       typingSpeedWpm,
       audioResponseChance,
@@ -964,7 +971,7 @@ export const CreateAIScreen: React.FC<Props> = ({ route, navigation }) => {
       lifecycleConfig,
     }),
     [
-      name, description, personality, voiceCharacteristics,
+      name, description, personality, gender, voiceCharacteristics,
       typingSpeedWpm, audioResponseChance, basePrompt, scenario,
       firstMes, alternateGreetings, exampleDialogues, postHistoryInstructions,
       creatorNotes, creatorName, characterVersion, nickname, tags,
@@ -1390,6 +1397,7 @@ export const CreateAIScreen: React.FC<Props> = ({ route, navigation }) => {
           name: trimmedName,
           description: description.trim() || '',
           personality: personality.trim() || '',
+          gender: normalizeGender(gender),
           voice_characteristics: voiceCharacteristics.trim() || '',
           typing_speed_wpm: Number.isFinite(typingWpm) ? Math.min(200, Math.max(1, typingWpm)) : 60,
           audio_response_chance_percent: Number.isFinite(audioChance)
@@ -2013,6 +2021,45 @@ export const CreateAIScreen: React.FC<Props> = ({ route, navigation }) => {
                   true,
                   'message-text-outline',
                 )}
+
+                {/* Gender option (OD-2 / D136): female / male / non-binary / unspecified */}
+                <View style={styles.fieldGroup}>
+                  <ThemedText size={12} variant="secondary" style={styles.fieldLabel}>
+                    {t('genderLabel', 'Gender')}
+                  </ThemedText>
+                  <View style={styles.genderRow}>
+                    {CHARACTER_GENDERS.map(option => {
+                      const selected = gender === option.value;
+                      return (
+                        <TouchableOpacity
+                          key={option.value || 'unspecified'}
+                          testID={`gender-option-${option.value || 'unspecified'}`}
+                          accessibilityRole="button"
+                          accessibilityState={{ selected }}
+                          onPress={() => setGender(option.value)}
+                          style={[
+                            styles.genderChip,
+                            {
+                              backgroundColor: selected
+                                ? accent
+                                : 'rgba(15, 23, 42, 0.9)',
+                              borderColor: selected
+                                ? accent
+                                : theme.colors.border.default,
+                            },
+                          ]}
+                        >
+                          <ThemedText
+                            size={12}
+                            style={selected ? styles.genderChipTextActive : styles.genderChipText}
+                          >
+                            {t(option.labelKey)}
+                          </ThemedText>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                </View>
 
                 {/* ── Voice & Behavior ── */}
                 <ThemedText size={12} variant="accent" weight="bold" style={styles.groupLabel}>
@@ -2710,6 +2757,27 @@ const styles = StyleSheet.create({
     marginTop: 8,
     marginBottom: 10,
     letterSpacing: 0.4,
+  },
+
+  // ── Gender selector (OD-2 / D136) ──
+  genderRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 8,
+  },
+  genderChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  genderChipText: {
+    color: '#cbd5e1',
+  },
+  genderChipTextActive: {
+    color: '#ffffff',
+    fontWeight: '600',
   },
 
   // ── Numeric row (typing speed / audio chance) ──

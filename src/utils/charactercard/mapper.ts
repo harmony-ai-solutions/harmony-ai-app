@@ -18,6 +18,7 @@ import { CharacterCardParseError, TavernCardV2, CharacterBook, CharacterBookEntr
 import { generateId } from '../uuid';
 import { uint8ArrayToBase64 } from '../../database/base64';
 import type { CharacterProfile, CharacterImage } from '../../database/models';
+import { normalizeGender } from '../gender';
 
 /**
  * Map a TavernCardV2 to a CharacterProfile and optional CharacterImage.
@@ -61,11 +62,24 @@ export function mapCardToProfile(
     creator_notes_multilingual: card.data.creator_notes_multilingual ?? null,
   };
 
+  const rawExtensions = card.data.extensions;
+  const soulbits =
+    rawExtensions &&
+    typeof rawExtensions === 'object' &&
+    !Array.isArray(rawExtensions)
+      ? rawExtensions.soulbits
+      : null;
+  const gender =
+    soulbits && typeof soulbits === 'object' && !Array.isArray(soulbits)
+      ? normalizeGender((soulbits as Record<string, unknown>).gender)
+      : '';
+
   const profile: Omit<CharacterProfile, 'created_at' | 'updated_at' | 'deleted_at'> = {
     id: profileId,
     name: card.data.name,
     description: card.data.description ?? '',
     personality: card.data.personality ?? '',
+    gender,
     voice_characteristics: '', // Harmony-extension default
     base_prompt: card.data.system_prompt ?? '',
     scenario: card.data.scenario ?? '',

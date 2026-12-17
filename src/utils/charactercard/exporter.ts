@@ -42,6 +42,7 @@ import type {
 import type { CharacterProfile, CharacterImage } from '../../database/models';
 import { uint8ArrayToBase64 } from '../../database/base64';
 import { buildPngWithTextChunks, utf8Encode } from './pngWriter';
+import { normalizeGender } from '../gender';
 
 /**
  * The subset of `CharacterProfile` the exporter reads. Exactly the shape
@@ -139,6 +140,42 @@ function resolveAssets(
   return undefined;
 }
 
+/**
+ * Write the profile's gender option into the card's extensions under the
+ * `soulbits` namespace (mirrors Go `extensionsWithGender`, OD-2). A blank /
+ * unknown gender removes only that key; other extensions are left untouched.
+ */
+function extensionsWithGender(
+  extensions: Record<string, unknown>,
+  rawGender: unknown,
+): Record<string, unknown> {
+  const normalized = normalizeGender(rawGender);
+  const ns: Record<string, unknown> = {};
+  const existing = extensions.soulbits;
+  if (
+    existing &&
+    typeof existing === 'object' &&
+    !Array.isArray(existing)
+  ) {
+    Object.assign(ns, existing as Record<string, unknown>);
+  }
+  if (normalized === '') {
+    if (!Object.prototype.hasOwnProperty.call(ns, 'gender')) {
+      return extensions;
+    }
+    delete ns.gender;
+  } else {
+    ns.gender = normalized;
+  }
+  const next: Record<string, unknown> = { ...extensions };
+  if (Object.keys(ns).length === 0) {
+    delete next.soulbits;
+  } else {
+    next.soulbits = ns;
+  }
+  return next;
+}
+
 /** Best-effort extension from a mime type (spec `ext` must be lowercase, no dot). */
 function mimeTypeToExt(mime: string | null | undefined): string {
   const m = (mime ?? '').toLowerCase();
@@ -207,7 +244,10 @@ export function exportProfileToCardV3(
     tags: parseStringArray(profile.tags),
     creator: profile.creator ?? '',
     character_version: profile.character_version ?? '',
-    extensions: parseObject(profile.extensions),
+    extensions: extensionsWithGender(
+      parseObject(profile.extensions),
+      profile.gender,
+    ),
     ...(assets ? { assets } : {}),
     ...(nickname ? { nickname } : {}),
     ...(multilingual ? { creator_notes_multilingual: multilingual } : {}),

@@ -24,6 +24,7 @@ import type {
   Memory,
 } from '../../database/models';
 import type { EmotionEffect, MetabolismVector } from '../../types/emoji';
+import { normalizeGender } from '../../utils/gender';
 import type {
   ActiveDyadDto,
   CharacterCategoryDto,
@@ -323,6 +324,7 @@ export function mapCharacterProfile(dto: CharacterProfileDto): CharacterProfile 
     name: dto.name ?? '',
     description: dto.description ?? '',
     personality: dto.personality ?? '',
+    gender: normalizeGender(dto.gender),
     voice_characteristics: dto.voice_characteristics ?? '',
     // Engine-derived, read-only. Blank/absent ⇒ `natural` (the engine's own
     // "blank → natural" rule); an unknown value is passed through verbatim so a

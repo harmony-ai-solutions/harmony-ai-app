@@ -259,11 +259,13 @@ jest.mock('../../components/character-card/editor-sections', () => {
       name: state.name,
       description: state.description,
       personality: state.personality,
+      ...(state.gender !== undefined ? { gender: state.gender } : {}),
     }),
     profileToEditorState: (profile: any) => ({
       name: profile.name ?? '',
       description: profile.description ?? '',
       personality: profile.personality ?? '',
+      gender: profile.gender ?? '',
       nickname: profile.nickname ?? '',
       firstMes: profile.first_mes ?? '',
       alternateGreetings: [],
@@ -361,6 +363,7 @@ import { createEntity } from '../../services/engine/repositories/entities';
 import {
   createCharacterProfile,
   getCharacterProfile,
+  updateCharacterProfile,
 } from '../../services/engine/repositories/characters';
 import {
   getEntityByCharacterProfileId,
@@ -371,6 +374,7 @@ import { getAllBackendConfigs } from '../../services/engine/repositories/modules
 const mockCreateEntity = createEntity as jest.Mock;
 const mockCreateProfile = createCharacterProfile as jest.Mock;
 const mockGetCharacterProfile = getCharacterProfile as jest.Mock;
+const mockUpdateProfile = updateCharacterProfile as jest.Mock;
 const mockGetEntityByProfile = getEntityByCharacterProfileId as jest.Mock;
 const mockGetMapping = getEntityModuleMapping as jest.Mock;
 const mockGetBackendConfigs = getAllBackendConfigs as jest.Mock;
@@ -480,6 +484,26 @@ describe('CreateAIScreen — reserved-name guard (D33)', () => {
     expect(utils.queryByTestId('create-ai-name-error')).toBeNull();
     expect(mockGoBack).toHaveBeenCalledTimes(1);
   });
+
+  it('offers the four gender states and sends the chosen one on create', async () => {
+    const utils = await renderScreen();
+    await flush();
+
+    await fireEvent.changeText(utils.getByPlaceholderText('namePlaceholder'), 'Mystery');
+    await fireEvent.press(utils.getByTestId('details-section-toggle'));
+    expect(utils.getByTestId('gender-option-female')).toBeTruthy();
+    expect(utils.getByTestId('gender-option-male')).toBeTruthy();
+    expect(utils.getByTestId('gender-option-non-binary')).toBeTruthy();
+    expect(utils.getByTestId('gender-option-unspecified')).toBeTruthy();
+
+    await fireEvent.press(utils.getByTestId('gender-option-male'));
+    await fireEvent.press(utils.getByText('save'));
+    await flush();
+
+    expect(mockCreateProfile).toHaveBeenCalledWith(
+      expect.objectContaining({ gender: 'male' }),
+    );
+  });
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -540,6 +564,33 @@ describe('CreateAIScreen — identity card & header export (4-1)', () => {
     expect(utils.getByTestId('export-header-button')).toBeTruthy();
     // The old standalone EXPORTCARD block is gone from the scroll body.
     expect(utils.queryByTestId('export-card-button')).toBeNull();
+  });
+
+  it('loads the gender in edit mode and saves the changed value', async () => {
+    mockRouteParams = { editProfileId: 'profile-1' };
+    mockGetCharacterProfile.mockResolvedValue({
+      id: 'profile-1',
+      name: 'Claire',
+      gender: 'female',
+    });
+    mockGetEntityByProfile.mockResolvedValue(null);
+    mockGetMapping.mockResolvedValue(null);
+    mockGetBackendConfigs.mockResolvedValue([]);
+
+    const utils = await renderScreen();
+    await flush();
+
+    await fireEvent.press(utils.getByTestId('details-section-toggle'));
+    expect(
+      utils.getByTestId('gender-option-female').props.accessibilityState?.selected,
+    ).toBe(true);
+    await fireEvent.press(utils.getByTestId('gender-option-non-binary'));
+    await fireEvent.press(utils.getByText('save'));
+    await flush();
+
+    expect(mockUpdateProfile).toHaveBeenCalledWith(
+      expect.objectContaining({ gender: 'non-binary' }),
+    );
   });
 
   it('does not render a header Export trigger in create mode', async () => {

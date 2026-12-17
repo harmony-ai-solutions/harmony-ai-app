@@ -64,6 +64,13 @@ describe('editorState — profileToEditorState (snake_case DB → camelCase stat
     });
     expect(state.characterBook).toBe(PROFILE.character_book);
     expect(state.lifecycleConfig).toEqual({ autonomy_level: 2 });
+    expect(state.gender).toBe(''); // absent gender → unspecified
+
+    const withGender = profileToEditorState({
+      ...PROFILE,
+      gender: 'female',
+    } as CharacterProfile);
+    expect(withGender.gender).toBe('female');
   });
 
   it('maps text columns to camelCase state', () => {
@@ -138,6 +145,66 @@ describe('editorState — editorStateToProfileFields (camelCase state → snake_
     expect(fields.card_provenance).toBe(JSON.stringify({ spec: 'chara_card_v3' }));
     expect(fields.character_book).toBe('{"entries":[]}');
     expect(fields.lifecycle_config).toBe(JSON.stringify({ autonomy_level: 1 }));
+    // gender omitted when the editor state did not carry it
+    expect('gender' in fields).toBe(false);
+  });
+
+  it('encodes the gender option when present and normalizes it', () => {
+    const fields = editorStateToProfileFields({
+      name: 'Aria',
+      description: '',
+      personality: '',
+      gender: 'non-binary',
+      voiceCharacteristics: '',
+      typingSpeedWpm: '60',
+      audioResponseChance: '50',
+      basePrompt: '',
+      scenario: '',
+      firstMes: '',
+      alternateGreetings: [],
+      mesExample: '',
+      postHistoryInstructions: '',
+      creatorNotes: '',
+      creator: '',
+      characterVersion: '',
+      nickname: '',
+      tags: [],
+      groupOnlyGreetings: [],
+      extensions: {},
+      assets: null,
+      cardProvenance: null,
+      characterBook: null,
+      lifecycleConfig: {},
+    });
+    expect(fields.gender).toBe('non-binary');
+
+    const unspecified = editorStateToProfileFields({
+      name: 'Aria',
+      description: '',
+      personality: '',
+      gender: '',
+      voiceCharacteristics: '',
+      typingSpeedWpm: '60',
+      audioResponseChance: '50',
+      basePrompt: '',
+      scenario: '',
+      firstMes: '',
+      alternateGreetings: [],
+      mesExample: '',
+      postHistoryInstructions: '',
+      creatorNotes: '',
+      creator: '',
+      characterVersion: '',
+      nickname: '',
+      tags: [],
+      groupOnlyGreetings: [],
+      extensions: {},
+      assets: null,
+      cardProvenance: null,
+      characterBook: null,
+      lifecycleConfig: {},
+    });
+    expect(unspecified.gender).toBe('');
   });
 
   it('trims text columns with \'\' fallback and falls back numerically', () => {
@@ -209,5 +276,6 @@ describe('editorState — round-trip fidelity (profile → state → fields)', (
     expect(fields.card_provenance).toBe(PROFILE.card_provenance);
     expect(fields.character_book).toBe(PROFILE.character_book);
     expect(fields.lifecycle_config).toBe(PROFILE.lifecycle_config);
+    expect(fields.gender).toBe('');
   });
 });

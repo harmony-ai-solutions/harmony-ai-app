@@ -47,6 +47,27 @@ describe('mapCardToProfile', () => {
     expect(profile.audio_response_chance_percent).toBe(50);
   });
 
+  it('reads the gender option from extensions.soulbits.gender only', () => {
+    const { profile } = mapCardToProfile(
+      makeCard({ extensions: { soulbits: { gender: 'male' }, custom: 1 } }),
+    );
+    expect(profile.gender).toBe('male');
+    expect(JSON.parse(profile.extensions!)).toEqual({
+      soulbits: { gender: 'male' },
+      custom: 1,
+    });
+
+    // Unspecified/unknown/absent → '' (backward compatible).
+    expect(
+      mapCardToProfile(makeCard({ extensions: { soulbits: { gender: 'bogus' } } })).profile.gender,
+    ).toBe('');
+    expect(mapCardToProfile(makeCard()).profile.gender).toBe('');
+    // Top-level gender is not a card spec field and is ignored.
+    expect(
+      mapCardToProfile(makeCard({ gender: 'female' } as never)).profile.gender,
+    ).toBe('');
+  });
+
 
   it('stores character_book spec fields only — non-spec keys stripped (no-unknown-fields policy)', () => {
     const book: CharacterBook = {

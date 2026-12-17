@@ -427,6 +427,8 @@ export interface CharacterProfileDto {
   name: string;
   description: string;
   personality: string;
+  /** Optional gender option: female | male | non-binary | '' (unspecified). */
+  gender?: string;
   scenario?: string;
   first_mes?: string;
   mes_example?: string;

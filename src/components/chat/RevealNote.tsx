@@ -27,6 +27,15 @@ export interface RevealNoteData {
 
 type Translate = (key: string, options?: Record<string, unknown>) => string;
 
+/** Strip one surrounding asterisk pair from an action-form engine line. */
+function stripActionAsterisks(text: string): string {
+  const trimmed = text.trim();
+  if (trimmed.length >= 2 && trimmed.startsWith('*') && trimmed.endsWith('*')) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
 /** Resolve the display line for one note (`''` means render nothing). */
 export function revealNoteText(
   note: RevealNoteData | null | undefined,
@@ -39,14 +48,16 @@ export function revealNoteText(
       name: params.name ?? '',
       design: params.design ?? '',
     });
-    if (typeof translated === 'string' && translated !== '') return translated;
+    if (typeof translated === 'string' && translated !== '') {
+      return stripActionAsterisks(translated);
+    }
   }
   if (typeof note.text === 'string' && note.text.trim() !== '') {
-    return note.text
-      .replace(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g, (_match, name: string) =>
+    return stripActionAsterisks(
+      note.text.replace(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g, (_match, name: string) =>
         params[name] ?? '',
-      )
-      .trim();
+      ),
+    );
   }
   return '';
 }

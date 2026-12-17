@@ -96,6 +96,43 @@ describe('exportProfileToCardV3 — column → field mapping (4-2)', () => {
     expect(card.data.extensions).toEqual({ custom: { nested: true } });
   });
 
+  it('writes the gender option into extensions.soulbits and preserves other extensions', () => {
+    const { profile } = mapCardToProfile(makeCard());
+    const card = exportProfileToCardV3(
+      { ...profile, gender: 'female' },
+      [],
+    );
+    expect(card.data.extensions).toEqual({
+      custom: { nested: true },
+      soulbits: { gender: 'female' },
+    });
+    // Never a non-standard top-level card/data field.
+    expect((card.data as Record<string, unknown>).gender).toBeUndefined();
+    expect((card as unknown as Record<string, unknown>).gender).toBeUndefined();
+
+    // Existing soulbits data is preserved.
+    const withExisting = mapCardToProfile(
+      makeCard({ extensions: { soulbits: { other: 'keep' } } }),
+    );
+    const exportedExisting = exportProfileToCardV3(
+      { ...withExisting.profile, gender: 'non-binary' },
+      [],
+    );
+    expect(exportedExisting.data.extensions).toEqual({
+      soulbits: { other: 'keep', gender: 'non-binary' },
+    });
+
+    // Removing the gender drops only that key; an emptied namespace is removed.
+    const cleared = exportProfileToCardV3({ ...profile, gender: '' }, []);
+    expect(cleared.data.extensions).toEqual({ custom: { nested: true } });
+    const clearedNamespace = mapCardToProfile(
+      makeCard({ extensions: { soulbits: { gender: 'male' } } }),
+    );
+    expect(
+      exportProfileToCardV3({ ...clearedNamespace.profile, gender: '' }, []).data.extensions,
+    ).toEqual({});
+  });
+
   it('emits group_only_greetings and modification_date always; bumps modification_date', () => {
     const before = now();
     const card = exportMapped(makeCard());

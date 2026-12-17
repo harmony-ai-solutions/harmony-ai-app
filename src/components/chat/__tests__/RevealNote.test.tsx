@@ -15,7 +15,7 @@ jest.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, options?: Record<string, unknown>) => {
       if (key === 'reveal.changed_outfit' && options) {
-        return `${String(options.name)} changed into a new look.`;
+        return `${String(options.name)} switches to ${String(options.design)}`;
       }
       return key;
     },
@@ -45,7 +45,7 @@ jest.mock('../../themed/ThemedText', () => {
 
 const translate = (key: string, options?: Record<string, unknown>): string => {
   if (key === 'reveal.changed_outfit') {
-    return `${String(options?.name ?? '')} changed her outfit.`;
+    return `${String(options?.name ?? '')} switches to ${String(options?.design ?? '')}`;
   }
   return key;
 };
@@ -61,7 +61,20 @@ describe('revealNoteText', () => {
         },
         translate,
       ),
-    ).toBe('Mira changed her outfit.');
+    ).toBe('Mira switches to Moon gown');
+  });
+
+  it('falls back to the engine action text without the asterisks', () => {
+    expect(
+      revealNoteText(
+        {
+          key: 'something.new',
+          text: '*{{name}} switches to her {{design}}*',
+          params: { name: 'Mira', design: 'Moon gown' },
+        },
+        translate,
+      ),
+    ).toBe('Mira switches to her Moon gown');
   });
 
   it('falls back to the engine text and interpolates {{params}}', () => {
@@ -77,10 +90,19 @@ describe('revealNoteText', () => {
     ).toBe('Mira switched to Moon gown.');
   });
 
+  it('strips the action asterisks from a plain engine fallback', () => {
+    expect(
+      revealNoteText(
+        { key: '', text: '*The character switches to their Moon gown*' },
+        translate,
+      ),
+    ).toBe('The character switches to their Moon gown');
+  });
+
   it('returns the engine text verbatim when it has no placeholders', () => {
     expect(
-      revealNoteText({ key: '', text: 'She changed her outfit.' }, translate),
-    ).toBe('She changed her outfit.');
+      revealNoteText({ key: '', text: 'The character switches outfits.' }, translate),
+    ).toBe('The character switches outfits.');
   });
 
   it('returns empty for a missing or blank note (no second line)', () => {
@@ -96,14 +118,14 @@ describe('RevealNote component', () => {
       <RevealNote
         note={{
           key: 'reveal.changed_outfit',
-          text: 'Mira changed her outfit.',
+          text: '*Mira switches to her Moon gown*',
           params: { name: 'Mira', design: 'Moon gown' },
         }}
       />,
     );
     expect(screen.getByTestId('chat-reveal-note')).toBeTruthy();
     const text = screen.getByTestId('chat-reveal-note-text');
-    expect(text.props.children).toBe('Mira changed into a new look.');
+    expect(text.props.children).toBe('Mira switches to Moon gown');
     expect(text.props.numberOfLines).toBeUndefined();
   });
 

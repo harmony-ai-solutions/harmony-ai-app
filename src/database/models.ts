@@ -15,6 +15,12 @@ export interface CharacterProfile {
   name: string;
   description: string;
   personality: string;
+  /**
+   * Optional gender option: female | male | non-binary | '' (unspecified).
+   * Absent/unknown resolves to they/them/their in the engine. Optional so
+   * older construction sites stay valid.
+   */
+  gender?: string;
   voice_characteristics: string;
   /**
    * Engine-derived vocal expressiveness (`subdued|natural|expressive`).

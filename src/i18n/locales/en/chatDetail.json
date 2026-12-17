@@ -128,7 +128,7 @@
   "tabMemories": "Memories",
   "tabKnowledge": "Knowledge",
   "reveal": {
-    "changed_outfit": "{{name}} changed her outfit."
+    "changed_outfit": "{{name}} switches to {{design}}"
   },
   "relationshipLevel": {
     "familiar": "Familiar",

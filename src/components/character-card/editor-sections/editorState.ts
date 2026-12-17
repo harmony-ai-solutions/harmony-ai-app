@@ -22,11 +22,15 @@
 import type { CharacterProfile } from '../../../database/models';
 import type { LifecycleConfig } from '../LifecycleConfigEditor';
 import { parseJsonColumn } from '../lorebook';
+import { normalizeGender } from '../../../utils/gender';
+import type { CharacterGender } from '../../../utils/gender';
 
 export interface EditorState {
   name: string;
   description: string;
   personality: string;
+  /** Optional gender option (OD-2 / D136); omitted when absent. */
+  gender?: CharacterGender;
   voiceCharacteristics: string;
   typingSpeedWpm: string;
   audioResponseChance: string;
@@ -57,6 +61,7 @@ export type EditorProfileFields = Pick<
   | 'name'
   | 'description'
   | 'personality'
+  | 'gender'
   | 'voice_characteristics'
   | 'typing_speed_wpm'
   | 'audio_response_chance_percent'
@@ -96,6 +101,7 @@ export function profileToEditorState(profile: EditorProfileSource): EditorState 
     name: profile.name ?? '',
     description: profile.description ?? '',
     personality: profile.personality ?? '',
+    gender: normalizeGender(profile.gender),
     voiceCharacteristics: profile.voice_characteristics ?? '',
     typingSpeedWpm: String(profile.typing_speed_wpm ?? 60),
     audioResponseChance: String(profile.audio_response_chance_percent ?? 50),
@@ -128,6 +134,9 @@ export function editorStateToProfileFields(
     name: state.name.trim(),
     description: state.description.trim() || '',
     personality: state.personality.trim() || '',
+    ...(state.gender !== undefined
+      ? { gender: normalizeGender(state.gender) }
+      : {}),
     voice_characteristics: state.voiceCharacteristics.trim() || '',
     typing_speed_wpm: toNumber(state.typingSpeedWpm, 60),
     audio_response_chance_percent: toNumber(state.audioResponseChance, 50),

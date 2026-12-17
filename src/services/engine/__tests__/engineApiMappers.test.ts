@@ -234,7 +234,38 @@ describe('engineApiMappers', () => {
     expect(p.name).toBe('Aria');
     expect(p.tags).toBe('[]');
     expect(p.is_favorite).toBe(0); // payload omits is_favorite
+    expect(p.gender).toBe(''); // absent gender folds to unspecified
     expect(p.created_at).toBeInstanceOf(Date);
+  });
+
+  it('normalizes the optional gender option', () => {
+    expect(
+      mapCharacterProfile({
+        id: 'p1',
+        name: 'Aria',
+        description: 'd',
+        personality: 'p',
+        gender: 'male',
+      }).gender,
+    ).toBe('male');
+    expect(
+      mapCharacterProfile({
+        id: 'p1',
+        name: 'Aria',
+        description: 'd',
+        personality: 'p',
+        gender: 'non-binary',
+      }).gender,
+    ).toBe('non-binary');
+    expect(
+      mapCharacterProfile({
+        id: 'p1',
+        name: 'Aria',
+        description: 'd',
+        personality: 'p',
+        gender: 'unknown-value',
+      }).gender,
+    ).toBe('');
   });
 
   it('propagates the engine-derived vocal expressiveness (fail-safe natural)', () => {
