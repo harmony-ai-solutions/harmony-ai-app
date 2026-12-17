@@ -15,7 +15,7 @@ jest.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, options?: Record<string, unknown>) => {
       if (key === 'reveal.changed_outfit' && options) {
-        return `${String(options.name)} switches to ${String(options.design)}`;
+        return `${String(options.name)} switches to ${String(options.possessive)} ${String(options.design)}`;
       }
       return key;
     },
@@ -45,18 +45,57 @@ jest.mock('../../themed/ThemedText', () => {
 
 const translate = (key: string, options?: Record<string, unknown>): string => {
   if (key === 'reveal.changed_outfit') {
-    return `${String(options?.name ?? '')} switches to ${String(options?.design ?? '')}`;
+    return `${String(options?.name ?? '')} switches to ${String(options?.possessive ?? '')} ${String(options?.design ?? '')}`;
   }
   return key;
 };
 
 describe('revealNoteText', () => {
-  it('localizes the known reveal.changed_outfit key with params', () => {
+  it('localizes the known reveal.changed_outfit key with the possessive param', () => {
     expect(
       revealNoteText(
         {
           key: 'reveal.changed_outfit',
-          text: 'ignored engine fallback',
+          text: '*Mira switches to her Moon gown*',
+          params: { name: 'Mira', design: 'Moon gown', possessive: 'her' },
+        },
+        translate,
+      ),
+    ).toBe('Mira switches to her Moon gown');
+  });
+
+  it('uses the engine text (asterisks stripped) when an older engine omits possessive', () => {
+    expect(
+      revealNoteText(
+        {
+          key: 'reveal.changed_outfit',
+          text: '*{{name}} switches to her {{design}}*',
+          params: { name: 'Mira', design: 'Moon gown' },
+        },
+        translate,
+      ),
+    ).toBe('Mira switches to her Moon gown');
+  });
+
+  it('falls back to the engine text when possessive is empty', () => {
+    expect(
+      revealNoteText(
+        {
+          key: 'reveal.changed_outfit',
+          text: '*Mira switches to his Moon gown*',
+          params: { name: 'Mira', design: 'Moon gown', possessive: '' },
+        },
+        translate,
+      ),
+    ).toBe('Mira switches to his Moon gown');
+  });
+
+  it('renders the localized line without the pronoun when possessive and text are absent', () => {
+    expect(
+      revealNoteText(
+        {
+          key: 'reveal.changed_outfit',
+          text: '',
           params: { name: 'Mira', design: 'Moon gown' },
         },
         translate,
@@ -119,13 +158,13 @@ describe('RevealNote component', () => {
         note={{
           key: 'reveal.changed_outfit',
           text: '*Mira switches to her Moon gown*',
-          params: { name: 'Mira', design: 'Moon gown' },
+          params: { name: 'Mira', design: 'Moon gown', possessive: 'her' },
         }}
       />,
     );
     expect(screen.getByTestId('chat-reveal-note')).toBeTruthy();
     const text = screen.getByTestId('chat-reveal-note-text');
-    expect(text.props.children).toBe('Mira switches to Moon gown');
+    expect(text.props.children).toBe('Mira switches to her Moon gown');
     expect(text.props.numberOfLines).toBeUndefined();
   });
 

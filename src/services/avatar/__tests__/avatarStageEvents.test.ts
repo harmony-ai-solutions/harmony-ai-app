@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Engine-event ↔ avatar stage wiring helpers (avatar feature 5-1; desktop 4-1
  * parity).
  *
@@ -135,7 +135,7 @@ describe('payload normalization', () => {
       preview: { kind: 'generated', generated_image_ref: 'img-1' },
       note: {
         key: ' reveal.changed_outfit ',
-        text: ' Mira changed her outfit. ',
+        text: ' *Mira switches to their Gown* ',
         params: { name: 'Mira', design: 'Moon Gown', junk: 4 },
       },
     });
@@ -146,7 +146,7 @@ describe('payload normalization', () => {
       preview: { kind: 'generated', generated_image_ref: 'img-1' },
       note: {
         key: 'reveal.changed_outfit',
-        text: 'Mira changed her outfit.',
+        text: '*Mira switches to their Gown*',
         params: { name: 'Mira', design: 'Moon Gown' },
       },
     });
@@ -389,3 +389,4 @@ describe('expressionChipView', () => {
     expect(expressionChipView({})).toBeNull();
   });
 });
+

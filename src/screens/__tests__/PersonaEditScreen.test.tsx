@@ -240,6 +240,7 @@ jest.mock('../../components/character-card/editor-sections', () => {
       name: state.name,
       description: state.description,
       personality: state.personality,
+      ...(state.gender !== undefined ? { gender: state.gender } : {}),
       voice_characteristics: state.voiceCharacteristics,
       typing_speed_wpm: parseInt(state.typingSpeedWpm, 10) || 60,
       audio_response_chance_percent: parseInt(state.audioResponseChance, 10) || 50,
@@ -265,6 +266,7 @@ jest.mock('../../components/character-card/editor-sections', () => {
       name: profile.name ?? '',
       description: profile.description ?? '',
       personality: profile.personality ?? '',
+      gender: profile.gender ?? '',
       voiceCharacteristics: profile.voice_characteristics ?? '',
       typingSpeedWpm: String(profile.typing_speed_wpm ?? 60),
       audioResponseChance: String(profile.audio_response_chance_percent ?? 50),
@@ -400,6 +402,24 @@ describe('PersonaEditScreen — create mode (full editor)', () => {
     expect(mockUpdate).not.toHaveBeenCalled();
   });
 
+  it('offers the four gender states and sends the chosen one on create', async () => {
+    const utils = await render(<PersonaEditScreen />);
+    await flush();
+
+    await fireEvent.changeText(utils.getByTestId('persona-name-input'), 'Mara');
+    expect(utils.getByTestId('gender-option-female')).toBeTruthy();
+    expect(utils.getByTestId('gender-option-male')).toBeTruthy();
+    expect(utils.getByTestId('gender-option-non-binary')).toBeTruthy();
+    expect(utils.getByTestId('gender-option-unspecified')).toBeTruthy();
+
+    await fireEvent.press(utils.getByTestId('gender-option-non-binary'));
+    await fireEvent.press(utils.getByTestId('save-persona-button'));
+    await flush();
+
+    expect(mockCreate).toHaveBeenCalledTimes(1);
+    expect(mockCreate.mock.calls[0][0]).toMatchObject({ gender: 'non-binary' });
+  });
+
   it('blocks a persona named "user" (trim + case-insensitive — decision 14/D33) with the INLINE error', async () => {
     const utils = await render(<PersonaEditScreen />);
     await flush();
@@ -469,6 +489,29 @@ describe('PersonaEditScreen — edit mode (full editor)', () => {
     const input = mockUpdate.mock.calls[0][1];
     expect(input.lifecycle_config).toBeUndefined();
     expect(mockCreate).not.toHaveBeenCalled();
+  });
+
+  it('loads the gender in edit mode and saves the changed value', async () => {
+    const { getCharacterProfile } = require('../../services/engine/repositories/characters');
+    (getCharacterProfile as jest.Mock).mockResolvedValue({
+      ...profile('profile-1', 'Mystic Mara'),
+      gender: 'female',
+    });
+
+    const utils = await render(<PersonaEditScreen />);
+    await flush();
+
+    expect(
+      utils.getByTestId('gender-option-female').props.accessibilityState?.selected,
+    ).toBe(true);
+    await fireEvent.press(utils.getByTestId('gender-option-male'));
+    await fireEvent.press(utils.getByTestId('save-persona-button'));
+    await flush();
+
+    expect(mockUpdate).toHaveBeenCalledWith(
+      'Mystic Mara',
+      expect.objectContaining({ gender: 'male' }),
+    );
   });
 
   it('exports the persona card (JSON) via RNFS write + Share (2-4 parity)', async () => {

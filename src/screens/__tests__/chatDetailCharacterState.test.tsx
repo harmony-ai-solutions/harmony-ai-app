@@ -1,4 +1,4 @@
-/**
+﻿/**
  * ChatDetailScreen — character state wiring (tts-voice-ux Phase 5).
  *
  * Verifies:
@@ -408,7 +408,7 @@ describe('ChatDetailScreen — character state (Phase 5)', () => {
   it('shows the inline reveal note when the engine attached one', async () => {
     avatarStageActions.setEntityRevealNote(partnerEntityId, {
       key: 'reveal.changed_outfit',
-      text: 'Iris changed her outfit.',
+      text: '*Iris switches to their Moon Gown*',
       params: { name: 'Iris', design: 'Moon Gown' },
     });
 
@@ -427,7 +427,7 @@ describe('ChatDetailScreen — character state (Phase 5)', () => {
   it('keeps the reveal note when the reply message event arrives (engine dispatch race)', async () => {
     avatarStageActions.setEntityRevealNote(partnerEntityId, {
       key: 'reveal.changed_outfit',
-      text: 'Iris changed her outfit.',
+      text: '*Iris switches to their Moon Gown*',
       params: { name: 'Iris' },
     });
 
@@ -448,7 +448,7 @@ describe('ChatDetailScreen — character state (Phase 5)', () => {
   it('clears the reveal note when the user starts the next turn', async () => {
     avatarStageActions.setEntityRevealNote(partnerEntityId, {
       key: 'reveal.changed_outfit',
-      text: 'Iris changed her outfit.',
+      text: '*Iris switches to their Moon Gown*',
       params: { name: 'Iris' },
     });
 
@@ -468,7 +468,7 @@ describe('ChatDetailScreen — character state (Phase 5)', () => {
   it('clears the reveal note when the chat screen unmounts', async () => {
     avatarStageActions.setEntityRevealNote(partnerEntityId, {
       key: 'reveal.changed_outfit',
-      text: 'Iris changed her outfit.',
+      text: '*Iris switches to their Moon Gown*',
       params: { name: 'Iris' },
     });
 
@@ -496,3 +496,4 @@ describe('ChatDetailScreen — character state (Phase 5)', () => {
     expect(await findByTestId('chat-mood-chip')).toBeTruthy();
   });
 });
+

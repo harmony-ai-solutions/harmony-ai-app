@@ -71,6 +71,7 @@ function minimalProfileColumns() {
 
 type PersonaProfileFieldKeys =
   | 'voice_characteristics'
+  | 'gender'
   | 'base_prompt'
   | 'scenario'
   | 'typing_speed_wpm'
@@ -97,6 +98,7 @@ export type UserPersonaProfileFields = Pick<Partial<CharacterProfile>, PersonaPr
 
 const FULL_PROFILE_KEYS: PersonaProfileFieldKeys[] = [
   'voice_characteristics',
+  'gender',
   'base_prompt',
   'scenario',
   'typing_speed_wpm',

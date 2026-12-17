@@ -1,4 +1,4 @@
-/**
+﻿/**
  * EntitySessionService — avatar engine-event wiring (avatar feature 5-1).
  *
  * Drives real events through `handleEntityEvent` against a mocked
@@ -308,7 +308,7 @@ describe('APPEARANCE_UPDATE', () => {
           reason: 'reveal',
           note: {
             key: 'reveal.changed_outfit',
-            text: 'Claire changed her outfit.',
+            text: '*Claire switches to their Moon Gown*',
             params: { name: 'Claire', design: 'Moon Gown' },
           },
         },
@@ -320,7 +320,7 @@ describe('APPEARANCE_UPDATE', () => {
       appearanceId: 'avap-2',
       note: {
         key: 'reveal.changed_outfit',
-        text: 'Claire changed her outfit.',
+        text: '*Claire switches to their Moon Gown*',
         params: { name: 'Claire', design: 'Moon Gown' },
       },
     });
@@ -331,7 +331,7 @@ describe('APPEARANCE_UPDATE', () => {
     avatarStageActions.setEntityAvatarState('claire', snapshotPayload());
     avatarStageActions.setEntityRevealNote('claire', {
       key: 'reveal.changed_outfit',
-      text: 'Claire changed her outfit.',
+      text: '*Claire switches to their Moon Gown*',
       params: { name: 'Claire' },
     });
     expect(avatarStageActions.revealNoteFor('claire')).not.toBeNull();
@@ -683,3 +683,4 @@ describe('activity and mouth event forwarding', () => {
     });
   });
 });
+

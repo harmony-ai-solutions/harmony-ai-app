@@ -79,6 +79,8 @@ import { exportProfileToCardV3, exportToJSON, exportToPNG } from '../utils/chara
 import { utf8Encode } from '../utils/charactercard/pngWriter';
 import { uint8ArrayToBase64, createDataURL } from '../database/base64';
 import { hexToRgba } from '../utils/colorUtils';
+import { CHARACTER_GENDERS, normalizeGender } from '../utils/gender';
+import type { CharacterGender } from '../utils/gender';
 import {
   getCharacterProfile,
   getCharacterImages,
@@ -167,6 +169,7 @@ export const PersonaEditScreen: React.FC = () => {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [personality, setPersonality] = useState('');
+  const [gender, setGender] = useState<CharacterGender>('');
   const [voiceCharacteristics, setVoiceCharacteristics] = useState('');
   const [typingSpeedWpm, setTypingSpeedWpm] = useState('60');
   const [audioResponseChance, setAudioResponseChance] = useState('50');
@@ -333,6 +336,7 @@ export const PersonaEditScreen: React.FC = () => {
           setName(editorState.name);
           setDescription(editorState.description);
           setPersonality(editorState.personality);
+          setGender(normalizeGender(editorState.gender ?? profile.gender));
           setVoiceCharacteristics(editorState.voiceCharacteristics);
           setTypingSpeedWpm(editorState.typingSpeedWpm);
           setAudioResponseChance(editorState.audioResponseChance);
@@ -407,6 +411,7 @@ export const PersonaEditScreen: React.FC = () => {
       name,
       description,
       personality,
+      gender,
       voiceCharacteristics,
       typingSpeedWpm,
       audioResponseChance,
@@ -429,7 +434,7 @@ export const PersonaEditScreen: React.FC = () => {
       lifecycleConfig,
     }),
     [
-      name, description, personality, voiceCharacteristics,
+      name, description, personality, gender, voiceCharacteristics,
       typingSpeedWpm, audioResponseChance, basePrompt, scenario,
       firstMes, alternateGreetings, exampleDialogues, postHistoryInstructions,
       creatorNotes, creatorName, characterVersion, nickname, tags,
@@ -1174,6 +1179,48 @@ export const PersonaEditScreen: React.FC = () => {
 
               {/* Personality */}
               {renderField('personaPersonality', 'personaPersonalityPlaceholder', personality, setPersonality, true, fieldsEditable, 'sentences', 'persona-personality-input')}
+
+              {/* Gender option (OD-2 / D136): female / male / non-binary / unspecified */}
+              <View style={styles.fieldGroup}>
+                <ThemedText size={13} variant="secondary" style={styles.fieldLabel}>
+                  {t('createAI:genderLabel')}
+                </ThemedText>
+                <View style={styles.genderRow}>
+                  {CHARACTER_GENDERS.map(option => {
+                    const selected = gender === option.value;
+                    const chipDisabled = !fieldsEditable;
+                    return (
+                      <TouchableOpacity
+                        key={option.value || 'unspecified'}
+                        testID={`gender-option-${option.value || 'unspecified'}`}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected, disabled: chipDisabled }}
+                        disabled={chipDisabled}
+                        onPress={() => setGender(option.value)}
+                        style={[
+                          styles.genderChip,
+                          {
+                            backgroundColor: selected
+                              ? accent
+                              : hexToRgba(surfaceColor, 0.55),
+                            borderColor: selected
+                              ? accent
+                              : theme.colors.border.default,
+                            opacity: chipDisabled ? 0.6 : 1,
+                          },
+                        ]}
+                      >
+                        <ThemedText
+                          size={12}
+                          style={selected ? styles.genderChipTextActive : styles.genderChipText}
+                        >
+                          {t('createAI:' + option.labelKey)}
+                        </ThemedText>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </View>
             </View>
           </ThemedCard>
 
@@ -1509,6 +1556,25 @@ const styles = StyleSheet.create({
   // ── Fields ──
   fieldGroup: {
     gap: 6,
+  },
+  // ── Gender selector (OD-2 / D136) ──
+  genderRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  genderChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  genderChipText: {
+    color: '#cbd5e1',
+  },
+  genderChipTextActive: {
+    color: '#ffffff',
+    fontWeight: '600',
   },
   fieldLabel: {
     marginBottom: 0,

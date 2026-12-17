@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Reveal note slice of the avatar stage store (phases 8-3/8-6).
  *
  * `setEntityRevealNote` records the engine-composed note when present and
@@ -30,7 +30,7 @@ describe('avatarStageActions reveal note', () => {
       'char-1',
       {
         key: ' reveal.changed_outfit ',
-        text: ' Mira changed her outfit. ',
+        text: ' *Mira switches to their Gown* ',
         params: { name: 'Mira', design: 'Gown', bad: 3 as never },
       },
       'avap-2',
@@ -45,7 +45,7 @@ describe('avatarStageActions reveal note', () => {
       at: 1234,
       note: {
         key: 'reveal.changed_outfit',
-        text: 'Mira changed her outfit.',
+        text: '*Mira switches to their Gown*',
         params: { name: 'Mira', design: 'Gown' },
       },
     });
@@ -55,7 +55,7 @@ describe('avatarStageActions reveal note', () => {
   it('clears the note when an update arrives without one', () => {
     avatarStageActions.setEntityRevealNote('char-1', {
       key: 'reveal.changed_outfit',
-      text: 'Mira changed her outfit.',
+      text: '*Mira switches to their Gown*',
       params: { name: 'Mira' },
     });
     expect(avatarStageActions.revealNoteFor('char-1')).not.toBeNull();
@@ -99,3 +99,4 @@ describe('avatarStageActions reveal note', () => {
     expect(avatarStageActions.revealNoteFor('char-1')).toBeNull();
   });
 });
+

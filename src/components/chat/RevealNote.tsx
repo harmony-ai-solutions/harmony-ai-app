@@ -43,10 +43,13 @@ export function revealNoteText(
 ): string {
   if (!note) return '';
   const params = note.params ?? {};
-  if (note.key === 'reveal.changed_outfit') {
+  const possessive =
+    typeof params.possessive === 'string' ? params.possessive.trim() : '';
+  if (note.key === 'reveal.changed_outfit' && possessive !== '') {
     const translated = t('reveal.changed_outfit', {
       name: params.name ?? '',
       design: params.design ?? '',
+      possessive,
     });
     if (typeof translated === 'string' && translated !== '') {
       return stripActionAsterisks(translated);
@@ -58,6 +61,18 @@ export function revealNoteText(
         params[name] ?? '',
       ),
     );
+  }
+  // Older engine without `possessive` and without an engine text fallback:
+  // render the localized line without the pronoun (collapse the empty slot).
+  if (note.key === 'reveal.changed_outfit') {
+    const translated = t('reveal.changed_outfit', {
+      name: params.name ?? '',
+      design: params.design ?? '',
+      possessive: '',
+    });
+    if (typeof translated === 'string' && translated !== '') {
+      return stripActionAsterisks(translated).replace(/\s+/g, ' ').trim();
+    }
   }
   return '';
 }
