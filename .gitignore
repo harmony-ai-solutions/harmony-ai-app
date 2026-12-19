@@ -112,3 +112,6 @@ android/gradle-secrets.*.properties
 # dropped into ios/Frameworks/ by the owner — task 4-2 owner gate; never committed)
 /ios/Frameworks/*.xcframework
 /ios/Frameworks/*.framework
+
+# Local clone of the third-party gsd-core repo (never part of this app)
+/gsd-core/
