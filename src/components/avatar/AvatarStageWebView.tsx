@@ -36,8 +36,15 @@ import {
 } from 'react-native';
 import { WebView as RNWebView, type WebViewMessageEvent } from 'react-native-webview';
 import * as RNFS from 'react-native-fs';
+import Config from 'react-native-config';
 import { useTranslation } from 'react-i18next';
-import type { AvatarStageState, StageEvent, StageHandle, StageMode } from '@soulbitsai/avatar-stage';
+import type {
+  AppearanceDocument,
+  AvatarStageState,
+  StageEvent,
+  StageHandle,
+  StageMode,
+} from '@soulbitsai/avatar-stage';
 
 import {
   avatarStageActions,
@@ -46,7 +53,13 @@ import {
   type StageStatus,
 } from '../../store/avatarStageStore';
 import { appearanceCountOf, absoluteAvatarUrl } from '../../store/avatarStageUtils';
-import { loadAvatarStageSeed, type AvatarStageSeed } from '../../services/avatar/avatarService';
+import {
+  dispatchStageEventWithStanceReseed,
+  fetchStageStanceDocument,
+  loadAvatarStageSeed,
+  snapshotStanceKey,
+  type AvatarStageSeed,
+} from '../../services/avatar/avatarService';
 import { createStageBridge, injectScriptForEnvelope, type StageBridge } from '../../services/avatar/stageBridge';
 import {
   buildStageConsoleScript,
@@ -95,16 +108,28 @@ export function stageAssetUri(platform: string = Platform.OS, mainBundlePath?: s
   return `file://${bundle}/StageAssets/index.html`;
 }
 
+/** The variant of the look an appearance document mounts (`''` when unknown). */
+function stageDocumentVariant(document: AppearanceDocument | null | undefined): string {
+  if (!document) return '';
+  const mounted = document.look ?? document.body ?? null;
+  return mounted && typeof mounted.variant === 'string' ? mounted.variant : '';
+}
+
 /**
  * The init payload injected before content load. Kept a pure function so the
  * escaping rule (JSON inside a JS string, `</` guarded) is unit-testable.
+ *
+ * The stage takes the appearance-level document as fetched (§10): no wrapper
+ * with `id`/`variant`; `stage.js` reads the variant from the mounted look.
  */
 export function buildStageInitScript(seed: AvatarStageSeed, transitionMs = 200): string {
   const init = {
     v: 1,
     entityId: seed.entityId,
-    variant: seed.manifest?.variant ?? 'sheet',
-    manifest: seed.manifest,
+    variant: stageDocumentVariant(seed.document) || 'sheet',
+    document: seed.document,
+    profileId: seed.profileId,
+    appearanceId: seed.appearanceId,
     snapshot: seed.snapshot,
     posterUrl: absoluteAvatarUrl(seed.connection.baseUrl, seed.posterUrl),
     baseUrl: seed.connection.baseUrl,
@@ -122,6 +147,34 @@ export function buildStageInitScript(seed: AvatarStageSeed, transitionMs = 200):
     `if (typeof window.__avatarStageAcceptInit === 'function') {` +
     `try { window.__avatarStageAcceptInit(window.__AVATAR_STAGE_INIT__); } catch (e) {}` +
     `}true;`
+  );
+}
+
+/** Script that hands a resolved appearance document to the stage for re-seed. */
+export function buildStageLoadAppearanceScript(document: AppearanceDocument): string {
+  const json = JSON.stringify(document).replace(/</g, '\\u003c');
+  return (
+    `if (typeof window.__avatarStageLoadAppearance === 'function') {` +
+    `try { window.__avatarStageLoadAppearance(${json}); } catch (e) {}` +
+    `}true;`
+  );
+}
+
+/**
+ * Should the mounted-look label render? Dev / beta builds and E2E builds
+ * (which inject the engine-peer override) show it; release builds hide it.
+ */
+export function mountedLookLabelEnabled(): boolean {
+  if (typeof __DEV__ !== 'undefined' && __DEV__ === true) return true;
+  const config = Config as unknown as
+    | { APP_ENV?: unknown; IS_BETA?: unknown; E2E_ENGINE_PEER_WS_URL?: unknown }
+    | undefined;
+  if (config?.APP_ENV === 'dev' || config?.IS_BETA === true || config?.IS_BETA === 'true') {
+    return true;
+  }
+  return (
+    typeof config?.E2E_ENGINE_PEER_WS_URL === 'string' &&
+    config.E2E_ENGINE_PEER_WS_URL.trim() !== ''
   );
 }
 
@@ -175,6 +228,10 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
   /** Last `stage/state` telemetry (the host-side readback for `snapshot()`). */
   const lastWireStateRef = React.useRef<unknown>(null);
   const [seed, setSeed] = React.useState<AvatarStageSeed | null>(null);
+  const [mountedLookId, setMountedLookId] = React.useState<string | null>(null);
+  const mountedLookIdRef = React.useRef<string | null>(null);
+  const mountedStanceRef = React.useRef<string>('');
+  const dispatchChainRef = React.useRef<Promise<void>>(Promise.resolve());
   const [status, setStatus] = React.useState<StageStatus>(STAGE_STATUS.IDLE);
   const [seedError, setSeedError] = React.useState<string | null>(null);
   const [mountError, setMountError] = React.useState<string | null>(null);
@@ -217,12 +274,21 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
       .then(loaded => {
         if (cancelled) return;
         avatarStageActions.setEntityAvatarState(entityId, loaded.snapshot);
-        if (!loaded.manifest) {
+        if (!loaded.document) {
           // Nothing to render: a valid answer (no appearance), not an error.
+          setMountedLookId(null);
+          mountedLookIdRef.current = null;
           setStatus(STAGE_STATUS.IDLE);
           avatarStageActions.setStageStatus(STAGE_STATUS.IDLE, null);
           return;
         }
+        mountedLookIdRef.current = loaded.mountedLookId;
+        mountedStanceRef.current = loaded.document.stance ?? snapshotStanceKey(loaded.snapshot);
+        setMountedLookId(loaded.mountedLookId);
+        log.info(
+          `stage seed for ${entityId}: appearance ${loaded.appearanceId ?? '-'} ` +
+            `stance "${loaded.document.stance || 'default'}" look ${loaded.mountedLookId ?? '-'}`,
+        );
         setSeed(loaded);
       })
       .catch(error => {
@@ -313,7 +379,38 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
         avatarStageActions.setStageStatus(STAGE_STATUS.READY, null);
         const handle: StageHandle = {
           dispatch: (event: StageEvent) => {
-            bridge.sendEvent(event);
+            dispatchChainRef.current = dispatchChainRef.current
+              .then(async () => {
+                if (cancelled) return;
+                await dispatchStageEventWithStanceReseed(event, {
+                  profileId: seed.profileId,
+                  appearanceId: seed.appearanceId,
+                  mountedLookId: mountedLookIdRef.current,
+                  currentStance: mountedStanceRef.current,
+                  fetchDocument: fetchStageStanceDocument,
+                  loadAppearance: document => {
+                    const script = buildStageLoadAppearanceScript(document);
+                    webviewRef.current?.injectJavaScript(script);
+                  },
+                  sendEvent: nextEvent => {
+                    bridge.sendEvent(nextEvent);
+                  },
+                  onResolved: plan => {
+                    mountedStanceRef.current = plan.stance;
+                    if (plan.reseed && plan.lookId) {
+                      mountedLookIdRef.current = plan.lookId;
+                      setMountedLookId(plan.lookId);
+                      log.info(
+                        `stage re-seed for ${entityId}: stance "${plan.stance || 'default'}" ` +
+                          `look ${plan.lookId}`,
+                      );
+                    }
+                  },
+                });
+              })
+              .catch(error => {
+                log.warn(`stage event dispatch failed for ${entityId}: ${String(error)}`);
+              });
           },
           // The authoritative reducer state lives INSIDE the WebView; this
           // host handle exposes the last telemetry projection it reported (the
@@ -390,10 +487,16 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
 
   if (!allowed) return null;
 
-  const placeholderUri = posterUrl ?? seed?.posterUrl ?? null;
+  const placeholderUri =
+    posterUrl ??
+    absoluteAvatarUrl(seed?.connection.baseUrl ?? '', seed?.posterUrl ?? null) ??
+    null;
   const showPoster = status !== STAGE_STATUS.READY;
   const assetUri = stageAssetUri();
-  const watermarked = isWatermarkedManifest(seed?.resolved ?? null);
+  const watermarked = isWatermarkedManifest(
+    seed?.document?.look ?? seed?.document?.body ?? null,
+  );
+  const showMountedLook = mountedLookLabelEnabled();
   const showFailure = status === STAGE_STATUS.ERROR && (seedError !== null || mountError !== null);
   const injectedStageScript = seed
     ? [
@@ -477,6 +580,19 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
           testID={`${testID}-watermark`}
         />
       ) : null}
+
+      {showMountedLook ? (
+        <Text
+          style={styles.mountedLookLabel}
+          pointerEvents="none"
+          accessibilityRole="text"
+          testID="avatar-stage-mounted-look"
+        >
+          {t('stage.mountedLook', {
+            lookId: mountedLookId ?? '—',
+          })}
+        </Text>
+      ) : null}
     </View>
   );
 };
@@ -511,5 +627,14 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: 8,
     right: 8,
+  },
+  mountedLookLabel: {
+    position: 'absolute',
+    bottom: 4,
+    left: 8,
+    right: 8,
+    color: '#e5e7eb',
+    fontSize: 10,
+    opacity: 0.75,
   },
 });

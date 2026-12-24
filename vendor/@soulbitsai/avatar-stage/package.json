@@ -1,6 +1,6 @@
 {
   "name": "@soulbitsai/avatar-stage",
-  "version": "0.1.3",
+  "version": "0.3.0",
   "description": "Framework-free avatar stage core: engine event reducer, adapter registry, viseme model and the RN <-> WebView bridge protocol.",
   "license": "Apache-2.0",
   "type": "module",
@@ -8,7 +8,9 @@
     "./dist/adapters/sheet/index.js",
     "./dist/adapters/sheet/index.cjs",
     "./dist/adapters/rive/index.js",
-    "./dist/adapters/rive/index.cjs"
+    "./dist/adapters/rive/index.cjs",
+    "./dist/adapters/vrm/index.js",
+    "./dist/adapters/vrm/index.cjs"
   ],
   "engines": {
     "node": ">=18"
@@ -57,6 +59,16 @@
         "types": "./dist/adapters/rive/index.d.cts",
         "default": "./dist/adapters/rive/index.cjs"
       }
+    },
+    "./adapters/vrm": {
+      "import": {
+        "types": "./dist/adapters/vrm/index.d.ts",
+        "default": "./dist/adapters/vrm/index.js"
+      },
+      "require": {
+        "types": "./dist/adapters/vrm/index.d.cts",
+        "default": "./dist/adapters/vrm/index.cjs"
+      }
     }
   },
   "keywords": [
@@ -67,10 +79,18 @@
     "webview"
   ],
   "peerDependencies": {
-    "@rive-app/canvas-advanced": "^2.54.0"
+    "@pixiv/three-vrm": "^3.7.0",
+    "@rive-app/canvas-advanced": "^2.54.0",
+    "three": "^0.188.0"
   },
   "peerDependenciesMeta": {
+    "@pixiv/three-vrm": {
+      "optional": true
+    },
     "@rive-app/canvas-advanced": {
+      "optional": true
+    },
+    "three": {
       "optional": true
     }
   }

@@ -111,7 +111,11 @@ describe('engine contract — version gate', () => {
     // 1.18.0 adds the OpenRouter and OpenAI-compatible/local decision dialects
     // to the slot (new accepted provider values), so 1.17.0 lacks them too.
     expect(checkContractVersion('1.17.0').ok).toBe(false);
-    expect(checkContractVersion('1.18.0').ok).toBe(true);
+    // 1.21.0 is the avatar bundle release: set/card routes, appearance
+    // document, bind-set and the reshaped install result are required.
+    expect(checkContractVersion('1.18.0').ok).toBe(false);
+    expect(checkContractVersion('1.20.0').ok).toBe(false);
+    expect(checkContractVersion('1.21.0').ok).toBe(true);
     expect(checkContractVersion('1.6.0').ok).toBe(false);
     expect(checkContractVersion('1.5.0').ok).toBe(false);
     expect(checkContractVersion('1.4.0').ok).toBe(false);
@@ -461,7 +465,7 @@ describe('engine contract — avatar shapes (1.14.0)', () => {
   it('bundle install is idempotent-shaped (sha + counters)', () => {
     expect(avatarBundleInstallResultFixture.already_installed).toBe(false);
     expect(avatarBundleInstallResultFixture.bundle_sha256).toHaveLength(64);
-    expect(avatarBundleInstallResultFixture.assets_imported).toBe(3);
+    expect(avatarBundleInstallResultFixture.counts.assets_imported).toBe(3);
     expect(CONTRACT_FIXTURES.avatarBundleInstallResult).toBe(
       avatarBundleInstallResultFixture,
     );

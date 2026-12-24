@@ -12,7 +12,6 @@
  */
 
 import {
-  buildStageManifest,
   normalizeAvatarStateSnapshot,
   pickStageAppearance,
   posterUrlFromManifest,
@@ -26,7 +25,15 @@ import {
   normalizeAvatarRelationship,
   type AvatarRelationship,
 } from './avatarRelationship';
-import type { AppearanceManifest, AvatarStateSnapshot } from '@soulbitsai/avatar-stage';
+import {
+  documentLookId,
+  type AppearanceDocument,
+  type AvatarStateSnapshot,
+  type CharacterAppearanceSync,
+  type ResolvedLook,
+  type StageEvent,
+} from '@soulbitsai/avatar-stage';
+import { fetchAppearanceDocument } from './avatarClient';
 
 const log = createLogger('[avatarService]');
 
@@ -41,16 +48,30 @@ export interface AvatarAssetConnection {
 /** Everything a stage mount needs, fetched before the first paint. */
 export interface AvatarStageSeed {
   entityId: string;
-  /** Normalised `GET …/state` snapshot (the replay seed). */
+  /** Normalised `GET ?/state` snapshot (the replay seed). */
   snapshot: AvatarStateSnapshot;
-  /** The resolved manifest document (poster + asset URLs come from here). */
-  resolved: ResolvedAvatarManifest | null;
-  /** The stage-core manifest (`id` + `variant` + authored manifest + assets). */
-  manifest: AppearanceManifest | null;
+  /** The appearance-level document for the snapshot's stance (null = nothing to render). */
+  document: AppearanceDocument | null;
+  /** Library item id of the mounted look (compared on stance events). */
+  mountedLookId: string | null;
+  /** Profile id the active appearance belongs to (null when none). */
+  profileId: string | null;
+  /** Active appearance binding id (null when none). */
+  appearanceId: string | null;
   /** Poster URL for the placeholder (absolute when the engine is reachable). */
   posterUrl: string | null;
   /** Absolute base + token for the WebView's asset fetch shim. */
   connection: AvatarAssetConnection;
+}
+
+/** Snapshot appearance with the outfit-row fields the state endpoint adds. */
+export interface AvatarStageSnapshotAppearance extends CharacterAppearanceSync {
+  set_id?: string | null;
+  outfit_id?: string | null;
+  outfit_row_id?: string | null;
+  stance_looks?: Record<string, string>;
+  nsfw?: boolean;
+  disabled?: boolean;
 }
 
 /** The current loopback connection, or empty values when the engine is down. */
@@ -95,13 +116,49 @@ export async function getEntityRelationship(
   return normalizeAvatarRelationship(raw, entityId, partnerId);
 }
 
+/** The stance key the snapshot's current expression carries ('' when none). */
+export function snapshotStanceKey(snapshot: AvatarStateSnapshot | null | undefined): string {
+  const current = snapshot?.current_expression as unknown;
+  if (!current || typeof current !== 'object' || Array.isArray(current)) return '';
+  const stance = (current as Record<string, unknown>).stance_key;
+  return typeof stance === 'string' ? stance.trim() : '';
+}
+
+/** Best-effort poster URL for one appearance document (look, else body). */
+export function posterUrlFromDocument(
+  document: AppearanceDocument | null | undefined,
+): string | null {
+  if (!document) return null;
+  return (
+    posterUrlFromManifest(document.look as ResolvedAvatarManifest | null) ??
+    posterUrlFromManifest(document.body as ResolvedAvatarManifest | null) ??
+    null
+  );
+}
+
+function logDocumentRiveWarnings(document: AppearanceDocument): void {
+  const looks: Array<ResolvedLook | null> = [
+    document.look,
+    document.body,
+    ...(Array.isArray(document.garments) ? document.garments : []),
+  ];
+  for (const look of looks) {
+    if (!look) continue;
+    for (const warning of riveManifestWarnings(look as unknown as ResolvedAvatarManifest)) {
+      log.warn(`rive manifest ${warning.code}: ${warning.message}`);
+    }
+  }
+}
+
 /**
  * Load the complete stage seed for one entity.
  *
- * Resolves with `{snapshot, resolved:null, manifest:null}` when the entity has
- * no appearance to render — a valid answer (chat-only / + Add appearance), not
- * an error. Every transport failure rejects so the caller can fail open with a
- * poster placeholder while chat keeps working.
+ * Takes the active appearance, reads the stance from the snapshot's current
+ * expression, fetches the appearance-level document with that stance and mounts
+ * it. Resolves with `document: null` when the entity has no appearance to render
+ * — a valid answer (chat-only / + Add appearance), not an error. Every
+ * transport failure rejects so the caller can fail open with a poster
+ * placeholder while chat keeps working.
  */
 export async function loadAvatarStageSeed(entityId: string): Promise<AvatarStageSeed> {
   if (typeof entityId !== 'string' || entityId === '') {
@@ -111,26 +168,166 @@ export async function loadAvatarStageSeed(entityId: string): Promise<AvatarStage
   const rawState = await getEntityAvatarState(entityId);
   const snapshot = normalizeAvatarStateSnapshot(rawState, entityId);
 
-  const appearance = pickStageAppearance(snapshot);
-  const libraryItemId =
-    appearance && typeof appearance.library_item_id === 'string' ? appearance.library_item_id : '';
-  if (!appearance || libraryItemId === '') {
-    return { entityId, snapshot, resolved: null, manifest: null, posterUrl: null, connection };
+  const appearance = pickStageAppearance(snapshot) as
+    | AvatarStageSnapshotAppearance
+    | null;
+  const profileId =
+    appearance && typeof appearance.character_profile_id === 'string'
+      ? appearance.character_profile_id.trim()
+      : '';
+  const appearanceId =
+    appearance && typeof appearance.id === 'string' ? appearance.id.trim() : '';
+  if (!appearance || profileId === '' || appearanceId === '') {
+    return {
+      entityId,
+      snapshot,
+      document: null,
+      mountedLookId: null,
+      profileId: profileId || null,
+      appearanceId: appearanceId || null,
+      posterUrl: null,
+      connection,
+    };
   }
 
-  const resolved = await getAvatarLibraryManifest(libraryItemId);
-  const manifest = buildStageManifest({ resolved, appearance });
-  // Phase 6-2: a rive manifest's structured issues ride along as stage
-  // warnings — they never block the mount (the runtime falls back).
-  for (const warning of riveManifestWarnings(resolved)) {
-    log.warn(`rive manifest ${warning.code}: ${warning.message}`);
-  }
+  const stance = snapshotStanceKey(snapshot);
+  const document = await fetchAppearanceDocument(profileId, appearanceId, stance);
+  logDocumentRiveWarnings(document);
   return {
     entityId,
     snapshot,
-    resolved,
-    manifest,
-    posterUrl: posterUrlFromManifest(resolved),
+    document,
+    mountedLookId: documentLookId(document),
+    profileId,
+    appearanceId,
+    posterUrl: posterUrlFromDocument(document),
     connection,
   };
+}
+
+// ── Stance re-seed ────────────────────────────────────────────────────────
+
+/** Fetch seam for the WebView's stance re-seed (tests mock this export). */
+export function fetchStageStanceDocument(
+  profileId: string,
+  appearanceId: string,
+  stance: string,
+): Promise<AppearanceDocument> {
+  return fetchAppearanceDocument(profileId, appearanceId, stance);
+}
+
+/** Context needed to decide whether a stance update re-seeds the stage. */
+export interface StageStanceReseedContext {
+  /** Active appearance's profile id (null when no appearance is mounted). */
+  profileId: string | null;
+  /** Active appearance id (null when no appearance is mounted). */
+  appearanceId: string | null;
+  /** Library item id of the currently mounted look. */
+  mountedLookId: string | null;
+  /** The stance the mounted look was resolved for (default ''). */
+  currentStance?: string;
+  /** Test seam; defaults to the avatar client's document fetch. */
+  fetchDocument?: (
+    profileId: string,
+    appearanceId: string,
+    stance: string,
+  ) => Promise<AppearanceDocument>;
+}
+
+/** What one AI_EXPRESSION_UPDATE stance resolution found. */
+export interface StageStanceReseedPlan {
+  stance: string;
+  document: AppearanceDocument;
+  lookId: string | null;
+  /** True when the resolved document names a different look than mounted. */
+  reseed: boolean;
+}
+
+/**
+ * The stance key an `AI_EXPRESSION_UPDATE` event carries: `null` for any other
+ * event type, otherwise the trimmed `payload.stance_key` (`''` when absent).
+ */
+export function stageEventStanceKey(event: StageEvent | null | undefined): string | null {
+  if (!event || typeof event !== 'object' || event.type !== 'AI_EXPRESSION_UPDATE') {
+    return null;
+  }
+  const payload = (event as unknown as { payload?: unknown }).payload;
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return '';
+  const stance = (payload as Record<string, unknown>).stance_key;
+  return typeof stance === 'string' ? stance.trim() : '';
+}
+
+/**
+ * Resolve the document for a stance event and compare its look with the mounted
+ * one. Returns `null` for non-stance events (or when no appearance is mounted);
+ * ordinary expression updates with no stance key at a no-stance state do not
+ * fetch. A fetch failure rejects — the caller decides (fail-open) whether to
+ * dispatch the event unchanged.
+ */
+export async function planStageStanceReseed(
+  event: StageEvent,
+  context: StageStanceReseedContext,
+): Promise<StageStanceReseedPlan | null> {
+  if (!event || event.type !== 'AI_EXPRESSION_UPDATE') return null;
+  if (!context.profileId || !context.appearanceId) return null;
+  const payload = (event as unknown as { payload?: unknown }).payload;
+  const record =
+    payload && typeof payload === 'object' && !Array.isArray(payload)
+      ? (payload as Record<string, unknown>)
+      : {};
+  const hasStanceField = Object.prototype.hasOwnProperty.call(record, 'stance_key');
+  const stance = typeof record.stance_key === 'string' ? record.stance_key.trim() : '';
+  const currentStance = (context.currentStance ?? '').trim();
+  // An expression-only update (no stance key) at a no-stance state cannot change
+  // the look; skip the round trip. A cleared stance from a stanced look resolves
+  // the default look and must be fetched.
+  if (!hasStanceField && stance === '' && currentStance === '') return null;
+
+  const fetchDocument = context.fetchDocument ?? fetchAppearanceDocument;
+  const document = await fetchDocument(context.profileId, context.appearanceId, stance);
+  const lookId = documentLookId(document);
+  return {
+    stance,
+    document,
+    lookId,
+    reseed: lookId !== null && lookId !== context.mountedLookId,
+  };
+}
+
+/** Side-effect seams for {@link dispatchStageEventWithStanceReseed}. */
+export interface StageStanceReseedDispatchOptions extends StageStanceReseedContext {
+  /** Queue the engine event into the stage bridge. */
+  sendEvent: (event: StageEvent) => void;
+  /** Inject `stage.loadAppearance(document)` into the WebView. */
+  loadAppearance: (document: AppearanceDocument) => void;
+  /** Called whenever a stance document resolved (whether or not it re-seeded). */
+  onResolved?: (plan: StageStanceReseedPlan) => void;
+}
+
+/**
+ * Dispatch one stage event, re-seeding the stage from the stance's document
+ * BEFORE the event is dispatched when the document names another look (§11).
+ * The fetch is fail-open: a transport error logs and dispatches unchanged.
+ * Returns whether a re-seed was injected.
+ */
+export async function dispatchStageEventWithStanceReseed(
+  event: StageEvent,
+  options: StageStanceReseedDispatchOptions,
+): Promise<boolean> {
+  let plan: StageStanceReseedPlan | null = null;
+  try {
+    plan = await planStageStanceReseed(event, options);
+  } catch (error) {
+    log.warn(`stance document fetch failed; dispatching without re-seed: ${String(error)}`);
+  }
+  if (plan?.reseed) {
+    try {
+      options.loadAppearance(plan.document);
+    } catch (error) {
+      log.warn(`stage re-seed injection failed: ${String(error)}`);
+    }
+  }
+  options.sendEvent(event);
+  if (plan) options.onResolved?.(plan);
+  return Boolean(plan?.reseed);
 }

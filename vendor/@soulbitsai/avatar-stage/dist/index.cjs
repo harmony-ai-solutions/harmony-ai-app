@@ -24,7 +24,9 @@ var STAGE_LOCAL_EVENT_TYPE = {
   /** Host lip-sync path: one canonical viseme + amplitude for this frame. */
   HOST_VISEME: "host/viseme",
   /** Host audio playback lifecycle (playback start/end of the TTS utterance). */
-  HOST_PLAYBACK: "host/playback"
+  HOST_PLAYBACK: "host/playback",
+  /** Stage-local view selection: named preset / explicit geometry / gesture (0.2.0). */
+  VIEW_CHANGE: "view_change"
 };
 var STAGE_EVENT_TYPES = [
   ENGINE_EVENT_TYPE.AI_EXPRESSION_UPDATE,
@@ -43,7 +45,8 @@ var STAGE_EVENT_TYPES = [
   ENGINE_EVENT_TYPE.AVATAR_V1_PRESENCE_REJECTED,
   STAGE_LOCAL_EVENT_TYPE.SNAPSHOT,
   STAGE_LOCAL_EVENT_TYPE.HOST_VISEME,
-  STAGE_LOCAL_EVENT_TYPE.HOST_PLAYBACK
+  STAGE_LOCAL_EVENT_TYPE.HOST_PLAYBACK,
+  STAGE_LOCAL_EVENT_TYPE.VIEW_CHANGE
 ];
 function isStageEventType(value) {
   return typeof value === "string" && STAGE_EVENT_TYPES.includes(value);
@@ -68,6 +71,113 @@ function fromEngineEvent(type, payload, t) {
     return { ...event, t };
   }
   return event;
+}
+
+// src/document.ts
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function asNonEmptyString(value) {
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
+}
+function maybeJson(value) {
+  if (typeof value !== "string") return value;
+  const text = value.trim();
+  if (text === "" || text[0] !== "{") return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+function isResolvedLook(value) {
+  if (!isRecord(value)) return false;
+  if (asNonEmptyString(value.library_item_id) === null) return false;
+  if (asNonEmptyString(value.variant) === null) return false;
+  if (value.assets !== void 0 && value.assets !== null && !Array.isArray(value.assets)) {
+    return false;
+  }
+  return true;
+}
+function parseAppearanceDocument(value) {
+  const decoded = maybeJson(value);
+  if (!isRecord(decoded)) return null;
+  const appearanceId = asNonEmptyString(decoded.appearance_id);
+  if (appearanceId === null) return null;
+  let look = null;
+  if (decoded.look !== void 0 && decoded.look !== null) {
+    if (!isResolvedLook(decoded.look)) return null;
+    look = decoded.look;
+  }
+  let body = null;
+  if (decoded.body !== void 0 && decoded.body !== null) {
+    if (!isResolvedLook(decoded.body)) return null;
+    body = decoded.body;
+  }
+  if (look === null && body === null) return null;
+  const garments = [];
+  if (decoded.garments !== void 0 && decoded.garments !== null) {
+    if (!Array.isArray(decoded.garments)) return null;
+    for (const garment of decoded.garments) {
+      if (!isResolvedLook(garment)) return null;
+      garments.push(garment);
+    }
+  }
+  const stateRaw = decoded.state;
+  if (stateRaw !== void 0 && stateRaw !== null && typeof stateRaw !== "string") return null;
+  const state = typeof stateRaw === "string" && stateRaw.trim() !== "" ? stateRaw : null;
+  return {
+    ...decoded,
+    appearance_id: appearanceId,
+    set_id: typeof decoded.set_id === "string" ? decoded.set_id : null,
+    outfit_id: typeof decoded.outfit_id === "string" ? decoded.outfit_id : null,
+    stance: typeof decoded.stance === "string" ? decoded.stance : "",
+    nsfw: decoded.nsfw === true,
+    disabled: decoded.disabled === true,
+    look,
+    body,
+    garments,
+    state
+  };
+}
+function isAppearanceDocument(value) {
+  return parseAppearanceDocument(value) !== null;
+}
+function documentForm(doc) {
+  if (doc.look !== null) return doc.state !== null ? "s" : "r";
+  return "b";
+}
+function documentLook(doc) {
+  return doc.look ?? doc.body ?? null;
+}
+function documentLookId(doc) {
+  const look = documentLook(doc);
+  return look ? look.library_item_id : null;
+}
+function normalizeVariant(variant) {
+  return variant.trim().toLowerCase();
+}
+function documentRenderRefusal(doc, variant) {
+  const wanted = normalizeVariant(variant);
+  const form = documentForm(doc);
+  if (form === "b") {
+    if (wanted !== "vrm") {
+      return `document is form B (a body with garments); variant "${variant}" cannot render it`;
+    }
+    const bodyVariant = normalizeVariant(doc.body?.variant ?? "");
+    if (bodyVariant !== "" && bodyVariant !== wanted) {
+      return `body variant "${doc.body?.variant}" does not match "${variant}"`;
+    }
+    return null;
+  }
+  const lookVariant = normalizeVariant(doc.look?.variant ?? "");
+  if (lookVariant !== "" && lookVariant !== wanted) {
+    return `look variant "${doc.look?.variant}" does not match "${variant}"`;
+  }
+  return null;
+}
+function canRenderDocument(doc, variant) {
+  return documentRenderRefusal(doc, variant) === null;
 }
 
 // src/viseme.ts
@@ -265,6 +375,290 @@ function compositeVisemesLast(hooks, state, frame) {
   hooks.writeViseme(frame.viseme, clamp01(frame.amplitude ?? 0));
 }
 
+// src/view.ts
+var VIEW_DEFAULTS = {
+  body: { center: [0.5, 0.5], scale: 1 },
+  face: { center: [0.5, 0.22], scale: 2 }
+};
+var VIEW_SCALE_LIMITS = { min: 1, max: 4 };
+var VIEW_TRANSITION_MS = 500;
+var VIEW_HOLD_MS = 1200;
+var VIEW_BODY_NAME = "body";
+var VIEW_FACE_NAME = "face";
+function isRecord2(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function clamp(value, min, max) {
+  return value < min ? min : value > max ? max : value;
+}
+function cloneViewPreset(view) {
+  return { center: [view.center[0], view.center[1]], scale: view.scale };
+}
+function clampViewPreset(view, options = {}) {
+  const maxScale = typeof options.maxScale === "number" && Number.isFinite(options.maxScale) && options.maxScale >= 1 ? options.maxScale : VIEW_SCALE_LIMITS.max;
+  return {
+    center: [clamp(view.center[0], 0, 1), clamp(view.center[1], 0, 1)],
+    scale: clamp(view.scale, VIEW_SCALE_LIMITS.min, maxScale)
+  };
+}
+function parseViewPreset(raw) {
+  if (!isRecord2(raw)) return null;
+  const center = raw.center;
+  if (!Array.isArray(center) || center.length < 2) return null;
+  const x = center[0];
+  const y = center[1];
+  const scale = raw.scale;
+  if (typeof x !== "number" || !Number.isFinite(x) || typeof y !== "number" || !Number.isFinite(y) || typeof scale !== "number" || !Number.isFinite(scale) || scale <= 0) {
+    return null;
+  }
+  return {
+    center: [clamp(x, 0, 1), clamp(y, 0, 1)],
+    scale: Math.max(VIEW_SCALE_LIMITS.min, scale)
+  };
+}
+function parseViewPresets(raw) {
+  const declared = {};
+  const issues = [];
+  if (raw === void 0 || raw === null) return { declared, issues };
+  if (!isRecord2(raw)) {
+    issues.push({ name: "", message: "views is not an object; ignored" });
+    return { declared, issues };
+  }
+  for (const [key, value] of Object.entries(raw)) {
+    const name = key.trim();
+    if (name === "") continue;
+    const preset = parseViewPreset(value);
+    if (!preset) {
+      issues.push({
+        name,
+        message: `views.${name} needs center:[x,y] and scale > 0; ignored`
+      });
+      continue;
+    }
+    declared[name] = preset;
+  }
+  return { declared, issues };
+}
+function facePresetFromAnchors(anchors) {
+  if (!isRecord2(anchors)) return null;
+  for (const key of [VIEW_FACE_NAME, "head"]) {
+    const raw = anchors[key];
+    if (raw === void 0 || raw === null) continue;
+    let preset = null;
+    if (Array.isArray(raw) && raw.length >= 2) {
+      preset = parseViewPreset({
+        center: raw,
+        scale: VIEW_DEFAULTS.face.scale
+      });
+    } else if (isRecord2(raw)) {
+      const center = Array.isArray(raw.center) ? raw.center : [raw.x, raw.y];
+      preset = parseViewPreset({
+        center,
+        scale: raw.scale ?? VIEW_DEFAULTS.face.scale
+      });
+    }
+    if (preset) return preset;
+  }
+  return null;
+}
+function resolveViewPresets(rawViews, anchors) {
+  const { declared } = parseViewPresets(rawViews);
+  const presets = {
+    [VIEW_BODY_NAME]: cloneViewPreset(VIEW_DEFAULTS.body),
+    [VIEW_FACE_NAME]: facePresetFromAnchors(anchors) ?? cloneViewPreset(VIEW_DEFAULTS.face)
+  };
+  for (const [name, preset] of Object.entries(declared)) {
+    presets[name] = cloneViewPreset(preset);
+  }
+  return presets;
+}
+function resolveViewTarget(presets, target) {
+  if (typeof target === "string") {
+    const named = presets[target];
+    return named ? cloneViewPreset(named) : null;
+  }
+  const parsed = parseViewPreset(target);
+  return parsed ? clampViewPreset(parsed) : null;
+}
+function viewsEqual(a, b, epsilon = 1e-6) {
+  return Math.abs(a.center[0] - b.center[0]) <= epsilon && Math.abs(a.center[1] - b.center[1]) <= epsilon && Math.abs(a.scale - b.scale) <= epsilon;
+}
+function viewPresetsEqual(a, b, epsilon = 1e-6) {
+  return viewsEqual(a, b, epsilon);
+}
+function easeInOutCubic(t) {
+  const x = clamp(t, 0, 1);
+  return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+}
+function lerpViewPreset(from, to, t) {
+  const k = clamp(t, 0, 1);
+  return {
+    center: [
+      from.center[0] + (to.center[0] - from.center[0]) * k,
+      from.center[1] + (to.center[1] - from.center[1]) * k
+    ],
+    scale: from.scale + (to.scale - from.scale) * k
+  };
+}
+function startViewTransition(from, to, durationMs) {
+  return {
+    from: cloneViewPreset(from),
+    to: cloneViewPreset(to),
+    durationMs: Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0,
+    elapsedMs: 0
+  };
+}
+function viewTransitionProgress(transition) {
+  if (transition.durationMs <= 0) return 1;
+  return clamp(transition.elapsedMs / transition.durationMs, 0, 1);
+}
+function sampleViewTransition(transition) {
+  const progress = viewTransitionProgress(transition);
+  if (progress >= 1) return cloneViewPreset(transition.to);
+  return lerpViewPreset(transition.from, transition.to, easeInOutCubic(progress));
+}
+function stepViewTransition(transition, dtMs) {
+  if (!transition) return { transition: null, view: null, done: true };
+  const dt = Number.isFinite(dtMs) && dtMs > 0 ? dtMs : 0;
+  const elapsedMs = Math.min(transition.durationMs, transition.elapsedMs + dt);
+  const next = { ...transition, elapsedMs };
+  const done = transition.durationMs <= 0 || elapsedMs >= transition.durationMs;
+  return {
+    transition: done ? null : next,
+    view: done ? cloneViewPreset(next.to) : sampleViewTransition(next),
+    done
+  };
+}
+function selectAutoView(input, options = {}) {
+  const holdMs = options.holdMs ?? VIEW_HOLD_MS;
+  const faceView = options.faceView ?? VIEW_FACE_NAME;
+  const bodyView = options.bodyView ?? VIEW_BODY_NAME;
+  const neutralKey = options.neutralKey ?? "neutral";
+  if (input.override) {
+    return { view: null, reason: "override", active: false, remainingHoldMs: 0 };
+  }
+  if (input.speaking) {
+    return { view: faceView, reason: "speaking", active: true, remainingHoldMs: holdMs };
+  }
+  const key = input.expressionKey.trim();
+  const strong = input.expressionChanged && key !== "" && key !== neutralKey;
+  if (strong) {
+    return { view: faceView, reason: "reaction", active: true, remainingHoldMs: holdMs };
+  }
+  if (input.lastActivityAt !== null && Number.isFinite(input.lastActivityAt)) {
+    const elapsed = input.now - input.lastActivityAt;
+    if (elapsed >= 0 && elapsed < holdMs) {
+      return {
+        view: faceView,
+        reason: "hold",
+        active: true,
+        remainingHoldMs: holdMs - elapsed
+      };
+    }
+  }
+  return { view: bodyView, reason: "idle", active: false, remainingHoldMs: 0 };
+}
+function viewFitKind(fitName) {
+  const name = (fitName ?? "").trim().toLowerCase();
+  if (name === "cover") return "cover";
+  if (name === "fill" || name === "layout") return "fill";
+  return "contain";
+}
+function fitScales(frameWidth, frameHeight, contentWidth, contentHeight, fit) {
+  const cw = Math.max(contentWidth, 1e-9);
+  const ch = Math.max(contentHeight, 1e-9);
+  const fw = Math.max(frameWidth, 1e-9);
+  const fh = Math.max(frameHeight, 1e-9);
+  if (fit === "fill") return { sx: fw / cw, sy: fh / ch };
+  const s = fit === "cover" ? Math.max(fw / cw, fh / ch) : Math.min(fw / cw, fh / ch);
+  return { sx: s, sy: s };
+}
+function viewFrameForAlign(frame, content, view, fit = "contain") {
+  const frameWidth = frame.maxX - frame.minX;
+  const frameHeight = frame.maxY - frame.minY;
+  const contentWidth = content.maxX - content.minX;
+  const contentHeight = content.maxY - content.minY;
+  if (!(frameWidth > 0) || !(frameHeight > 0) || !(contentWidth > 0) || !(contentHeight > 0)) {
+    return { minX: frame.minX, minY: frame.minY, maxX: frame.maxX, maxY: frame.maxY };
+  }
+  const scale = Number.isFinite(view.scale) && view.scale > 0 ? view.scale : 1;
+  const cx = Number.isFinite(view.center[0]) ? clamp(view.center[0], 0, 1) : 0.5;
+  const cy = Number.isFinite(view.center[1]) ? clamp(view.center[1], 0, 1) : 0.5;
+  const { sx, sy } = fitScales(
+    frameWidth,
+    frameHeight,
+    contentWidth,
+    contentHeight,
+    fit
+  );
+  const fittedWidth = sx * contentWidth;
+  const fittedHeight = sy * contentHeight;
+  const focusOffsetX = fittedWidth * (cx - 0.5);
+  const focusOffsetY = fittedHeight * (cy - 0.5);
+  const centerX = frame.minX + frameWidth / 2;
+  const centerY = frame.minY + frameHeight / 2;
+  const width = scale * frameWidth;
+  const height = scale * frameHeight;
+  const minX = centerX - width / 2 - scale * focusOffsetX;
+  const minY = centerY - height / 2 - scale * focusOffsetY;
+  return { minX, minY, maxX: minX + width, maxY: minY + height };
+}
+function fitContentSize(viewport, artboard, fit = "contain") {
+  const { sx, sy } = fitScales(
+    viewport.width,
+    viewport.height,
+    artboard.width,
+    artboard.height,
+    fit
+  );
+  return {
+    width: sx * Math.max(artboard.width, 0),
+    height: sy * Math.max(artboard.height, 0)
+  };
+}
+function viewPointToScreen(point, view, fitted, viewport) {
+  const scale = Math.max(view.scale, 1e-9);
+  return [
+    viewport.width / 2 + scale * fitted.width * (point[0] - view.center[0]),
+    viewport.height / 2 + scale * fitted.height * (point[1] - view.center[1])
+  ];
+}
+function screenToViewPoint(point, view, fitted, viewport) {
+  const scale = Math.max(view.scale, 1e-9);
+  const fw = Math.max(fitted.width, 1e-9);
+  const fh = Math.max(fitted.height, 1e-9);
+  return [
+    view.center[0] + (point[0] - viewport.width / 2) / (scale * fw),
+    view.center[1] + (point[1] - viewport.height / 2) / (scale * fh)
+  ];
+}
+function panViewBy(view, dxPx, dyPx, fitted, options = {}) {
+  const scale = Math.max(view.scale, 1e-9);
+  const fw = Math.max(fitted.width, 1e-9);
+  const fh = Math.max(fitted.height, 1e-9);
+  return clampViewPreset(
+    {
+      center: [
+        view.center[0] - (Number.isFinite(dxPx) ? dxPx : 0) / (scale * fw),
+        view.center[1] - (Number.isFinite(dyPx) ? dyPx : 0) / (scale * fh)
+      ],
+      scale: view.scale
+    },
+    options
+  );
+}
+function pinchView(start, startCentroid, startDistance, currentCentroid, currentDistance, fitted, viewport, options = {}) {
+  const maxScale = typeof options.maxScale === "number" && Number.isFinite(options.maxScale) && options.maxScale >= 1 ? options.maxScale : VIEW_SCALE_LIMITS.max;
+  const ratio = startDistance > 1e-6 && currentDistance > 1e-6 ? currentDistance / startDistance : 1;
+  const scale = clamp(start.scale * ratio, VIEW_SCALE_LIMITS.min, maxScale);
+  const anchor = screenToViewPoint(startCentroid, start, fitted, viewport);
+  const fw = Math.max(fitted.width, 1e-9);
+  const fh = Math.max(fitted.height, 1e-9);
+  const cx = anchor[0] - (currentCentroid[0] - viewport.width / 2) / (scale * fw);
+  const cy = anchor[1] - (currentCentroid[1] - viewport.height / 2) / (scale * fh);
+  return clampViewPreset({ center: [cx, cy], scale }, { maxScale });
+}
+
 // src/reducer.ts
 var NEUTRAL_EXPRESSION_KEY = "neutral";
 function createInitialState(options = {}) {
@@ -284,7 +678,27 @@ function createInitialState(options = {}) {
     thinking: false,
     lastEventAt: null,
     warnings: [],
-    vocabulary: options.vocabulary ?? null
+    vocabulary: options.vocabulary ?? null,
+    view: initialViewState()
+  };
+}
+function initialViewState() {
+  return {
+    current: cloneViewPreset(VIEW_DEFAULTS.body),
+    target: cloneViewPreset(VIEW_DEFAULTS.body),
+    name: VIEW_BODY_NAME,
+    source: "default",
+    override: false
+  };
+}
+function setViewCurrent(state, current) {
+  if (viewsEqual(state.view.current, current)) return state;
+  return {
+    ...state,
+    view: {
+      ...state.view,
+      current: { center: [current.center[0], current.center[1]], scale: current.scale }
+    }
   };
 }
 function clampAmplitude(value) {
@@ -311,6 +725,7 @@ function parseKeyList(raw) {
   if (typeof raw !== "string" || raw.trim() === "") return [];
   try {
     const parsed = JSON.parse(raw);
+    if (parsed === null) return [];
     if (!Array.isArray(parsed)) return null;
     return parsed.filter((item) => typeof item === "string");
   } catch {
@@ -407,10 +822,13 @@ function reduce(state, event) {
         messageId: typeof payload.message_id === "string" && payload.message_id !== "" ? payload.message_id : state.expression.messageId
       };
       const nextStance = typeof payload.stance_key === "string" ? stance.key : state.stance;
+      const nextKey = resolved.key === "" ? state.expression.key : resolved.key;
+      const strongChange = nextKey !== state.expression.key && nextKey !== NEUTRAL_EXPRESSION_KEY;
       return {
         ...state,
         expression,
         stance: nextStance,
+        view: strongChange && state.view.override ? { ...state.view, override: false } : state.view,
         lastEventAt: at,
         warnings
       };
@@ -428,9 +846,11 @@ function reduce(state, event) {
         posterUrl: payload.preview.poster_url ?? null,
         generatedImageRef: payload.preview.generated_image_ref ?? null
       } : null;
+      const document = parseAppearanceDocument(payload);
+      const documentLookIdValue = document ? documentLookId(document) : null;
       const next = {
         bindingId: payload.binding_id ?? appearanceId,
-        libraryItemId: appearanceId,
+        libraryItemId: documentLookIdValue ?? appearanceId,
         label: state.appearance?.label ?? "",
         visibility: state.appearance?.visibility ?? "",
         expressionKeys: state.appearance?.expressionKeys ?? [],
@@ -455,6 +875,7 @@ function reduce(state, event) {
       if (!isSelfUtterance(state, payload.entity_id)) return { ...state, lastEventAt: at };
       const durationMs = speakingDurationMs(payload);
       const until = durationMs > 0 && at !== null ? at + durationMs : state.speaking.until;
+      const opensSpeaking = state.speaking.active !== true;
       return {
         ...state,
         speaking: {
@@ -464,6 +885,8 @@ function reduce(state, event) {
           startedAt: at,
           until
         },
+        // Speaking starting is an activity event: it ends a gesture override.
+        view: opensSpeaking && state.view.override ? { ...state.view, override: false } : state.view,
         lastEventAt: at
       };
     }
@@ -525,9 +948,11 @@ function reduce(state, event) {
       if (active) {
         const durationMs = event.payload?.duration_ms;
         const until = typeof durationMs === "number" && Number.isFinite(durationMs) && durationMs > 0 && at !== null ? at + durationMs : state.speaking.until;
+        const opensSpeaking = state.speaking.active !== true;
         return {
           ...state,
           speaking: { ...state.speaking, active: true, startedAt: at, until },
+          view: opensSpeaking && state.view.override ? { ...state.view, override: false } : state.view,
           lastEventAt: at
         };
       }
@@ -537,6 +962,8 @@ function reduce(state, event) {
         lastEventAt: at
       };
     }
+    case STAGE_LOCAL_EVENT_TYPE.VIEW_CHANGE:
+      return applyViewChange(state, event.payload, at);
     default: {
       return state;
     }
@@ -546,6 +973,60 @@ function reduceAll(state, events) {
   let next = state;
   for (const event of events) next = reduce(next, event);
   return next;
+}
+function applyViewChange(state, payload, at) {
+  if (!payload || payload.view === void 0) {
+    return { ...state, lastEventAt: at };
+  }
+  if (payload.view === null || payload.view === "") {
+    return {
+      ...state,
+      view: {
+        current: state.view.current,
+        target: cloneViewPreset(VIEW_DEFAULTS.body),
+        name: VIEW_BODY_NAME,
+        source: "default",
+        override: false
+      },
+      lastEventAt: at
+    };
+  }
+  const source = payload.source === "default" || payload.source === "auto" || payload.source === "gesture" || payload.source === "host" ? payload.source : "host";
+  const override = typeof payload.override === "boolean" ? payload.override : source !== "auto" && source !== "default";
+  if (typeof payload.view === "string") {
+    const name = payload.view.trim();
+    const builtin = name === VIEW_BODY_NAME ? VIEW_DEFAULTS.body : name === VIEW_FACE_NAME ? VIEW_DEFAULTS.face : void 0;
+    if (!builtin) {
+      return warn(state, "unknown_view", name, at);
+    }
+    return {
+      ...state,
+      view: {
+        current: state.view.current,
+        target: cloneViewPreset(builtin),
+        name,
+        source,
+        override
+      },
+      lastEventAt: at
+    };
+  }
+  const resolved = resolveViewTarget({}, payload.view);
+  if (!resolved) {
+    return warn(state, "invalid_view", null, at);
+  }
+  const recordedName = typeof payload.name === "string" && payload.name.trim() !== "" ? payload.name.trim() : null;
+  return {
+    ...state,
+    view: {
+      current: state.view.current,
+      target: resolved,
+      name: recordedName,
+      source,
+      override
+    },
+    lastEventAt: at
+  };
 }
 function warn(state, code, detail, at) {
   return {
@@ -713,20 +1194,20 @@ var DuplicateAdapterError = class extends Error {
 };
 var registry = /* @__PURE__ */ new Map();
 function registerAdapter(variant, factory, options = {}) {
-  const key = normalizeVariant(variant);
+  const key = normalizeVariant2(variant);
   if (registry.has(key) && options.override !== true) {
     throw new DuplicateAdapterError(key);
   }
   registry.set(key, factory);
 }
 function unregisterAdapter(variant) {
-  return registry.delete(normalizeVariant(variant));
+  return registry.delete(normalizeVariant2(variant));
 }
 function getAdapterFactory(variant) {
-  return registry.get(normalizeVariant(variant));
+  return registry.get(normalizeVariant2(variant));
 }
 function hasAdapter(variant) {
-  return registry.has(normalizeVariant(variant));
+  return registry.has(normalizeVariant2(variant));
 }
 function listAdapterVariants() {
   return [...registry.keys()];
@@ -734,7 +1215,7 @@ function listAdapterVariants() {
 function resetAdapterRegistry() {
   registry.clear();
 }
-function normalizeVariant(variant) {
+function normalizeVariant2(variant) {
   return variant.trim().toLowerCase();
 }
 var TRANSITION_BUDGETS = {
@@ -757,6 +1238,275 @@ function resolveTransitionMs(budget, options = {}) {
     return Math.round(budget);
   }
   return TRANSITION_BUDGETS[budget];
+}
+
+// src/gestures.ts
+function attachViewGestures(element, stage, options = {}) {
+  const faceView = options.faceView ?? VIEW_FACE_NAME;
+  const bodyView = options.bodyView ?? VIEW_BODY_NAME;
+  const maxScale = typeof options.maxScale === "number" && Number.isFinite(options.maxScale) && options.maxScale >= 1 ? options.maxScale : VIEW_SCALE_LIMITS.max;
+  const transitionMs = typeof options.transitionMs === "number" && Number.isFinite(options.transitionMs) ? Math.max(0, options.transitionMs) : VIEW_TRANSITION_MS;
+  const clock = options.now ?? (() => Date.now());
+  const doubleTapMs = options.doubleTapMs ?? 300;
+  const doubleTapDistancePx = options.doubleTapDistancePx ?? 32;
+  const tapSlopPx = options.tapSlopPx ?? 10;
+  const pointers = /* @__PURE__ */ new Map();
+  let mode = "none";
+  let activeView = null;
+  let panStart = null;
+  let pinchStart = null;
+  let lastTap = null;
+  let sequenceMultiTouch = false;
+  let destroyed = false;
+  const previousTouchAction = element.style?.touchAction;
+  const currentView = () => {
+    const state = stage.getState();
+    return cloneViewPreset(state.view.current);
+  };
+  const rectOf = () => {
+    const fromElement = element.getBoundingClientRect?.();
+    if (fromElement && fromElement.width > 0 && fromElement.height > 0) {
+      return {
+        left: fromElement.left,
+        top: fromElement.top,
+        width: fromElement.width,
+        height: fromElement.height
+      };
+    }
+    const width = typeof element.clientWidth === "number" && element.clientWidth > 0 ? element.clientWidth : typeof element.width === "number" && element.width > 0 ? element.width : 0;
+    const height = typeof element.clientHeight === "number" && element.clientHeight > 0 ? element.clientHeight : typeof element.height === "number" && element.height > 0 ? element.height : 0;
+    return { left: 0, top: 0, width, height };
+  };
+  const metricsFor = (rect) => {
+    const supplied = options.getMetrics?.() ?? stage.adapter?.getViewMetrics?.() ?? null;
+    if (supplied && supplied.viewport.width > 0 && supplied.viewport.height > 0 && supplied.content.width > 0 && supplied.content.height > 0) {
+      return supplied;
+    }
+    const width = rect.width > 0 ? rect.width : 1;
+    const height = rect.height > 0 ? rect.height : 1;
+    const aspect = options.artboardAspect;
+    if (typeof aspect === "number" && Number.isFinite(aspect) && aspect > 0) {
+      const fitsWidth = width / height <= aspect;
+      const content = fitsWidth ? { width, height: width / aspect } : { width: height * aspect, height };
+      return { viewport: { width, height }, content };
+    }
+    return { viewport: { width, height }, content: { width, height } };
+  };
+  const toMetricsPoint = (clientX, clientY, rect, metrics) => {
+    const localX = clientX - rect.left;
+    const localY = clientY - rect.top;
+    const scaleX = rect.width > 0 ? metrics.viewport.width / rect.width : 1;
+    const scaleY = rect.height > 0 ? metrics.viewport.height / rect.height : 1;
+    return [localX * scaleX, localY * scaleY];
+  };
+  const dispatchView = (view, durationMs, name) => {
+    if (destroyed) return;
+    const payload = typeof view === "string" ? { view, name: name ?? null, source: "gesture", override: true, durationMs } : {
+      view: cloneViewPreset(view),
+      name: name ?? null,
+      source: "gesture",
+      override: true,
+      durationMs
+    };
+    try {
+      stage.dispatch({ type: "view_change", payload, t: clock() });
+    } catch {
+    }
+  };
+  const pointerId = (event) => typeof event.pointerId === "number" ? event.pointerId : 0;
+  const beginGesture = () => {
+    activeView = currentView();
+  };
+  const centroidAndDistance = (ids, rect, metrics) => {
+    const a = pointers.get(ids[0]);
+    const b = pointers.get(ids[1]);
+    if (!a || !b) return { centroid: [0, 0], distance: 0 };
+    const pa = toMetricsPoint(a.x, a.y, rect, metrics);
+    const pb = toMetricsPoint(b.x, b.y, rect, metrics);
+    return {
+      centroid: [(pa[0] + pb[0]) / 2, (pa[1] + pb[1]) / 2],
+      distance: Math.hypot(pb[0] - pa[0], pb[1] - pa[1])
+    };
+  };
+  const startPinch = () => {
+    const entries = [...pointers.values()];
+    const ids = [entries[0].id, entries[1].id];
+    const rect = rectOf();
+    const metrics = metricsFor(rect);
+    const start = centroidAndDistance(ids, rect, metrics);
+    if (!activeView) beginGesture();
+    pinchStart = {
+      ids,
+      view: cloneViewPreset(activeView),
+      centroid: start.centroid,
+      distance: start.distance
+    };
+    mode = "pinch";
+    sequenceMultiTouch = true;
+  };
+  const onPointerDown = (event) => {
+    if (destroyed) return;
+    event.preventDefault?.();
+    const id = pointerId(event);
+    if (!pointers.has(id)) {
+      pointers.set(id, {
+        id,
+        x: event.clientX,
+        y: event.clientY,
+        startX: event.clientX,
+        startY: event.clientY,
+        moved: false
+      });
+      try {
+        element.setPointerCapture?.(id);
+      } catch {
+      }
+    }
+    if (pointers.size === 1) {
+      sequenceMultiTouch = false;
+      beginGesture();
+      panStart = { view: cloneViewPreset(activeView), x: event.clientX, y: event.clientY };
+      mode = "pan";
+      pinchStart = null;
+    } else if (pointers.size === 2) {
+      startPinch();
+    }
+  };
+  const onPointerMove = (event) => {
+    if (destroyed) return;
+    event.preventDefault?.();
+    const id = pointerId(event);
+    const record = pointers.get(id);
+    if (!record) return;
+    record.x = event.clientX;
+    record.y = event.clientY;
+    if (Math.hypot(record.x - record.startX, record.y - record.startY) > tapSlopPx) {
+      record.moved = true;
+    }
+    if (mode === "pinch" && pinchStart && pointers.size >= 2) {
+      const rect = rectOf();
+      const metrics = metricsFor(rect);
+      if (!pointers.has(pinchStart.ids[0]) || !pointers.has(pinchStart.ids[1])) {
+        startPinch();
+        return;
+      }
+      const current = centroidAndDistance(pinchStart.ids, rect, metrics);
+      const next = pinchView(
+        pinchStart.view,
+        pinchStart.centroid,
+        pinchStart.distance,
+        current.centroid,
+        current.distance,
+        metrics.content,
+        metrics.viewport,
+        { maxScale }
+      );
+      activeView = next;
+      dispatchView(next, 0, null);
+      return;
+    }
+    if (mode === "pan" && panStart && activeView) {
+      if (panStart.view.scale <= 1 + 1e-3) return;
+      const rect = rectOf();
+      const metrics = metricsFor(rect);
+      const dx = event.clientX - panStart.x;
+      const dy = event.clientY - panStart.y;
+      const scaleX = rect.width > 0 ? metrics.viewport.width / rect.width : 1;
+      const scaleY = rect.height > 0 ? metrics.viewport.height / rect.height : 1;
+      const next = panViewBy(panStart.view, dx * scaleX, dy * scaleY, metrics.content, {
+        maxScale
+      });
+      activeView = next;
+      dispatchView(next, 0, null);
+    }
+  };
+  const toggleView = () => {
+    const state = stage.getState();
+    const next = state.view.name === faceView ? bodyView : faceView;
+    activeView = null;
+    dispatchView(next, transitionMs, next);
+  };
+  const onPointerEnd = (event, cancelled) => {
+    if (destroyed) return;
+    const id = pointerId(event);
+    const record = pointers.get(id);
+    if (!record) return;
+    const isTap = !cancelled && !record.moved && !sequenceMultiTouch && pointers.size === 1;
+    pointers.delete(id);
+    try {
+      element.releasePointerCapture?.(id);
+    } catch {
+    }
+    if (isTap) {
+      const at = clock();
+      const x = typeof event.clientX === "number" ? event.clientX : record.x;
+      const y = typeof event.clientY === "number" ? event.clientY : record.y;
+      if (lastTap && at - lastTap.at >= 0 && at - lastTap.at <= doubleTapMs && Math.hypot(x - lastTap.x, y - lastTap.y) <= doubleTapDistancePx) {
+        lastTap = null;
+        toggleView();
+        pointers.clear();
+        mode = "none";
+        panStart = null;
+        pinchStart = null;
+        return;
+      }
+      lastTap = { at, x, y };
+    } else {
+      lastTap = null;
+    }
+    if (pointers.size === 0) {
+      mode = "none";
+      panStart = null;
+      pinchStart = null;
+    } else if (pointers.size === 1) {
+      const remaining = [...pointers.values()][0];
+      pinchStart = null;
+      beginGesture();
+      panStart = { view: cloneViewPreset(activeView), x: remaining.x, y: remaining.y };
+      mode = "pan";
+    }
+  };
+  const onPointerUp = (event) => {
+    onPointerEnd(event, false);
+  };
+  const onPointerCancel = (event) => {
+    onPointerEnd(event, true);
+  };
+  const onTouchMove = (event) => {
+    event.preventDefault?.();
+  };
+  if (element.style) {
+    element.style.touchAction = "none";
+  }
+  const listenerOptions = { passive: false };
+  element.addEventListener("pointerdown", onPointerDown, listenerOptions);
+  element.addEventListener("pointermove", onPointerMove, listenerOptions);
+  element.addEventListener("pointerup", onPointerUp, listenerOptions);
+  element.addEventListener("pointercancel", onPointerCancel, listenerOptions);
+  element.addEventListener("touchmove", onTouchMove, listenerOptions);
+  return {
+    destroy() {
+      if (destroyed) return;
+      destroyed = true;
+      element.removeEventListener("pointerdown", onPointerDown, listenerOptions);
+      element.removeEventListener("pointermove", onPointerMove, listenerOptions);
+      element.removeEventListener("pointerup", onPointerUp, listenerOptions);
+      element.removeEventListener("pointercancel", onPointerCancel, listenerOptions);
+      element.removeEventListener("touchmove", onTouchMove, listenerOptions);
+      if (element.style) {
+        element.style.touchAction = previousTouchAction ?? "";
+      }
+      pointers.clear();
+      mode = "none";
+      panStart = null;
+      pinchStart = null;
+      activeView = null;
+      lastTap = null;
+    },
+    isActive() {
+      return mode !== "none";
+    }
+  };
 }
 
 // src/keys.ts
@@ -867,7 +1617,20 @@ function toWireState(state) {
     listening: state.listening,
     thinking: state.thinking,
     last_event_at: state.lastEventAt,
-    warnings: state.warnings.length
+    warnings: state.warnings.length,
+    view: {
+      current: {
+        center: [state.view.current.center[0], state.view.current.center[1]],
+        scale: state.view.current.scale
+      },
+      target: {
+        center: [state.view.target.center[0], state.view.target.center[1]],
+        scale: state.view.target.scale
+      },
+      name: state.view.name,
+      source: state.view.source,
+      override: state.view.override
+    }
   };
 }
 var BRIDGE_CHANNEL = {
@@ -887,6 +1650,8 @@ function channelOf(envelope) {
       case "AI_EXPRESSION_UPDATE":
       case "EXPRESSION_SET":
         return BRIDGE_CHANNEL.EXPRESSION;
+      case STAGE_LOCAL_EVENT_TYPE.VIEW_CHANGE:
+        return BRIDGE_CHANNEL.STATE;
       default:
         return BRIDGE_CHANNEL.STATE;
     }
@@ -1063,6 +1828,22 @@ function defaultFrameScheduler() {
     return () => globalObject.clearTimeout?.(handle);
   };
 }
+function isRecord3(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function maybeJsonObject(value) {
+  if (typeof value === "string") {
+    const text = value.trim();
+    if (text === "" || text[0] !== "{") return null;
+    try {
+      const parsed = JSON.parse(text);
+      return isRecord3(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  return isRecord3(value) ? value : null;
+}
 function validateManifest(raw, variant) {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     throw new StageError("manifest_invalid", "manifest must be a JSON object");
@@ -1082,6 +1863,63 @@ function validateManifest(raw, variant) {
     );
   }
   return manifest;
+}
+function looksLikeDocument(raw) {
+  const record = maybeJsonObject(raw);
+  if (!record) return false;
+  return "appearance_id" in record || "look" in record || "body" in record || "garments" in record || "outfit_id" in record;
+}
+function documentVariantOf(document) {
+  const look = documentLook(document);
+  return typeof look?.variant === "string" ? look.variant.trim() : "";
+}
+function legacyLookId(manifest) {
+  const raw = manifest.library_item_id;
+  return typeof raw === "string" && raw.trim() !== "" ? raw.trim() : null;
+}
+function documentViewSource(document) {
+  const look = documentLook(document);
+  const authored = look ? maybeJsonObject(look.manifest) : null;
+  return { views: authored?.views, anchors: authored?.anchors };
+}
+function validatedDocument(document, raw, variant) {
+  const viewSource = documentViewSource(document);
+  return {
+    // "The adapter receives the document itself": an object input is passed
+    // through untouched; a JSON-string document is decoded first.
+    input: isRecord3(raw) ? raw : document,
+    variant,
+    lookId: documentLookId(document),
+    views: viewSource.views,
+    anchors: viewSource.anchors
+  };
+}
+function validateAppearanceInput(raw, requestedVariant) {
+  const document = parseAppearanceDocument(raw);
+  if (document) {
+    const documentVariant = documentVariantOf(document);
+    const wanted = requestedVariant.trim();
+    const chosen = wanted !== "" ? wanted : documentVariant;
+    if (chosen === "") {
+      throw new StageError("manifest_invalid", "appearance document look has no variant");
+    }
+    const refusal = documentRenderRefusal(document, chosen);
+    if (refusal !== null) {
+      throw new StageError("document_unsupported", refusal);
+    }
+    return validatedDocument(document, raw, chosen);
+  }
+  if (looksLikeDocument(raw)) {
+    throw new StageError("manifest_invalid", "appearance document is invalid");
+  }
+  const manifest = validateManifest(raw, requestedVariant);
+  return {
+    input: manifest,
+    variant: manifest.variant,
+    lookId: legacyLookId(manifest),
+    views: manifest.views,
+    anchors: manifest.anchors
+  };
 }
 async function fetchManifest(url, variant, fetchImpl) {
   const fetchFn = fetchImpl ?? globalThis.fetch;
@@ -1109,10 +1947,17 @@ async function fetchManifest(url, variant, fetchImpl) {
   } catch (cause) {
     throw new StageError("manifest_invalid", "manifest body is not valid JSON", { cause });
   }
-  return validateManifest(body, variant);
+  return validateAppearanceInput(body, variant);
 }
 async function createStage(options) {
-  const variant = options.variant?.trim() ?? "";
+  const requestedVariant = options.variant?.trim() ?? "";
+  let initial = null;
+  if (options.manifest !== void 0) {
+    initial = validateAppearanceInput(options.manifest, requestedVariant);
+  } else if (options.manifestUrl) {
+    initial = await fetchManifest(options.manifestUrl, requestedVariant, options.fetchImpl);
+  }
+  const variant = initial ? initial.variant : requestedVariant;
   if (variant === "") {
     throw new StageError("adapter_not_registered", "stage variant is required");
   }
@@ -1124,15 +1969,26 @@ async function createStage(options) {
   const transitionMs = options.transitionMs ?? resolveTransitionMs(options.transitionBudget ?? "desktop", {
     reducedMotion: options.reducedMotion
   });
+  const autoZoomEnabled = options.autoZoom !== false;
+  const autoZoomOptions = typeof options.autoZoom === "object" && options.autoZoom !== null ? options.autoZoom : {};
+  const viewTransitionMs = options.reducedMotion === true ? 0 : typeof options.viewTransitionMs === "number" && Number.isFinite(options.viewTransitionMs) ? Math.max(0, options.viewTransitionMs) : VIEW_TRANSITION_MS;
+  const autoTransitionMs = typeof autoZoomOptions.transitionMs === "number" && Number.isFinite(autoZoomOptions.transitionMs) ? Math.max(0, autoZoomOptions.transitionMs) : viewTransitionMs;
   let state = options.initialState ?? createInitialState();
   let rendered = state;
   let queue = [];
   let warningCount = 0;
   let manifest = null;
+  let mountedLookId = null;
   let destroyed = false;
   let running = false;
   let cancelFrame = null;
   let lastTickAt = null;
+  let viewPresets = resolveViewPresets();
+  let viewTransition = null;
+  let adapterViewTarget = cloneViewPreset(state.view.target);
+  let viewActivityAt = null;
+  let trackedSpeaking = state.speaking.active;
+  let trackedExpressionKey = state.expression.key;
   const adapter = factory({
     target: options.canvas,
     transitionMs,
@@ -1153,18 +2009,58 @@ async function createStage(options) {
       if (warning) options.onWarning(warning);
     }
   };
-  const confirmManifest = (next) => validateManifest(next, variant);
+  const confirmInput = (next) => {
+    const document = parseAppearanceDocument(next);
+    if (document) {
+      const refusal = documentRenderRefusal(document, variant);
+      if (refusal !== null) {
+        throw new StageError("document_unsupported", refusal);
+      }
+      return validatedDocument(document, next, variant);
+    }
+    if (looksLikeDocument(next)) {
+      throw new StageError("manifest_invalid", "appearance document is invalid");
+    }
+    const validated = validateManifest(next, variant);
+    return {
+      input: validated,
+      variant,
+      lookId: legacyLookId(validated),
+      views: validated.views,
+      anchors: validated.anchors
+    };
+  };
   const loadAppearance = async (next) => {
     if (destroyed) throw new StageError("destroyed", "stage was destroyed");
-    const validated = confirmManifest(next);
-    await adapter.loadAppearance(validated);
-    manifest = validated;
+    const validated = confirmInput(next);
+    await adapter.loadAppearance(validated.input);
+    manifest = validated.input;
+    mountedLookId = validated.lookId;
+    viewPresets = resolveViewPresets(validated.views, validated.anchors);
+    const resolvedName = state.view.name;
+    const nextName = resolvedName ? viewPresets[resolvedName] ? resolvedName : "body" : null;
+    const nextTarget = resolvedName ? cloneViewPreset(
+      (nextName ? viewPresets[nextName] : void 0) ?? viewPresets.body
+    ) : state.view.target;
+    if (nextName !== state.view.name || !viewsEqual(nextTarget, state.view.target)) {
+      state = reduce(state, {
+        type: STAGE_LOCAL_EVENT_TYPE.VIEW_CHANGE,
+        payload: {
+          view: nextTarget,
+          name: nextName,
+          source: state.view.source,
+          override: state.view.override,
+          durationMs: 0
+        },
+        t: clock()
+      });
+      viewTransition = null;
+      adapterViewTarget = cloneViewPreset(state.view.target);
+      adapter.setView(cloneViewPreset(state.view.target), { durationMs: 0 });
+    }
   };
-  if (options.manifest) {
-    await loadAppearance(options.manifest);
-  } else if (options.manifestUrl) {
-    const fetched = await fetchManifest(options.manifestUrl, variant, options.fetchImpl);
-    await loadAppearance(fetched);
+  if (initial) {
+    await loadAppearance(initial.input);
   }
   if (options.canvas) {
     try {
@@ -1173,6 +2069,22 @@ async function createStage(options) {
       throw new StageError("mount_failed", "adapter failed to mount", { cause });
     }
   }
+  const resolveQueuedViewEvent = (event) => {
+    if (event.type !== STAGE_LOCAL_EVENT_TYPE.VIEW_CHANGE) return event;
+    const payload = event.payload;
+    if (!payload || typeof payload.view !== "string") return event;
+    const name = payload.view.trim();
+    const preset = viewPresets[name];
+    if (!preset) return event;
+    return {
+      ...event,
+      payload: {
+        ...payload,
+        view: cloneViewPreset(preset),
+        name: payload.name === void 0 ? name : payload.name
+      }
+    };
+  };
   const tick = (nowMs) => {
     if (destroyed) throw new StageError("destroyed", "stage was destroyed");
     const now = nowMs ?? clock();
@@ -1185,13 +2097,84 @@ async function createStage(options) {
         t: now
       });
     }
+    let lastViewDuration;
     if (queue.length > 0) {
       const events = queue;
       queue = [];
       let next = state;
-      for (const event of events) next = reduce(next, event);
+      for (const event of events) {
+        if (event.type === STAGE_LOCAL_EVENT_TYPE.VIEW_CHANGE) {
+          const hint = event.payload?.durationMs;
+          lastViewDuration = typeof hint === "number" && Number.isFinite(hint) ? Math.max(0, hint) : void 0;
+          next = reduce(next, resolveQueuedViewEvent(event));
+        } else {
+          next = reduce(next, event);
+        }
+      }
       state = next;
       surfaceWarnings();
+    }
+    let viewDuration = lastViewDuration ?? viewTransitionMs;
+    if (autoZoomEnabled) {
+      const speakingOpen = state.speaking.active && !trackedSpeaking;
+      const speakingClosed = !state.speaking.active && trackedSpeaking;
+      const keyChanged = state.expression.key !== trackedExpressionKey;
+      const neutralKey = autoZoomOptions.neutralKey ?? NEUTRAL_EXPRESSION_KEY;
+      const keyNow = state.expression.key.trim();
+      const strongReaction = keyChanged && keyNow !== "" && keyNow !== neutralKey;
+      if (speakingOpen || speakingClosed || strongReaction) {
+        viewActivityAt = now;
+      }
+      const decision = selectAutoView(
+        {
+          speaking: state.speaking.active,
+          expressionKey: state.expression.key,
+          expressionChanged: keyChanged,
+          lastActivityAt: viewActivityAt,
+          now,
+          override: state.view.override
+        },
+        autoZoomOptions
+      );
+      if (decision.view) {
+        const preset = viewPresets[decision.view];
+        if (preset && (state.view.name !== decision.view || !viewsEqual(state.view.target, preset))) {
+          state = reduce(state, {
+            type: STAGE_LOCAL_EVENT_TYPE.VIEW_CHANGE,
+            payload: {
+              view: cloneViewPreset(preset),
+              name: decision.view,
+              source: "auto",
+              durationMs: autoTransitionMs
+            },
+            t: now
+          });
+          viewDuration = autoTransitionMs;
+        }
+      }
+    }
+    trackedSpeaking = state.speaking.active;
+    trackedExpressionKey = state.expression.key;
+    if (!viewsEqual(state.view.target, adapterViewTarget)) {
+      const durationMs = Math.max(0, viewDuration);
+      try {
+        adapter.setView(cloneViewPreset(state.view.target), { durationMs });
+      } catch {
+      }
+      adapterViewTarget = cloneViewPreset(state.view.target);
+      if (durationMs <= 0 || viewsEqual(state.view.current, state.view.target)) {
+        viewTransition = null;
+        state = setViewCurrent(state, state.view.target);
+      } else {
+        viewTransition = startViewTransition(state.view.current, state.view.target, durationMs);
+        const stepped = stepViewTransition(viewTransition, dt);
+        viewTransition = stepped.transition;
+        if (stepped.view) state = setViewCurrent(state, stepped.view);
+      }
+    } else if (viewTransition) {
+      const stepped = stepViewTransition(viewTransition, dt);
+      viewTransition = stepped.transition;
+      if (stepped.view) state = setViewCurrent(state, stepped.view);
     }
     const previous = rendered;
     if (state !== previous) {
@@ -1282,16 +2265,38 @@ async function createStage(options) {
     loadAppearance,
     loadAppearanceUrl: async (url) => {
       const fetched = await fetchManifest(url, variant, options.fetchImpl);
-      await loadAppearance(fetched);
-      return fetched;
+      await loadAppearance(fetched.input);
+      return fetched.input;
     },
     getManifest: () => manifest,
+    getMountedLookId: () => mountedLookId,
+    setView: (view, viewOptions = {}) => {
+      const payload = {
+        view,
+        source: viewOptions.source ?? "host"
+      };
+      if (viewOptions.durationMs !== void 0) payload.durationMs = viewOptions.durationMs;
+      if (viewOptions.override !== void 0) payload.override = viewOptions.override;
+      emit({
+        type: STAGE_LOCAL_EVENT_TYPE.VIEW_CHANGE,
+        payload,
+        t: clock()
+      });
+    },
+    getViews: () => {
+      const copy = {};
+      for (const [name, preset] of Object.entries(viewPresets)) {
+        copy[name] = cloneViewPreset(preset);
+      }
+      return copy;
+    },
     destroy: () => {
       if (destroyed) return;
       destroyed = true;
       stop();
       adapter.destroy();
       queue = [];
+      viewTransition = null;
     }
   };
   if (options.autoStart === true) start();
@@ -1407,6 +2412,12 @@ exports.STAGE_VARIANTS = STAGE_VARIANTS;
 exports.StageError = StageError;
 exports.TRANSITION_BUDGETS = TRANSITION_BUDGETS;
 exports.TRANSITION_BUDGET_RANGE = TRANSITION_BUDGET_RANGE;
+exports.VIEW_BODY_NAME = VIEW_BODY_NAME;
+exports.VIEW_DEFAULTS = VIEW_DEFAULTS;
+exports.VIEW_FACE_NAME = VIEW_FACE_NAME;
+exports.VIEW_HOLD_MS = VIEW_HOLD_MS;
+exports.VIEW_SCALE_LIMITS = VIEW_SCALE_LIMITS;
+exports.VIEW_TRANSITION_MS = VIEW_TRANSITION_MS;
 exports.VISEME_ALIASES = VISEME_ALIASES;
 exports.VISEME_CLASSIFIER_TUNING = VISEME_CLASSIFIER_TUNING;
 exports.VRM1_FALLBACK_OF_VISEME = VRM1_FALLBACK_OF_VISEME;
@@ -1414,10 +2425,14 @@ exports.VRM1_PRESET_OF_VISEME = VRM1_PRESET_OF_VISEME;
 exports.VRM1_VISEME_PRESETS = VRM1_VISEME_PRESETS;
 exports.VisemeOrderError = VisemeOrderError;
 exports.applySnapshot = applySnapshot;
+exports.attachViewGestures = attachViewGestures;
 exports.bareKeyOf = bareKeyOf;
+exports.canRenderDocument = canRenderDocument;
 exports.capabilityFlagsForMode = capabilityFlagsForMode;
 exports.channelOf = channelOf;
+exports.clampViewPreset = clampViewPreset;
 exports.classifyViseme = classifyViseme;
+exports.cloneViewPreset = cloneViewPreset;
 exports.compositeVisemesLast = compositeVisemesLast;
 exports.createBridgeBatcher = createBridgeBatcher;
 exports.createHostClock = createHostClock;
@@ -1427,24 +2442,38 @@ exports.createStage = createStage;
 exports.createVisemeClassifier = createVisemeClassifier;
 exports.decodeEnvelope = decodeEnvelope;
 exports.defaultFrameScheduler = defaultFrameScheduler;
+exports.documentForm = documentForm;
+exports.documentLook = documentLook;
+exports.documentLookId = documentLookId;
+exports.documentRenderRefusal = documentRenderRefusal;
+exports.easeInOutCubic = easeInOutCubic;
 exports.encodeEnvelope = encodeEnvelope;
 exports.envelopeFromLevels = envelopeFromLevels;
 exports.envelopeStep = envelopeStep;
+exports.fitContentSize = fitContentSize;
 exports.fromEngineEvent = fromEngineEvent;
 exports.getAdapterFactory = getAdapterFactory;
 exports.getCapabilityFlag = getCapabilityFlag;
 exports.hasAdapter = hasAdapter;
 exports.hostClockHandshake = hostClockHandshake;
+exports.isAppearanceDocument = isAppearanceDocument;
 exports.isCapabilityFlag = isCapabilityFlag;
+exports.isResolvedLook = isResolvedLook;
 exports.isStageEvent = isStageEvent;
 exports.isStageEventType = isStageEventType;
 exports.isStageMode = isStageMode;
 exports.isViseme = isViseme;
+exports.lerpViewPreset = lerpViewPreset;
 exports.listAdapterVariants = listAdapterVariants;
 exports.matchAvailableKey = matchAvailableKey;
 exports.normalizeViseme = normalizeViseme;
+exports.panViewBy = panViewBy;
+exports.parseAppearanceDocument = parseAppearanceDocument;
 exports.parseKeyList = parseKeyList;
 exports.parsePluginKey = parsePluginKey;
+exports.parseViewPreset = parseViewPreset;
+exports.parseViewPresets = parseViewPresets;
+exports.pinchView = pinchView;
 exports.pluginNamespacedKey = pluginNamespacedKey;
 exports.reduce = reduce;
 exports.reduceAll = reduceAll;
@@ -1455,11 +2484,25 @@ exports.resolveModeSwitcher = resolveModeSwitcher;
 exports.resolveStageMode = resolveStageMode;
 exports.resolveStageModeDetailed = resolveStageModeDetailed;
 exports.resolveTransitionMs = resolveTransitionMs;
+exports.resolveViewPresets = resolveViewPresets;
+exports.resolveViewTarget = resolveViewTarget;
 exports.rmsAmplitude = rmsAmplitude;
+exports.sampleViewTransition = sampleViewTransition;
+exports.screenToViewPoint = screenToViewPoint;
+exports.selectAutoView = selectAutoView;
+exports.setViewCurrent = setViewCurrent;
 exports.splitCompoundKey = splitCompoundKey;
 exports.stageTransitionAction = stageTransitionAction;
+exports.startViewTransition = startViewTransition;
+exports.stepViewTransition = stepViewTransition;
 exports.toVrm1Preset = toVrm1Preset;
 exports.toWireState = toWireState;
 exports.unregisterAdapter = unregisterAdapter;
+exports.viewFitKind = viewFitKind;
+exports.viewFrameForAlign = viewFrameForAlign;
+exports.viewPointToScreen = viewPointToScreen;
+exports.viewPresetsEqual = viewPresetsEqual;
+exports.viewTransitionProgress = viewTransitionProgress;
+exports.viewsEqual = viewsEqual;
 //# sourceMappingURL=index.cjs.map
 //# sourceMappingURL=index.cjs.map

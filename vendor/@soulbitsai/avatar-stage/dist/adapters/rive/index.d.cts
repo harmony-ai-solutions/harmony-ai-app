@@ -1,6 +1,6 @@
-import { A as AppearanceManifest, S as StageAdapter, a as AdapterCreateOptions, b as StageMountTarget, T as TransitionOptions, R as RegisterAdapterOptions } from '../../adapter-Bc7CgUKQ.cjs';
-export { D as DuplicateAdapterError } from '../../adapter-Bc7CgUKQ.cjs';
-import { V as Viseme, A as AvatarStageState } from '../../reducer-NZ80pHVJ.cjs';
+import { A as AppearanceManifest, a as AppearanceDocument, S as StageAdapter, b as AdapterCreateOptions, c as StageMountTarget, T as TransitionOptions, R as RegisterAdapterOptions } from '../../adapter-BkiWQFc-.cjs';
+export { D as DuplicateAdapterError } from '../../adapter-BkiWQFc-.cjs';
+import { V as Viseme, a as ViewPresets, A as AvatarStageState, b as ViewTarget, c as ViewApplyOptions, d as ViewApplyResult, e as ViewMetrics, f as ViewPreset } from '../../reducer-DmikwxcO.cjs';
 
 /**
  * `rive` variant manifest: artboard/state-machine names, state-machine input
@@ -21,9 +21,20 @@ import { V as Viseme, A as AvatarStageState } from '../../reducer-NZ80pHVJ.cjs';
  *   },
  *   "visemes": { "aa": "mouth_aa", "MB": "mouth_MB" },
  *   "stances": { "bow": { "input": "is_bowing", "value": true } },
- *   "triggers": { "speaking": "on_speak", "listening": "on_listen" }
+ *   "triggers": { "speaking": "on_speak", "listening": "on_listen" },
+ *   "views": {
+ *     "body": { "center": [0.5, 0.5], "scale": 1.0 },
+ *     "face": { "center": [0.5, 0.17], "scale": 2.4 }
+ *   }
  * }
  * ```
+ *
+ * `views` (0.2.0) is the shared view contract grammar (`docs/view-contract.md`):
+ * normalised artboard focus point + magnification relative to the whole-artboard
+ * fit. Missing declared presets fall back to the defaults `body`
+ * `{[0.5,0.5], 1}` / `face` `{[0.5,0.22], 2}` (the latter derivable from
+ * `anchors.face` / `anchors.head`); malformed entries become `malformed_view`
+ * warnings. A manifest without `views` behaves exactly as in 0.1.3.
  *
  * ## Tolerance rules
  *
@@ -101,6 +112,12 @@ interface RiveManifest {
     stances: Map<string, RiveInputMapping>;
     /** Activity triggers, each `null` when the manifest does not declare one. */
     triggers: RiveTriggerMap;
+    /**
+     * Resolved view presets (`views` grammar, 0.2.0): always includes `body`
+     * and `face` (defaults, or derived from `anchors`), overlaid with the
+     * declared `views` entries.
+     */
+    views: ViewPresets;
     /** Expression key held when the stage has no selection (never empty). */
     defaultState: string;
     /** The `.riv` source, when one resolved. */
@@ -111,7 +128,7 @@ interface RiveManifest {
     raw: unknown;
 }
 /** Structured issue codes the import gate and host editors can act on. */
-type RiveManifestIssueCode = "not_an_object" | "missing_source" | "missing_artboard" | "missing_state_machine" | "no_mappings" | "malformed_mapping" | "duplicate_mapping" | "malformed_viseme" | "unknown_viseme" | "malformed_stance" | "malformed_trigger";
+type RiveManifestIssueCode = "not_an_object" | "missing_source" | "missing_artboard" | "missing_state_machine" | "no_mappings" | "malformed_mapping" | "duplicate_mapping" | "malformed_viseme" | "unknown_viseme" | "malformed_stance" | "malformed_trigger" | "malformed_view";
 /** One structured issue. Missing artboard/SM names are warnings, not errors. */
 interface RiveManifestIssue {
     code: RiveManifestIssueCode;
@@ -141,8 +158,11 @@ declare function parseRiveManifest(source: unknown): RiveManifest;
  * a missing source is an **error**.
  */
 declare function validateRiveManifest(source: unknown): RiveManifestValidation;
-/** Convenience: parse a host `AppearanceManifest` (variant-owned fields included). */
-declare function parseRiveAppearance(manifest: AppearanceManifest): RiveManifest;
+/**
+ * Convenience: parse a host `AppearanceManifest` or the appearance-level
+ * document (variant-owned fields included).
+ */
+declare function parseRiveAppearance(manifest: AppearanceManifest | AppearanceDocument): RiveManifest;
 /** Why a mapping was chosen. */
 type RiveMappingResolutionReason = "exact" | "namespace" | "compound" | "neutral" | "default" | "none";
 /** Result of `resolveExpressionMapping` / `resolveStanceMapping`. */
@@ -475,6 +495,14 @@ interface RiveAdapterDiagnostics {
     visemeWrites: number;
     triggerFires: number;
     renderFrames: number;
+    /** Current eased view geometry, target and active preset name (0.2.0). */
+    view: {
+        current: ViewPreset;
+        target: ViewPreset;
+        name: string | null;
+    };
+    /** How many `setView` calls were accepted since construction. */
+    viewSets: number;
     issues: RiveManifestIssue[];
 }
 /** The `rive` adapter. Exported so tests can construct it without the registry. */
@@ -511,6 +539,12 @@ declare class RiveAdapter implements StageAdapter {
     private expressionKey;
     private stanceKey;
     private lastViseme;
+    private viewPresets;
+    private viewCurrent;
+    private viewTarget;
+    private viewName;
+    private viewTransition;
+    private viewSets;
     private lastAmplitude;
     private lastSpeaking;
     private lastListening;
@@ -534,6 +568,18 @@ declare class RiveAdapter implements StageAdapter {
     setSpeaking(viseme: Viseme | null, amplitude: number): void;
     loadAppearance(manifest: AppearanceManifest): Promise<void>;
     transition(state: AvatarStageState, _options: TransitionOptions): void;
+    /**
+     * The view transform (0.2.0). A named view resolves against the manifest
+     * `views` (defaults `body`/`face` when undeclared); explicit geometry is
+     * clamped to scale `[1, 4]` and centre `[0, 1]`. The transform is applied
+     * inside the alignment step (`viewFrameForAlign` + the runtime's own
+     * `renderer.align`), so the fit math stays the runtime's. Transitions ease
+     * out over `durationMs`, advanced by `update()`'s `dtMs`. An identical
+     * in-flight target is not restarted.
+     */
+    setView(view: ViewTarget, options?: ViewApplyOptions): ViewApplyResult;
+    /** Fitted geometry for gesture math (CSS px; uses the configured DPR). */
+    getViewMetrics(): ViewMetrics | null;
     destroy(): void;
     getDiagnostics(): RiveAdapterDiagnostics;
     private prepareSession;
@@ -559,6 +605,7 @@ declare class RiveAdapter implements StageAdapter {
     private fireActivityTriggers;
     private applyActivityTrigger;
     private trackActivity;
+    private advanceView;
     private renderFrame;
     private canvasFrame;
     private resolveCanvas;

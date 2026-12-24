@@ -52,6 +52,7 @@ const REQUIRED_DIST_FILES = [
     'testdata.cjs',
     path.join('adapters', 'sheet', 'index.js'),
     path.join('adapters', 'rive', 'index.js'),
+    path.join('adapters', 'vrm', 'index.js'),
 ];
 
 const args = new Set(process.argv.slice(2));
@@ -91,7 +92,26 @@ async function buildSource(cwd) {
     }
     const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
     console.log(`[avatar-stage] building in ${cwd}`);
-    execFileSync(npmCmd, ['run', 'build'], { cwd, stdio: 'inherit' });
+    // Current Node on Windows refuses to spawn a `.cmd` directly without a
+    // shell (spawnSync npm.cmd EINVAL). Run npm's CLI through this node binary
+    // when npm exposes its JS entry point, else fall back to a shell on Windows.
+    const npmExecPath = process.env.npm_execpath;
+    if (
+        process.platform === 'win32' &&
+        npmExecPath &&
+        npmExecPath.endsWith('.js')
+    ) {
+        execFileSync(process.execPath, [npmExecPath, 'run', 'build'], {
+            cwd,
+            stdio: 'inherit',
+        });
+    } else {
+        execFileSync(npmCmd, ['run', 'build'], {
+            cwd,
+            stdio: 'inherit',
+            ...(process.platform === 'win32' ? { shell: true } : {}),
+        });
+    }
     return true;
 }
 

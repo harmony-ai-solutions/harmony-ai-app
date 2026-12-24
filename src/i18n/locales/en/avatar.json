@@ -6,7 +6,8 @@
   },
   "stage": {
     "loading": "Summoning avatar…",
-    "unavailable": "Avatar unavailable"
+    "unavailable": "Avatar unavailable",
+    "mountedLook": "Mounted look: {{lookId}}"
   },
   "addAppearance": "Add appearance",
   "hud": {
@@ -95,6 +96,10 @@
       "savingDescription": "Saving…",
       "descriptionSaved": "Description saved",
       "descriptionSaveFailed": "Could not save the description: {{message}}"
+    },
+    "set": {
+      "unknownAuthor": "Unknown author",
+      "summary": "{{looks}} looks ? {{outfits}} outfits"
     }
   },
   "import": {
@@ -251,6 +256,18 @@
       "expression_keys_not_in_set": "These keys are not in this character's expression set: {{keys}}",
       "stance_keys_not_in_set": "These stance keys are not in this character's expression set: {{keys}}",
       "save_failed": "Could not save the appearance: {{message}}"
+    },
+    "outfitPickerTitle": "Choose an outfit",
+    "garments": "Garments: {{garments}}",
+    "cardBackups": {
+      "title": "Character card backups",
+      "hint": "Backups kept when a set update replaced this character card.",
+      "empty": "No card backups yet.",
+      "download": "Download",
+      "downloadFailed": "Could not download the backup: {{message}}",
+      "restore": "Restore",
+      "restored": "Card backup restored",
+      "restoreFailed": "Could not restore the backup: {{message}}"
     }
   },
   "expressionEditor": {
@@ -404,6 +421,53 @@
       "unknown_viseme": "A viseme key is not canonical and is skipped.",
       "malformed_stance": "A stance mapping has no usable input and is skipped.",
       "malformed_trigger": "A trigger has no usable input and is ignored."
+    }
+  },
+  "bundle": {
+    "summary": {
+      "title": "Bundle summary",
+      "authorLabel": "Author",
+      "licenceLabel": "Licence",
+      "cardLabel": "Character card",
+      "cardYes": "Yes ? a card is included",
+      "cardNo": "No card",
+      "outfits": "Outfits",
+      "lookCount": "{{count}} look",
+      "stanceCount": "{{count}} stance looks",
+      "nsfw": "NSFW",
+      "disabled": "Disabled",
+      "counts": "{{looks}} looks ? {{outfits}} outfits ? {{nsfw}} NSFW ? {{disabled}} disabled",
+      "wornFirst": "Worn first: {{outfit}}",
+      "install": "Install"
+    },
+    "result": {
+      "title": "Bundle installed",
+      "bound": "Bound to a character",
+      "unbound": "Not bound yet",
+      "worn": "Worn outfit: {{outfit}}",
+      "bindChoose": "Choose a character to bind these outfits",
+      "noCharacters": "No characters available.",
+      "installed": "The set is in your library."
+    },
+    "cardChanged": {
+      "title": "This update also changed the character card",
+      "body": "Nothing changes on the character until you choose.",
+      "overwrite": "Update the character card now (a backup is kept)",
+      "copy": "Create a copy of the card as part of this set",
+      "overwriteDone": "Character card updated; a backup was kept.",
+      "copyDone": "A copy of the card was created for this set."
+    },
+    "errors": {
+      "unsupported_format_version": "This bundle needs a newer app version",
+      "nsfw_gate_missing": "This set contains outfits that need the content gate, which this version does not have yet",
+      "not_a_design": "That library item is not an outfit look.",
+      "ambiguous_item": "That library item belongs to more than one outfit; pick the outfit instead.",
+      "item_in_set": "That library item belongs to a set; pick an outfit instead.",
+      "invalid_manifest": "This bundle manifest is not valid.",
+      "no_card": "This set has no character card to use.",
+      "no_profile": "No character profile was found for this card.",
+      "invalid_card": "The character card in this set could not be read.",
+      "card_action_failed": "Could not apply the card action."
     }
   }
 }

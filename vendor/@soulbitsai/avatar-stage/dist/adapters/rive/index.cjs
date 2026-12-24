@@ -134,10 +134,218 @@ function normalizeViseme(value) {
   return VISEME_ALIASES[key] ?? null;
 }
 
+// src/view.ts
+var VIEW_DEFAULTS = {
+  body: { center: [0.5, 0.5], scale: 1 },
+  face: { center: [0.5, 0.22], scale: 2 }
+};
+var VIEW_SCALE_LIMITS = { min: 1, max: 4 };
+var VIEW_BODY_NAME = "body";
+var VIEW_FACE_NAME = "face";
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function clamp(value, min, max) {
+  return value < min ? min : value > max ? max : value;
+}
+function cloneViewPreset(view) {
+  return { center: [view.center[0], view.center[1]], scale: view.scale };
+}
+function clampViewPreset(view, options = {}) {
+  const maxScale = typeof options.maxScale === "number" && Number.isFinite(options.maxScale) && options.maxScale >= 1 ? options.maxScale : VIEW_SCALE_LIMITS.max;
+  return {
+    center: [clamp(view.center[0], 0, 1), clamp(view.center[1], 0, 1)],
+    scale: clamp(view.scale, VIEW_SCALE_LIMITS.min, maxScale)
+  };
+}
+function parseViewPreset(raw) {
+  if (!isRecord(raw)) return null;
+  const center = raw.center;
+  if (!Array.isArray(center) || center.length < 2) return null;
+  const x = center[0];
+  const y = center[1];
+  const scale = raw.scale;
+  if (typeof x !== "number" || !Number.isFinite(x) || typeof y !== "number" || !Number.isFinite(y) || typeof scale !== "number" || !Number.isFinite(scale) || scale <= 0) {
+    return null;
+  }
+  return {
+    center: [clamp(x, 0, 1), clamp(y, 0, 1)],
+    scale: Math.max(VIEW_SCALE_LIMITS.min, scale)
+  };
+}
+function parseViewPresets(raw) {
+  const declared = {};
+  const issues = [];
+  if (raw === void 0 || raw === null) return { declared, issues };
+  if (!isRecord(raw)) {
+    issues.push({ name: "", message: "views is not an object; ignored" });
+    return { declared, issues };
+  }
+  for (const [key, value] of Object.entries(raw)) {
+    const name = key.trim();
+    if (name === "") continue;
+    const preset = parseViewPreset(value);
+    if (!preset) {
+      issues.push({
+        name,
+        message: `views.${name} needs center:[x,y] and scale > 0; ignored`
+      });
+      continue;
+    }
+    declared[name] = preset;
+  }
+  return { declared, issues };
+}
+function facePresetFromAnchors(anchors) {
+  if (!isRecord(anchors)) return null;
+  for (const key of [VIEW_FACE_NAME, "head"]) {
+    const raw = anchors[key];
+    if (raw === void 0 || raw === null) continue;
+    let preset = null;
+    if (Array.isArray(raw) && raw.length >= 2) {
+      preset = parseViewPreset({
+        center: raw,
+        scale: VIEW_DEFAULTS.face.scale
+      });
+    } else if (isRecord(raw)) {
+      const center = Array.isArray(raw.center) ? raw.center : [raw.x, raw.y];
+      preset = parseViewPreset({
+        center,
+        scale: raw.scale ?? VIEW_DEFAULTS.face.scale
+      });
+    }
+    if (preset) return preset;
+  }
+  return null;
+}
+function resolveViewPresets(rawViews, anchors) {
+  const { declared } = parseViewPresets(rawViews);
+  const presets = {
+    [VIEW_BODY_NAME]: cloneViewPreset(VIEW_DEFAULTS.body),
+    [VIEW_FACE_NAME]: facePresetFromAnchors(anchors) ?? cloneViewPreset(VIEW_DEFAULTS.face)
+  };
+  for (const [name, preset] of Object.entries(declared)) {
+    presets[name] = cloneViewPreset(preset);
+  }
+  return presets;
+}
+function resolveViewTarget(presets, target) {
+  if (typeof target === "string") {
+    const named = presets[target];
+    return named ? cloneViewPreset(named) : null;
+  }
+  const parsed = parseViewPreset(target);
+  return parsed ? clampViewPreset(parsed) : null;
+}
+function viewsEqual(a, b, epsilon = 1e-6) {
+  return Math.abs(a.center[0] - b.center[0]) <= epsilon && Math.abs(a.center[1] - b.center[1]) <= epsilon && Math.abs(a.scale - b.scale) <= epsilon;
+}
+function easeInOutCubic(t) {
+  const x = clamp(t, 0, 1);
+  return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+}
+function lerpViewPreset(from, to, t) {
+  const k = clamp(t, 0, 1);
+  return {
+    center: [
+      from.center[0] + (to.center[0] - from.center[0]) * k,
+      from.center[1] + (to.center[1] - from.center[1]) * k
+    ],
+    scale: from.scale + (to.scale - from.scale) * k
+  };
+}
+function startViewTransition(from, to, durationMs) {
+  return {
+    from: cloneViewPreset(from),
+    to: cloneViewPreset(to),
+    durationMs: Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0,
+    elapsedMs: 0
+  };
+}
+function viewTransitionProgress(transition) {
+  if (transition.durationMs <= 0) return 1;
+  return clamp(transition.elapsedMs / transition.durationMs, 0, 1);
+}
+function sampleViewTransition(transition) {
+  const progress = viewTransitionProgress(transition);
+  if (progress >= 1) return cloneViewPreset(transition.to);
+  return lerpViewPreset(transition.from, transition.to, easeInOutCubic(progress));
+}
+function stepViewTransition(transition, dtMs) {
+  if (!transition) return { transition: null, view: null, done: true };
+  const dt = Number.isFinite(dtMs) && dtMs > 0 ? dtMs : 0;
+  const elapsedMs = Math.min(transition.durationMs, transition.elapsedMs + dt);
+  const next = { ...transition, elapsedMs };
+  const done = transition.durationMs <= 0 || elapsedMs >= transition.durationMs;
+  return {
+    transition: done ? null : next,
+    view: done ? cloneViewPreset(next.to) : sampleViewTransition(next),
+    done
+  };
+}
+function viewFitKind(fitName) {
+  const name = (fitName ?? "").trim().toLowerCase();
+  if (name === "cover") return "cover";
+  if (name === "fill" || name === "layout") return "fill";
+  return "contain";
+}
+function fitScales(frameWidth, frameHeight, contentWidth, contentHeight, fit) {
+  const cw = Math.max(contentWidth, 1e-9);
+  const ch = Math.max(contentHeight, 1e-9);
+  const fw = Math.max(frameWidth, 1e-9);
+  const fh = Math.max(frameHeight, 1e-9);
+  if (fit === "fill") return { sx: fw / cw, sy: fh / ch };
+  const s = fit === "cover" ? Math.max(fw / cw, fh / ch) : Math.min(fw / cw, fh / ch);
+  return { sx: s, sy: s };
+}
+function viewFrameForAlign(frame, content, view, fit = "contain") {
+  const frameWidth = frame.maxX - frame.minX;
+  const frameHeight = frame.maxY - frame.minY;
+  const contentWidth = content.maxX - content.minX;
+  const contentHeight = content.maxY - content.minY;
+  if (!(frameWidth > 0) || !(frameHeight > 0) || !(contentWidth > 0) || !(contentHeight > 0)) {
+    return { minX: frame.minX, minY: frame.minY, maxX: frame.maxX, maxY: frame.maxY };
+  }
+  const scale = Number.isFinite(view.scale) && view.scale > 0 ? view.scale : 1;
+  const cx = Number.isFinite(view.center[0]) ? clamp(view.center[0], 0, 1) : 0.5;
+  const cy = Number.isFinite(view.center[1]) ? clamp(view.center[1], 0, 1) : 0.5;
+  const { sx, sy } = fitScales(
+    frameWidth,
+    frameHeight,
+    contentWidth,
+    contentHeight,
+    fit
+  );
+  const fittedWidth = sx * contentWidth;
+  const fittedHeight = sy * contentHeight;
+  const focusOffsetX = fittedWidth * (cx - 0.5);
+  const focusOffsetY = fittedHeight * (cy - 0.5);
+  const centerX = frame.minX + frameWidth / 2;
+  const centerY = frame.minY + frameHeight / 2;
+  const width = scale * frameWidth;
+  const height = scale * frameHeight;
+  const minX = centerX - width / 2 - scale * focusOffsetX;
+  const minY = centerY - height / 2 - scale * focusOffsetY;
+  return { minX, minY, maxX: minX + width, maxY: minY + height };
+}
+function fitContentSize(viewport, artboard, fit = "contain") {
+  const { sx, sy } = fitScales(
+    viewport.width,
+    viewport.height,
+    artboard.width,
+    artboard.height,
+    fit
+  );
+  return {
+    width: sx * Math.max(artboard.width, 0),
+    height: sy * Math.max(artboard.height, 0)
+  };
+}
+
 // src/adapters/rive/manifest.ts
 var RIVE_VARIANT = "rive";
 var RIVE_DEFAULT_STATE = "neutral";
-function isRecord(value) {
+function isRecord2(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function asString(value) {
@@ -163,7 +371,7 @@ function normalizeMapping(raw) {
     const input2 = asString(raw);
     return input2 ? { input: input2 } : null;
   }
-  if (!isRecord(raw)) return null;
+  if (!isRecord2(raw)) return null;
   const input = asString(raw.input) ?? asString(raw.name) ?? asString(raw.key);
   if (!input) return null;
   const mapping = { input };
@@ -174,7 +382,7 @@ function normalizeMapping(raw) {
 function collectMappings(raw, path, issues) {
   const map = /* @__PURE__ */ new Map();
   if (raw === void 0 || raw === null) return map;
-  if (!isRecord(raw)) {
+  if (!isRecord2(raw)) {
     issues.push({
       code: "malformed_mapping",
       severity: "warning",
@@ -211,7 +419,7 @@ function collectMappings(raw, path, issues) {
 function collectVisemes(raw, issues) {
   const map = /* @__PURE__ */ new Map();
   if (raw === void 0 || raw === null) return map;
-  if (!isRecord(raw)) {
+  if (!isRecord2(raw)) {
     issues.push({
       code: "malformed_viseme",
       severity: "warning",
@@ -248,7 +456,7 @@ function collectVisemes(raw, issues) {
 function collectTriggers(raw, issues) {
   const triggers = { speaking: null, listening: null, thinking: null };
   if (raw === void 0 || raw === null) return triggers;
-  if (!isRecord(raw)) {
+  if (!isRecord2(raw)) {
     issues.push({
       code: "malformed_trigger",
       severity: "warning",
@@ -283,19 +491,21 @@ function collectTriggers(raw, issues) {
 function collectAssets(source) {
   const byKey = /* @__PURE__ */ new Map();
   const all = [];
-  const list = isRecord(source) && Array.isArray(source.assets) ? source.assets : [];
+  const record = isRecord2(source) ? source : null;
+  const look = record ? maybeJson(record.look) : null;
+  const list = record ? Array.isArray(record.assets) ? record.assets : isRecord2(look) && Array.isArray(look.assets) ? look.assets : [] : [];
   for (const item of list) {
-    if (!isRecord(item)) continue;
+    if (!isRecord2(item)) continue;
     const url = asString(item.url);
     if (!url) continue;
-    const record = {
+    const record2 = {
       url,
       mime: asString(item.mime),
       kind: asString(item.kind)
     };
-    all.push(record);
+    all.push(record2);
     for (const key of [asString(item.id), asString(item.content_sha256)]) {
-      if (key) byKey.set(key, record);
+      if (key) byKey.set(key, record2);
     }
   }
   return { byKey, all };
@@ -308,7 +518,7 @@ function looksLikeRive(asset) {
 }
 function resolveSource(doc, assets) {
   const authored = doc.source;
-  const reference = (typeof authored === "string" ? asString(authored) : null) ?? (isRecord(authored) ? asString(authored.asset_id) ?? asString(authored.asset) ?? asString(authored.url) : null) ?? asString(doc.file) ?? asString(doc.url) ?? asString(doc.src) ?? asString(doc.asset) ?? asString(doc.asset_id) ?? null;
+  const reference = (typeof authored === "string" ? asString(authored) : null) ?? (isRecord2(authored) ? asString(authored.asset_id) ?? asString(authored.asset) ?? asString(authored.url) : null) ?? asString(doc.file) ?? asString(doc.url) ?? asString(doc.src) ?? asString(doc.asset) ?? asString(doc.asset_id) ?? null;
   if (reference) {
     const asset = assets.byKey.get(reference);
     if (asset) return { url: asset.url, mime: asset.mime, reference };
@@ -329,21 +539,30 @@ function resolveSource(doc, assets) {
   return null;
 }
 function findRiveDocument(source) {
-  if (!isRecord(source)) return { doc: {}, found: false };
+  if (!isRecord2(source)) return { doc: {}, found: false };
   const looksAuthored = (value) => value.mappings !== void 0 || value.artboard !== void 0 || value.artboard_name !== void 0 || value.stateMachine !== void 0 || value.state_machine !== void 0 || value.visemes !== void 0 || value.stances !== void 0;
   if (looksAuthored(source)) return { doc: source, found: true };
   const nested = maybeJson(source.manifest);
-  if (isRecord(nested) && looksAuthored(nested)) return { doc: nested, found: true };
+  if (isRecord2(nested) && looksAuthored(nested)) return { doc: nested, found: true };
   const rive = maybeJson(source.rive);
-  if (isRecord(rive) && looksAuthored(rive)) return { doc: rive, found: true };
-  if (isRecord(nested)) return { doc: nested, found: true };
-  if (isRecord(rive)) return { doc: rive, found: true };
+  if (isRecord2(rive) && looksAuthored(rive)) return { doc: rive, found: true };
+  const look = maybeJson(source.look);
+  if (isRecord2(look)) {
+    if (looksAuthored(look)) return { doc: look, found: true };
+    const lookManifest = maybeJson(look.manifest);
+    if (isRecord2(lookManifest) && looksAuthored(lookManifest)) {
+      return { doc: lookManifest, found: true };
+    }
+    if (isRecord2(lookManifest)) return { doc: lookManifest, found: true };
+  }
+  if (isRecord2(nested)) return { doc: nested, found: true };
+  if (isRecord2(rive)) return { doc: rive, found: true };
   return { doc: {}, found: false };
 }
 function parseRiveManifest(source) {
   const issues = [];
   const decoded = maybeJson(source);
-  const raw = isRecord(decoded) ? decoded : {};
+  const raw = isRecord2(decoded) ? decoded : {};
   const { doc, found } = findRiveDocument(decoded);
   if (!found) {
     issues.push({
@@ -358,10 +577,20 @@ function parseRiveManifest(source) {
   const visemes = collectVisemes(doc.visemes ?? doc.viseme_map, issues);
   const stances = collectMappings(doc.stances ?? doc.stance_mappings, "stances", issues);
   const triggers = collectTriggers(doc.triggers, issues);
+  const viewParse = parseViewPresets(doc.views);
+  for (const viewIssue of viewParse.issues) {
+    issues.push({
+      code: "malformed_view",
+      severity: "warning",
+      path: viewIssue.name === "" ? "views" : `views.${viewIssue.name}`,
+      message: viewIssue.message
+    });
+  }
+  const views = resolveViewPresets(doc.views, doc.anchors);
   const artboard = asString(doc.artboard) ?? asString(doc.artboard_name) ?? asString(doc.artboardName);
   const stateMachine = asString(doc.stateMachine) ?? asString(doc.state_machine) ?? asString(doc.stateMachineName) ?? asString(doc.state_machine_name);
   const defaultStateRaw = doc.defaultState ?? doc.default_state;
-  const defaultState = (typeof defaultStateRaw === "string" ? asString(defaultStateRaw) : null) ?? (isRecord(defaultStateRaw) ? asString(defaultStateRaw.expression) : null) ?? RIVE_DEFAULT_STATE;
+  const defaultState = (typeof defaultStateRaw === "string" ? asString(defaultStateRaw) : null) ?? (isRecord2(defaultStateRaw) ? asString(defaultStateRaw.expression) : null) ?? RIVE_DEFAULT_STATE;
   const resolvedSource = resolveSource(doc, assets);
   if (found) {
     if (!artboard) {
@@ -397,15 +626,17 @@ function parseRiveManifest(source) {
       });
     }
   }
+  const look = maybeJson(raw.look);
   return {
-    id: asString(raw.id) ?? null,
-    libraryItemId: asString(raw.library_item_id) ?? null,
+    id: asString(raw.id) ?? asString(raw.appearance_id) ?? null,
+    libraryItemId: asString(raw.library_item_id) ?? (isRecord2(look) ? asString(look.library_item_id) : null) ?? null,
     artboard,
     stateMachine,
     mappings,
     visemes,
     stances,
     triggers,
+    views,
     defaultState,
     source: resolvedSource,
     issues,
@@ -690,6 +921,12 @@ var RiveAdapter = class {
   expressionKey = null;
   stanceKey = null;
   lastViseme = null;
+  viewPresets = resolveViewPresets();
+  viewCurrent = cloneViewPreset(VIEW_DEFAULTS.body);
+  viewTarget = cloneViewPreset(VIEW_DEFAULTS.body);
+  viewName = VIEW_BODY_NAME;
+  viewTransition = null;
+  viewSets = 0;
   lastAmplitude = 0;
   lastSpeaking = false;
   lastListening = false;
@@ -734,6 +971,7 @@ var RiveAdapter = class {
     this.state = state;
     this.applyStateInputs(state);
     this.fireActivityTriggers(state);
+    this.advanceView(dtMs);
     if (!this.session) return;
     this.renderFrame(Math.max(0, dtMs) / 1e3);
   }
@@ -785,6 +1023,7 @@ var RiveAdapter = class {
     if (this.destroyed) return;
     const parsed = parseRiveManifest(manifest);
     this.manifest = parsed;
+    this.viewPresets = parsed.views;
     for (const issue of parsed.issues) {
       this.log(`rive: ${issue.severity} (${issue.code}): ${issue.message}`);
     }
@@ -793,6 +1032,14 @@ var RiveAdapter = class {
     this.bytesPromise = null;
     this.expressionKey = null;
     this.stanceKey = null;
+    if (this.viewName) {
+      const resolved = resolveViewTarget(this.viewPresets, this.viewName);
+      if (resolved) {
+        this.viewTarget = resolved;
+        this.viewCurrent = cloneViewPreset(resolved);
+        this.viewTransition = null;
+      }
+    }
     const source = parsed.source;
     if (!source) {
       this.status = "no-source";
@@ -809,6 +1056,81 @@ var RiveAdapter = class {
     this.state = state;
     this.applyStateInputs(state);
     this.fireActivityTriggers(state);
+  }
+  /**
+   * The view transform (0.2.0). A named view resolves against the manifest
+   * `views` (defaults `body`/`face` when undeclared); explicit geometry is
+   * clamped to scale `[1, 4]` and centre `[0, 1]`. The transform is applied
+   * inside the alignment step (`viewFrameForAlign` + the runtime's own
+   * `renderer.align`), so the fit math stays the runtime's. Transitions ease
+   * out over `durationMs`, advanced by `update()`'s `dtMs`. An identical
+   * in-flight target is not restarted.
+   */
+  setView(view, options = {}) {
+    if (this.destroyed) {
+      return { ok: false, code: "destroyed", reason: "rive adapter was destroyed" };
+    }
+    let target;
+    let name;
+    if (typeof view === "string") {
+      const trimmed = view.trim();
+      target = resolveViewTarget(this.viewPresets, trimmed);
+      if (!target) {
+        return { ok: false, code: "unknown_view", reason: `unknown view "${trimmed}"` };
+      }
+      name = trimmed;
+    } else {
+      const parsed = resolveViewTarget({}, view);
+      if (!parsed) {
+        return {
+          ok: false,
+          code: "invalid_view",
+          reason: "view needs center:[x,y] and scale > 0"
+        };
+      }
+      target = clampViewPreset(parsed, { maxScale: VIEW_SCALE_LIMITS.max });
+      name = null;
+    }
+    const durationMs = typeof options.durationMs === "number" && Number.isFinite(options.durationMs) ? Math.max(0, options.durationMs) : 0;
+    const sameTarget = this.viewTransition !== null && viewsEqual(this.viewTarget, target);
+    this.viewName = name;
+    this.viewTarget = cloneViewPreset(target);
+    this.viewSets += 1;
+    if (sameTarget) {
+      return { ok: true, view: cloneViewPreset(target), applied: true };
+    }
+    if (durationMs <= 0 || viewsEqual(this.viewCurrent, target)) {
+      this.viewCurrent = cloneViewPreset(target);
+      this.viewTransition = null;
+    } else {
+      this.viewTransition = startViewTransition(this.viewCurrent, target, durationMs);
+    }
+    return { ok: true, view: cloneViewPreset(target), applied: true };
+  }
+  /** Fitted geometry for gesture math (CSS px; uses the configured DPR). */
+  getViewMetrics() {
+    if (this.destroyed || !this.session) return null;
+    const artboard = this.session.artboard;
+    const bounds = artboard.bounds ?? { minX: 0, minY: 0, maxX: 0, maxY: 0 };
+    const frame = this.canvasFrame(artboard);
+    const dpr = this.devicePixelRatio > 0 ? this.devicePixelRatio : 1;
+    const viewportWidth = (frame.maxX - frame.minX) / dpr;
+    const viewportHeight = (frame.maxY - frame.minY) / dpr;
+    const contentWidth = Math.max(0, bounds.maxX - bounds.minX);
+    const contentHeight = Math.max(0, bounds.maxY - bounds.minY);
+    if (!(viewportWidth > 0) || !(viewportHeight > 0) || !(contentWidth > 0) || !(contentHeight > 0)) {
+      return null;
+    }
+    const fit = viewFitKind(this.fitName);
+    const content = fitContentSize(
+      { width: viewportWidth, height: viewportHeight },
+      { width: contentWidth, height: contentHeight },
+      fit
+    );
+    return {
+      viewport: { width: viewportWidth, height: viewportHeight },
+      content
+    };
   }
   destroy() {
     if (this.destroyed) return;
@@ -852,6 +1174,12 @@ var RiveAdapter = class {
       visemeWrites: this.visemeWrites,
       triggerFires: this.triggerFires,
       renderFrames: this.renderFrames,
+      view: {
+        current: cloneViewPreset(this.viewCurrent),
+        target: cloneViewPreset(this.viewTarget),
+        name: this.viewName
+      },
+      viewSets: this.viewSets,
       issues: this.manifest ? [...this.manifest.issues] : []
     };
   }
@@ -1233,6 +1561,14 @@ var RiveAdapter = class {
   // -------------------------------------------------------------------------
   // rendering
   // -------------------------------------------------------------------------
+  advanceView(dtMs) {
+    if (!this.viewTransition) return;
+    const stepped = stepViewTransition(this.viewTransition, dtMs);
+    this.viewTransition = stepped.transition;
+    if (stepped.view) {
+      this.viewCurrent = stepped.view;
+    }
+  }
   renderFrame(dtSeconds) {
     const session = this.session;
     if (!session) return;
@@ -1240,11 +1576,19 @@ var RiveAdapter = class {
     const { renderer, artboard, stateMachine } = session;
     const fit = runtime?.Fit?.[this.fitName] ?? runtime?.Fit?.contain ?? 0;
     const alignment = runtime?.Alignment?.[this.alignmentName] ?? runtime?.Alignment?.center ?? {};
+    const frame = this.canvasFrame(artboard);
+    const bounds = artboard.bounds ?? { minX: 0, minY: 0, maxX: 0, maxY: 0 };
+    const viewFrame = viewFrameForAlign(
+      frame,
+      bounds,
+      this.viewCurrent,
+      viewFitKind(this.fitName)
+    );
     try {
       if (typeof renderer.beginFrame === "function") renderer.beginFrame(true);
       else renderer.clear?.();
       renderer.save();
-      renderer.align(fit, alignment, this.canvasFrame(artboard), artboard.bounds);
+      renderer.align(fit, alignment, viewFrame, artboard.bounds);
       stateMachine?.advance(dtSeconds);
       artboard.advance(dtSeconds);
       artboard.draw(renderer);

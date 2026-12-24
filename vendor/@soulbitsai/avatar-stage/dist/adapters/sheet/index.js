@@ -1,4 +1,5 @@
-import { hasAdapter, registerAdapter, TRANSITION_BUDGET_RANGE, matchAvailableKey, splitCompoundKey, DuplicateAdapterError } from '../../chunk-OMGKHDDL.js';
+import { resolveViewPresets, matchAvailableKey, splitCompoundKey } from '../../chunk-QGXB5WR5.js';
+import { hasAdapter, registerAdapter, TRANSITION_BUDGET_RANGE, DuplicateAdapterError } from '../../chunk-2GMQCIJ2.js';
 
 // src/adapters/sheet/manifest.ts
 var SHEET_VARIANT = "sheet";
@@ -20,13 +21,16 @@ function maybeJson(value) {
 }
 function collectAssets(source) {
   const index = /* @__PURE__ */ new Map();
-  const list = isRecord(source) && Array.isArray(source.assets) ? source.assets : [];
+  const decoded = maybeJson(source);
+  const record = isRecord(decoded) ? decoded : null;
+  const look = record ? maybeJson(record.look) : null;
+  const list = record ? Array.isArray(record.assets) ? record.assets : isRecord(look) && Array.isArray(look.assets) ? look.assets : [] : [];
   for (const item of list) {
     if (!isRecord(item)) continue;
     const url = asString(item.url);
     if (!url) continue;
     const flags = isRecord(item.flags) ? item.flags : {};
-    const record = {
+    const record2 = {
       url,
       poster: asString(item.poster_url),
       mime: asString(item.mime),
@@ -34,7 +38,7 @@ function collectAssets(source) {
       stacked: flags.stacked === true ? true : flags.stacked === false ? false : null
     };
     for (const key of [asString(item.id), asString(item.content_sha256)]) {
-      if (key) index.set(key, record);
+      if (key) index.set(key, record2);
     }
   }
   return index;
@@ -155,7 +159,40 @@ function findEntriesDocument(source) {
     const sheetToken = asString(sheet.background_token) ?? backgroundToken;
     if (sheet.entries !== void 0) return { doc: sheet.entries, backgroundToken: sheetToken };
   }
+  const look = maybeJson(source.look);
+  if (isRecord(look)) {
+    if (look.entries !== void 0) return { doc: look.entries, backgroundToken };
+    const lookManifest = maybeJson(look.manifest);
+    if (isRecord(lookManifest)) {
+      const lookToken = asString(lookManifest.background_token) ?? backgroundToken;
+      if (lookManifest.entries !== void 0) {
+        return { doc: lookManifest.entries, backgroundToken: lookToken };
+      }
+    }
+  }
   return null;
+}
+function findViewsDocument(source) {
+  const doc = maybeJson(source);
+  if (!isRecord(doc)) return {};
+  if (doc.views !== void 0 || doc.anchors !== void 0) return doc;
+  const nested = maybeJson(doc.manifest);
+  if (isRecord(nested) && (nested.views !== void 0 || nested.anchors !== void 0)) {
+    return nested;
+  }
+  const sheet = maybeJson(doc.sheet);
+  if (isRecord(sheet) && (sheet.views !== void 0 || sheet.anchors !== void 0)) {
+    return sheet;
+  }
+  const look = maybeJson(doc.look);
+  if (isRecord(look)) {
+    if (look.views !== void 0 || look.anchors !== void 0) return look;
+    const lookManifest = maybeJson(look.manifest);
+    if (isRecord(lookManifest) && (lookManifest.views !== void 0 || lookManifest.anchors !== void 0)) {
+      return lookManifest;
+    }
+  }
+  return doc;
 }
 function parseSheetManifest(source) {
   const warnings = [];
@@ -174,11 +211,14 @@ function parseSheetManifest(source) {
     map.set(entry.key, entry);
   }
   const object = isRecord(doc) ? doc : {};
+  const look = maybeJson(object.look);
+  const viewsDoc = findViewsDocument(doc);
   return {
-    id: asString(object.id) ?? null,
-    libraryItemId: asString(object.library_item_id) ?? null,
+    id: asString(object.id) ?? asString(object.appearance_id) ?? null,
+    libraryItemId: asString(object.library_item_id) ?? (isRecord(look) ? asString(look.library_item_id) : null) ?? null,
     backgroundToken: found?.backgroundToken ?? null,
     entries: map,
+    views: resolveViewPresets(viewsDoc.views, viewsDoc.anchors),
     warnings,
     raw: source
   };
@@ -1555,6 +1595,22 @@ var SheetAdapter = class {
   /** The sheet has no mouth channel: clips carry their own baked animation. */
   setSpeaking(_viseme, _amplitude) {
     this.player.setSpeaking();
+  }
+  /**
+   * Views are **explicitly unsupported** on the sheet adapter: its media are
+   * HTML `<img>`/`<video>` layers positioned with `object-fit: cover` inside a
+   * DOM container, so there is no artboard coordinate space to anchor a
+   * normalised `center` on (the surface factory contracts carry no intrinsic
+   * media size or crop rect), and CSS-upscaling raster clips would only
+   * soften them. The stage still tracks/announces the view (state + telemetry)
+   * for every adapter alike; the sheet just cannot render it.
+   */
+  setView(_view, _options = {}) {
+    return {
+      ok: false,
+      code: "unsupported",
+      reason: "sheet surfaces are DOM <img>/<video> layers with object-fit: cover; no artboard coordinate space or intrinsic media geometry to anchor a view transform"
+    };
   }
   loadAppearance(manifest) {
     if (this.destroyed) return;

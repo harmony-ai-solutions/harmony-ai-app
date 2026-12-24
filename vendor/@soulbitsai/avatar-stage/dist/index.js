@@ -1,7 +1,11 @@
 import { normalizeViseme, isViseme } from './chunk-VYEDY5FL.js';
 export { CANONICAL_VISEMES, VISEME_ALIASES, VRM1_FALLBACK_OF_VISEME, VRM1_PRESET_OF_VISEME, VRM1_VISEME_PRESETS, VisemeOrderError, compositeVisemesLast, createMouthWriteGuard, envelopeFromLevels, envelopeStep, isViseme, normalizeViseme, rmsAmplitude, toVrm1Preset } from './chunk-VYEDY5FL.js';
-import { getAdapterFactory, resolveTransitionMs } from './chunk-OMGKHDDL.js';
-export { COMPOUND_KEY_SPLIT, DuplicateAdapterError, PLUGIN_KEY_PREFIX, STAGE_VARIANTS, TRANSITION_BUDGETS, TRANSITION_BUDGET_RANGE, bareKeyOf, getAdapterFactory, hasAdapter, listAdapterVariants, matchAvailableKey, parsePluginKey, pluginNamespacedKey, registerAdapter, resetAdapterRegistry, resolveTransitionMs, splitCompoundKey, unregisterAdapter } from './chunk-OMGKHDDL.js';
+import { VIEW_BODY_NAME, cloneViewPreset, VIEW_DEFAULTS, viewsEqual, VIEW_FACE_NAME, resolveViewTarget, VIEW_SCALE_LIMITS, VIEW_TRANSITION_MS, resolveViewPresets, pinchView, panViewBy, selectAutoView, startViewTransition, stepViewTransition } from './chunk-QGXB5WR5.js';
+export { COMPOUND_KEY_SPLIT, PLUGIN_KEY_PREFIX, VIEW_BODY_NAME, VIEW_DEFAULTS, VIEW_FACE_NAME, VIEW_HOLD_MS, VIEW_SCALE_LIMITS, VIEW_TRANSITION_MS, bareKeyOf, clampViewPreset, cloneViewPreset, easeInOutCubic, fitContentSize, lerpViewPreset, matchAvailableKey, panViewBy, parsePluginKey, parseViewPreset, parseViewPresets, pinchView, pluginNamespacedKey, resolveViewPresets, resolveViewTarget, sampleViewTransition, screenToViewPoint, selectAutoView, splitCompoundKey, startViewTransition, stepViewTransition, viewFitKind, viewFrameForAlign, viewPointToScreen, viewPresetsEqual, viewTransitionProgress, viewsEqual } from './chunk-QGXB5WR5.js';
+import { parseAppearanceDocument, documentLookId, documentRenderRefusal, documentLook } from './chunk-VC5MP2ZC.js';
+export { canRenderDocument, documentForm, documentLook, documentLookId, documentRenderRefusal, isAppearanceDocument, isResolvedLook, parseAppearanceDocument } from './chunk-VC5MP2ZC.js';
+import { getAdapterFactory, resolveTransitionMs } from './chunk-2GMQCIJ2.js';
+export { DuplicateAdapterError, STAGE_VARIANTS, TRANSITION_BUDGETS, TRANSITION_BUDGET_RANGE, getAdapterFactory, hasAdapter, listAdapterVariants, registerAdapter, resetAdapterRegistry, resolveTransitionMs, unregisterAdapter } from './chunk-2GMQCIJ2.js';
 
 // src/events.ts
 var BRIDGE_ENVELOPE_VERSION = 1;
@@ -27,7 +31,9 @@ var STAGE_LOCAL_EVENT_TYPE = {
   /** Host lip-sync path: one canonical viseme + amplitude for this frame. */
   HOST_VISEME: "host/viseme",
   /** Host audio playback lifecycle (playback start/end of the TTS utterance). */
-  HOST_PLAYBACK: "host/playback"
+  HOST_PLAYBACK: "host/playback",
+  /** Stage-local view selection: named preset / explicit geometry / gesture (0.2.0). */
+  VIEW_CHANGE: "view_change"
 };
 var STAGE_EVENT_TYPES = [
   ENGINE_EVENT_TYPE.AI_EXPRESSION_UPDATE,
@@ -46,7 +52,8 @@ var STAGE_EVENT_TYPES = [
   ENGINE_EVENT_TYPE.AVATAR_V1_PRESENCE_REJECTED,
   STAGE_LOCAL_EVENT_TYPE.SNAPSHOT,
   STAGE_LOCAL_EVENT_TYPE.HOST_VISEME,
-  STAGE_LOCAL_EVENT_TYPE.HOST_PLAYBACK
+  STAGE_LOCAL_EVENT_TYPE.HOST_PLAYBACK,
+  STAGE_LOCAL_EVENT_TYPE.VIEW_CHANGE
 ];
 function isStageEventType(value) {
   return typeof value === "string" && STAGE_EVENT_TYPES.includes(value);
@@ -92,7 +99,27 @@ function createInitialState(options = {}) {
     thinking: false,
     lastEventAt: null,
     warnings: [],
-    vocabulary: options.vocabulary ?? null
+    vocabulary: options.vocabulary ?? null,
+    view: initialViewState()
+  };
+}
+function initialViewState() {
+  return {
+    current: cloneViewPreset(VIEW_DEFAULTS.body),
+    target: cloneViewPreset(VIEW_DEFAULTS.body),
+    name: VIEW_BODY_NAME,
+    source: "default",
+    override: false
+  };
+}
+function setViewCurrent(state, current) {
+  if (viewsEqual(state.view.current, current)) return state;
+  return {
+    ...state,
+    view: {
+      ...state.view,
+      current: { center: [current.center[0], current.center[1]], scale: current.scale }
+    }
   };
 }
 function clampAmplitude(value) {
@@ -119,6 +146,7 @@ function parseKeyList(raw) {
   if (typeof raw !== "string" || raw.trim() === "") return [];
   try {
     const parsed = JSON.parse(raw);
+    if (parsed === null) return [];
     if (!Array.isArray(parsed)) return null;
     return parsed.filter((item) => typeof item === "string");
   } catch {
@@ -215,10 +243,13 @@ function reduce(state, event) {
         messageId: typeof payload.message_id === "string" && payload.message_id !== "" ? payload.message_id : state.expression.messageId
       };
       const nextStance = typeof payload.stance_key === "string" ? stance.key : state.stance;
+      const nextKey = resolved.key === "" ? state.expression.key : resolved.key;
+      const strongChange = nextKey !== state.expression.key && nextKey !== NEUTRAL_EXPRESSION_KEY;
       return {
         ...state,
         expression,
         stance: nextStance,
+        view: strongChange && state.view.override ? { ...state.view, override: false } : state.view,
         lastEventAt: at,
         warnings
       };
@@ -236,9 +267,11 @@ function reduce(state, event) {
         posterUrl: payload.preview.poster_url ?? null,
         generatedImageRef: payload.preview.generated_image_ref ?? null
       } : null;
+      const document = parseAppearanceDocument(payload);
+      const documentLookIdValue = document ? documentLookId(document) : null;
       const next = {
         bindingId: payload.binding_id ?? appearanceId,
-        libraryItemId: appearanceId,
+        libraryItemId: documentLookIdValue ?? appearanceId,
         label: state.appearance?.label ?? "",
         visibility: state.appearance?.visibility ?? "",
         expressionKeys: state.appearance?.expressionKeys ?? [],
@@ -263,6 +296,7 @@ function reduce(state, event) {
       if (!isSelfUtterance(state, payload.entity_id)) return { ...state, lastEventAt: at };
       const durationMs = speakingDurationMs(payload);
       const until = durationMs > 0 && at !== null ? at + durationMs : state.speaking.until;
+      const opensSpeaking = state.speaking.active !== true;
       return {
         ...state,
         speaking: {
@@ -272,6 +306,8 @@ function reduce(state, event) {
           startedAt: at,
           until
         },
+        // Speaking starting is an activity event: it ends a gesture override.
+        view: opensSpeaking && state.view.override ? { ...state.view, override: false } : state.view,
         lastEventAt: at
       };
     }
@@ -333,9 +369,11 @@ function reduce(state, event) {
       if (active) {
         const durationMs = event.payload?.duration_ms;
         const until = typeof durationMs === "number" && Number.isFinite(durationMs) && durationMs > 0 && at !== null ? at + durationMs : state.speaking.until;
+        const opensSpeaking = state.speaking.active !== true;
         return {
           ...state,
           speaking: { ...state.speaking, active: true, startedAt: at, until },
+          view: opensSpeaking && state.view.override ? { ...state.view, override: false } : state.view,
           lastEventAt: at
         };
       }
@@ -345,6 +383,8 @@ function reduce(state, event) {
         lastEventAt: at
       };
     }
+    case STAGE_LOCAL_EVENT_TYPE.VIEW_CHANGE:
+      return applyViewChange(state, event.payload, at);
     default: {
       return state;
     }
@@ -354,6 +394,60 @@ function reduceAll(state, events) {
   let next = state;
   for (const event of events) next = reduce(next, event);
   return next;
+}
+function applyViewChange(state, payload, at) {
+  if (!payload || payload.view === void 0) {
+    return { ...state, lastEventAt: at };
+  }
+  if (payload.view === null || payload.view === "") {
+    return {
+      ...state,
+      view: {
+        current: state.view.current,
+        target: cloneViewPreset(VIEW_DEFAULTS.body),
+        name: VIEW_BODY_NAME,
+        source: "default",
+        override: false
+      },
+      lastEventAt: at
+    };
+  }
+  const source = payload.source === "default" || payload.source === "auto" || payload.source === "gesture" || payload.source === "host" ? payload.source : "host";
+  const override = typeof payload.override === "boolean" ? payload.override : source !== "auto" && source !== "default";
+  if (typeof payload.view === "string") {
+    const name = payload.view.trim();
+    const builtin = name === VIEW_BODY_NAME ? VIEW_DEFAULTS.body : name === VIEW_FACE_NAME ? VIEW_DEFAULTS.face : void 0;
+    if (!builtin) {
+      return warn(state, "unknown_view", name, at);
+    }
+    return {
+      ...state,
+      view: {
+        current: state.view.current,
+        target: cloneViewPreset(builtin),
+        name,
+        source,
+        override
+      },
+      lastEventAt: at
+    };
+  }
+  const resolved = resolveViewTarget({}, payload.view);
+  if (!resolved) {
+    return warn(state, "invalid_view", null, at);
+  }
+  const recordedName = typeof payload.name === "string" && payload.name.trim() !== "" ? payload.name.trim() : null;
+  return {
+    ...state,
+    view: {
+      current: state.view.current,
+      target: resolved,
+      name: recordedName,
+      source,
+      override
+    },
+    lastEventAt: at
+  };
 }
 function warn(state, code, detail, at) {
   return {
@@ -511,6 +605,275 @@ function createVisemeClassifier(tuning) {
   };
 }
 
+// src/gestures.ts
+function attachViewGestures(element, stage, options = {}) {
+  const faceView = options.faceView ?? VIEW_FACE_NAME;
+  const bodyView = options.bodyView ?? VIEW_BODY_NAME;
+  const maxScale = typeof options.maxScale === "number" && Number.isFinite(options.maxScale) && options.maxScale >= 1 ? options.maxScale : VIEW_SCALE_LIMITS.max;
+  const transitionMs = typeof options.transitionMs === "number" && Number.isFinite(options.transitionMs) ? Math.max(0, options.transitionMs) : VIEW_TRANSITION_MS;
+  const clock = options.now ?? (() => Date.now());
+  const doubleTapMs = options.doubleTapMs ?? 300;
+  const doubleTapDistancePx = options.doubleTapDistancePx ?? 32;
+  const tapSlopPx = options.tapSlopPx ?? 10;
+  const pointers = /* @__PURE__ */ new Map();
+  let mode = "none";
+  let activeView = null;
+  let panStart = null;
+  let pinchStart = null;
+  let lastTap = null;
+  let sequenceMultiTouch = false;
+  let destroyed = false;
+  const previousTouchAction = element.style?.touchAction;
+  const currentView = () => {
+    const state = stage.getState();
+    return cloneViewPreset(state.view.current);
+  };
+  const rectOf = () => {
+    const fromElement = element.getBoundingClientRect?.();
+    if (fromElement && fromElement.width > 0 && fromElement.height > 0) {
+      return {
+        left: fromElement.left,
+        top: fromElement.top,
+        width: fromElement.width,
+        height: fromElement.height
+      };
+    }
+    const width = typeof element.clientWidth === "number" && element.clientWidth > 0 ? element.clientWidth : typeof element.width === "number" && element.width > 0 ? element.width : 0;
+    const height = typeof element.clientHeight === "number" && element.clientHeight > 0 ? element.clientHeight : typeof element.height === "number" && element.height > 0 ? element.height : 0;
+    return { left: 0, top: 0, width, height };
+  };
+  const metricsFor = (rect) => {
+    const supplied = options.getMetrics?.() ?? stage.adapter?.getViewMetrics?.() ?? null;
+    if (supplied && supplied.viewport.width > 0 && supplied.viewport.height > 0 && supplied.content.width > 0 && supplied.content.height > 0) {
+      return supplied;
+    }
+    const width = rect.width > 0 ? rect.width : 1;
+    const height = rect.height > 0 ? rect.height : 1;
+    const aspect = options.artboardAspect;
+    if (typeof aspect === "number" && Number.isFinite(aspect) && aspect > 0) {
+      const fitsWidth = width / height <= aspect;
+      const content = fitsWidth ? { width, height: width / aspect } : { width: height * aspect, height };
+      return { viewport: { width, height }, content };
+    }
+    return { viewport: { width, height }, content: { width, height } };
+  };
+  const toMetricsPoint = (clientX, clientY, rect, metrics) => {
+    const localX = clientX - rect.left;
+    const localY = clientY - rect.top;
+    const scaleX = rect.width > 0 ? metrics.viewport.width / rect.width : 1;
+    const scaleY = rect.height > 0 ? metrics.viewport.height / rect.height : 1;
+    return [localX * scaleX, localY * scaleY];
+  };
+  const dispatchView = (view, durationMs, name) => {
+    if (destroyed) return;
+    const payload = typeof view === "string" ? { view, name: name ?? null, source: "gesture", override: true, durationMs } : {
+      view: cloneViewPreset(view),
+      name: name ?? null,
+      source: "gesture",
+      override: true,
+      durationMs
+    };
+    try {
+      stage.dispatch({ type: "view_change", payload, t: clock() });
+    } catch {
+    }
+  };
+  const pointerId = (event) => typeof event.pointerId === "number" ? event.pointerId : 0;
+  const beginGesture = () => {
+    activeView = currentView();
+  };
+  const centroidAndDistance = (ids, rect, metrics) => {
+    const a = pointers.get(ids[0]);
+    const b = pointers.get(ids[1]);
+    if (!a || !b) return { centroid: [0, 0], distance: 0 };
+    const pa = toMetricsPoint(a.x, a.y, rect, metrics);
+    const pb = toMetricsPoint(b.x, b.y, rect, metrics);
+    return {
+      centroid: [(pa[0] + pb[0]) / 2, (pa[1] + pb[1]) / 2],
+      distance: Math.hypot(pb[0] - pa[0], pb[1] - pa[1])
+    };
+  };
+  const startPinch = () => {
+    const entries = [...pointers.values()];
+    const ids = [entries[0].id, entries[1].id];
+    const rect = rectOf();
+    const metrics = metricsFor(rect);
+    const start = centroidAndDistance(ids, rect, metrics);
+    if (!activeView) beginGesture();
+    pinchStart = {
+      ids,
+      view: cloneViewPreset(activeView),
+      centroid: start.centroid,
+      distance: start.distance
+    };
+    mode = "pinch";
+    sequenceMultiTouch = true;
+  };
+  const onPointerDown = (event) => {
+    if (destroyed) return;
+    event.preventDefault?.();
+    const id = pointerId(event);
+    if (!pointers.has(id)) {
+      pointers.set(id, {
+        id,
+        x: event.clientX,
+        y: event.clientY,
+        startX: event.clientX,
+        startY: event.clientY,
+        moved: false
+      });
+      try {
+        element.setPointerCapture?.(id);
+      } catch {
+      }
+    }
+    if (pointers.size === 1) {
+      sequenceMultiTouch = false;
+      beginGesture();
+      panStart = { view: cloneViewPreset(activeView), x: event.clientX, y: event.clientY };
+      mode = "pan";
+      pinchStart = null;
+    } else if (pointers.size === 2) {
+      startPinch();
+    }
+  };
+  const onPointerMove = (event) => {
+    if (destroyed) return;
+    event.preventDefault?.();
+    const id = pointerId(event);
+    const record = pointers.get(id);
+    if (!record) return;
+    record.x = event.clientX;
+    record.y = event.clientY;
+    if (Math.hypot(record.x - record.startX, record.y - record.startY) > tapSlopPx) {
+      record.moved = true;
+    }
+    if (mode === "pinch" && pinchStart && pointers.size >= 2) {
+      const rect = rectOf();
+      const metrics = metricsFor(rect);
+      if (!pointers.has(pinchStart.ids[0]) || !pointers.has(pinchStart.ids[1])) {
+        startPinch();
+        return;
+      }
+      const current = centroidAndDistance(pinchStart.ids, rect, metrics);
+      const next = pinchView(
+        pinchStart.view,
+        pinchStart.centroid,
+        pinchStart.distance,
+        current.centroid,
+        current.distance,
+        metrics.content,
+        metrics.viewport,
+        { maxScale }
+      );
+      activeView = next;
+      dispatchView(next, 0, null);
+      return;
+    }
+    if (mode === "pan" && panStart && activeView) {
+      if (panStart.view.scale <= 1 + 1e-3) return;
+      const rect = rectOf();
+      const metrics = metricsFor(rect);
+      const dx = event.clientX - panStart.x;
+      const dy = event.clientY - panStart.y;
+      const scaleX = rect.width > 0 ? metrics.viewport.width / rect.width : 1;
+      const scaleY = rect.height > 0 ? metrics.viewport.height / rect.height : 1;
+      const next = panViewBy(panStart.view, dx * scaleX, dy * scaleY, metrics.content, {
+        maxScale
+      });
+      activeView = next;
+      dispatchView(next, 0, null);
+    }
+  };
+  const toggleView = () => {
+    const state = stage.getState();
+    const next = state.view.name === faceView ? bodyView : faceView;
+    activeView = null;
+    dispatchView(next, transitionMs, next);
+  };
+  const onPointerEnd = (event, cancelled) => {
+    if (destroyed) return;
+    const id = pointerId(event);
+    const record = pointers.get(id);
+    if (!record) return;
+    const isTap = !cancelled && !record.moved && !sequenceMultiTouch && pointers.size === 1;
+    pointers.delete(id);
+    try {
+      element.releasePointerCapture?.(id);
+    } catch {
+    }
+    if (isTap) {
+      const at = clock();
+      const x = typeof event.clientX === "number" ? event.clientX : record.x;
+      const y = typeof event.clientY === "number" ? event.clientY : record.y;
+      if (lastTap && at - lastTap.at >= 0 && at - lastTap.at <= doubleTapMs && Math.hypot(x - lastTap.x, y - lastTap.y) <= doubleTapDistancePx) {
+        lastTap = null;
+        toggleView();
+        pointers.clear();
+        mode = "none";
+        panStart = null;
+        pinchStart = null;
+        return;
+      }
+      lastTap = { at, x, y };
+    } else {
+      lastTap = null;
+    }
+    if (pointers.size === 0) {
+      mode = "none";
+      panStart = null;
+      pinchStart = null;
+    } else if (pointers.size === 1) {
+      const remaining = [...pointers.values()][0];
+      pinchStart = null;
+      beginGesture();
+      panStart = { view: cloneViewPreset(activeView), x: remaining.x, y: remaining.y };
+      mode = "pan";
+    }
+  };
+  const onPointerUp = (event) => {
+    onPointerEnd(event, false);
+  };
+  const onPointerCancel = (event) => {
+    onPointerEnd(event, true);
+  };
+  const onTouchMove = (event) => {
+    event.preventDefault?.();
+  };
+  if (element.style) {
+    element.style.touchAction = "none";
+  }
+  const listenerOptions = { passive: false };
+  element.addEventListener("pointerdown", onPointerDown, listenerOptions);
+  element.addEventListener("pointermove", onPointerMove, listenerOptions);
+  element.addEventListener("pointerup", onPointerUp, listenerOptions);
+  element.addEventListener("pointercancel", onPointerCancel, listenerOptions);
+  element.addEventListener("touchmove", onTouchMove, listenerOptions);
+  return {
+    destroy() {
+      if (destroyed) return;
+      destroyed = true;
+      element.removeEventListener("pointerdown", onPointerDown, listenerOptions);
+      element.removeEventListener("pointermove", onPointerMove, listenerOptions);
+      element.removeEventListener("pointerup", onPointerUp, listenerOptions);
+      element.removeEventListener("pointercancel", onPointerCancel, listenerOptions);
+      element.removeEventListener("touchmove", onTouchMove, listenerOptions);
+      if (element.style) {
+        element.style.touchAction = previousTouchAction ?? "";
+      }
+      pointers.clear();
+      mode = "none";
+      panStart = null;
+      pinchStart = null;
+      activeView = null;
+      lastTap = null;
+    },
+    isActive() {
+      return mode !== "none";
+    }
+  };
+}
+
 // src/bridge.ts
 var BRIDGE_MESSAGE_TYPE = {
   /** host -> stage: one stage/engine event. */
@@ -573,7 +936,20 @@ function toWireState(state) {
     listening: state.listening,
     thinking: state.thinking,
     last_event_at: state.lastEventAt,
-    warnings: state.warnings.length
+    warnings: state.warnings.length,
+    view: {
+      current: {
+        center: [state.view.current.center[0], state.view.current.center[1]],
+        scale: state.view.current.scale
+      },
+      target: {
+        center: [state.view.target.center[0], state.view.target.center[1]],
+        scale: state.view.target.scale
+      },
+      name: state.view.name,
+      source: state.view.source,
+      override: state.view.override
+    }
   };
 }
 var BRIDGE_CHANNEL = {
@@ -593,6 +969,8 @@ function channelOf(envelope) {
       case "AI_EXPRESSION_UPDATE":
       case "EXPRESSION_SET":
         return BRIDGE_CHANNEL.EXPRESSION;
+      case STAGE_LOCAL_EVENT_TYPE.VIEW_CHANGE:
+        return BRIDGE_CHANNEL.STATE;
       default:
         return BRIDGE_CHANNEL.STATE;
     }
@@ -769,6 +1147,22 @@ function defaultFrameScheduler() {
     return () => globalObject.clearTimeout?.(handle);
   };
 }
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function maybeJsonObject(value) {
+  if (typeof value === "string") {
+    const text = value.trim();
+    if (text === "" || text[0] !== "{") return null;
+    try {
+      const parsed = JSON.parse(text);
+      return isRecord(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  return isRecord(value) ? value : null;
+}
 function validateManifest(raw, variant) {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     throw new StageError("manifest_invalid", "manifest must be a JSON object");
@@ -788,6 +1182,63 @@ function validateManifest(raw, variant) {
     );
   }
   return manifest;
+}
+function looksLikeDocument(raw) {
+  const record = maybeJsonObject(raw);
+  if (!record) return false;
+  return "appearance_id" in record || "look" in record || "body" in record || "garments" in record || "outfit_id" in record;
+}
+function documentVariantOf(document) {
+  const look = documentLook(document);
+  return typeof look?.variant === "string" ? look.variant.trim() : "";
+}
+function legacyLookId(manifest) {
+  const raw = manifest.library_item_id;
+  return typeof raw === "string" && raw.trim() !== "" ? raw.trim() : null;
+}
+function documentViewSource(document) {
+  const look = documentLook(document);
+  const authored = look ? maybeJsonObject(look.manifest) : null;
+  return { views: authored?.views, anchors: authored?.anchors };
+}
+function validatedDocument(document, raw, variant) {
+  const viewSource = documentViewSource(document);
+  return {
+    // "The adapter receives the document itself": an object input is passed
+    // through untouched; a JSON-string document is decoded first.
+    input: isRecord(raw) ? raw : document,
+    variant,
+    lookId: documentLookId(document),
+    views: viewSource.views,
+    anchors: viewSource.anchors
+  };
+}
+function validateAppearanceInput(raw, requestedVariant) {
+  const document = parseAppearanceDocument(raw);
+  if (document) {
+    const documentVariant = documentVariantOf(document);
+    const wanted = requestedVariant.trim();
+    const chosen = wanted !== "" ? wanted : documentVariant;
+    if (chosen === "") {
+      throw new StageError("manifest_invalid", "appearance document look has no variant");
+    }
+    const refusal = documentRenderRefusal(document, chosen);
+    if (refusal !== null) {
+      throw new StageError("document_unsupported", refusal);
+    }
+    return validatedDocument(document, raw, chosen);
+  }
+  if (looksLikeDocument(raw)) {
+    throw new StageError("manifest_invalid", "appearance document is invalid");
+  }
+  const manifest = validateManifest(raw, requestedVariant);
+  return {
+    input: manifest,
+    variant: manifest.variant,
+    lookId: legacyLookId(manifest),
+    views: manifest.views,
+    anchors: manifest.anchors
+  };
 }
 async function fetchManifest(url, variant, fetchImpl) {
   const fetchFn = fetchImpl ?? globalThis.fetch;
@@ -815,10 +1266,17 @@ async function fetchManifest(url, variant, fetchImpl) {
   } catch (cause) {
     throw new StageError("manifest_invalid", "manifest body is not valid JSON", { cause });
   }
-  return validateManifest(body, variant);
+  return validateAppearanceInput(body, variant);
 }
 async function createStage(options) {
-  const variant = options.variant?.trim() ?? "";
+  const requestedVariant = options.variant?.trim() ?? "";
+  let initial = null;
+  if (options.manifest !== void 0) {
+    initial = validateAppearanceInput(options.manifest, requestedVariant);
+  } else if (options.manifestUrl) {
+    initial = await fetchManifest(options.manifestUrl, requestedVariant, options.fetchImpl);
+  }
+  const variant = initial ? initial.variant : requestedVariant;
   if (variant === "") {
     throw new StageError("adapter_not_registered", "stage variant is required");
   }
@@ -830,15 +1288,26 @@ async function createStage(options) {
   const transitionMs = options.transitionMs ?? resolveTransitionMs(options.transitionBudget ?? "desktop", {
     reducedMotion: options.reducedMotion
   });
+  const autoZoomEnabled = options.autoZoom !== false;
+  const autoZoomOptions = typeof options.autoZoom === "object" && options.autoZoom !== null ? options.autoZoom : {};
+  const viewTransitionMs = options.reducedMotion === true ? 0 : typeof options.viewTransitionMs === "number" && Number.isFinite(options.viewTransitionMs) ? Math.max(0, options.viewTransitionMs) : VIEW_TRANSITION_MS;
+  const autoTransitionMs = typeof autoZoomOptions.transitionMs === "number" && Number.isFinite(autoZoomOptions.transitionMs) ? Math.max(0, autoZoomOptions.transitionMs) : viewTransitionMs;
   let state = options.initialState ?? createInitialState();
   let rendered = state;
   let queue = [];
   let warningCount = 0;
   let manifest = null;
+  let mountedLookId = null;
   let destroyed = false;
   let running = false;
   let cancelFrame = null;
   let lastTickAt = null;
+  let viewPresets = resolveViewPresets();
+  let viewTransition = null;
+  let adapterViewTarget = cloneViewPreset(state.view.target);
+  let viewActivityAt = null;
+  let trackedSpeaking = state.speaking.active;
+  let trackedExpressionKey = state.expression.key;
   const adapter = factory({
     target: options.canvas,
     transitionMs,
@@ -859,18 +1328,58 @@ async function createStage(options) {
       if (warning) options.onWarning(warning);
     }
   };
-  const confirmManifest = (next) => validateManifest(next, variant);
+  const confirmInput = (next) => {
+    const document = parseAppearanceDocument(next);
+    if (document) {
+      const refusal = documentRenderRefusal(document, variant);
+      if (refusal !== null) {
+        throw new StageError("document_unsupported", refusal);
+      }
+      return validatedDocument(document, next, variant);
+    }
+    if (looksLikeDocument(next)) {
+      throw new StageError("manifest_invalid", "appearance document is invalid");
+    }
+    const validated = validateManifest(next, variant);
+    return {
+      input: validated,
+      variant,
+      lookId: legacyLookId(validated),
+      views: validated.views,
+      anchors: validated.anchors
+    };
+  };
   const loadAppearance = async (next) => {
     if (destroyed) throw new StageError("destroyed", "stage was destroyed");
-    const validated = confirmManifest(next);
-    await adapter.loadAppearance(validated);
-    manifest = validated;
+    const validated = confirmInput(next);
+    await adapter.loadAppearance(validated.input);
+    manifest = validated.input;
+    mountedLookId = validated.lookId;
+    viewPresets = resolveViewPresets(validated.views, validated.anchors);
+    const resolvedName = state.view.name;
+    const nextName = resolvedName ? viewPresets[resolvedName] ? resolvedName : "body" : null;
+    const nextTarget = resolvedName ? cloneViewPreset(
+      (nextName ? viewPresets[nextName] : void 0) ?? viewPresets.body
+    ) : state.view.target;
+    if (nextName !== state.view.name || !viewsEqual(nextTarget, state.view.target)) {
+      state = reduce(state, {
+        type: STAGE_LOCAL_EVENT_TYPE.VIEW_CHANGE,
+        payload: {
+          view: nextTarget,
+          name: nextName,
+          source: state.view.source,
+          override: state.view.override,
+          durationMs: 0
+        },
+        t: clock()
+      });
+      viewTransition = null;
+      adapterViewTarget = cloneViewPreset(state.view.target);
+      adapter.setView(cloneViewPreset(state.view.target), { durationMs: 0 });
+    }
   };
-  if (options.manifest) {
-    await loadAppearance(options.manifest);
-  } else if (options.manifestUrl) {
-    const fetched = await fetchManifest(options.manifestUrl, variant, options.fetchImpl);
-    await loadAppearance(fetched);
+  if (initial) {
+    await loadAppearance(initial.input);
   }
   if (options.canvas) {
     try {
@@ -879,6 +1388,22 @@ async function createStage(options) {
       throw new StageError("mount_failed", "adapter failed to mount", { cause });
     }
   }
+  const resolveQueuedViewEvent = (event) => {
+    if (event.type !== STAGE_LOCAL_EVENT_TYPE.VIEW_CHANGE) return event;
+    const payload = event.payload;
+    if (!payload || typeof payload.view !== "string") return event;
+    const name = payload.view.trim();
+    const preset = viewPresets[name];
+    if (!preset) return event;
+    return {
+      ...event,
+      payload: {
+        ...payload,
+        view: cloneViewPreset(preset),
+        name: payload.name === void 0 ? name : payload.name
+      }
+    };
+  };
   const tick = (nowMs) => {
     if (destroyed) throw new StageError("destroyed", "stage was destroyed");
     const now = nowMs ?? clock();
@@ -891,13 +1416,84 @@ async function createStage(options) {
         t: now
       });
     }
+    let lastViewDuration;
     if (queue.length > 0) {
       const events = queue;
       queue = [];
       let next = state;
-      for (const event of events) next = reduce(next, event);
+      for (const event of events) {
+        if (event.type === STAGE_LOCAL_EVENT_TYPE.VIEW_CHANGE) {
+          const hint = event.payload?.durationMs;
+          lastViewDuration = typeof hint === "number" && Number.isFinite(hint) ? Math.max(0, hint) : void 0;
+          next = reduce(next, resolveQueuedViewEvent(event));
+        } else {
+          next = reduce(next, event);
+        }
+      }
       state = next;
       surfaceWarnings();
+    }
+    let viewDuration = lastViewDuration ?? viewTransitionMs;
+    if (autoZoomEnabled) {
+      const speakingOpen = state.speaking.active && !trackedSpeaking;
+      const speakingClosed = !state.speaking.active && trackedSpeaking;
+      const keyChanged = state.expression.key !== trackedExpressionKey;
+      const neutralKey = autoZoomOptions.neutralKey ?? NEUTRAL_EXPRESSION_KEY;
+      const keyNow = state.expression.key.trim();
+      const strongReaction = keyChanged && keyNow !== "" && keyNow !== neutralKey;
+      if (speakingOpen || speakingClosed || strongReaction) {
+        viewActivityAt = now;
+      }
+      const decision = selectAutoView(
+        {
+          speaking: state.speaking.active,
+          expressionKey: state.expression.key,
+          expressionChanged: keyChanged,
+          lastActivityAt: viewActivityAt,
+          now,
+          override: state.view.override
+        },
+        autoZoomOptions
+      );
+      if (decision.view) {
+        const preset = viewPresets[decision.view];
+        if (preset && (state.view.name !== decision.view || !viewsEqual(state.view.target, preset))) {
+          state = reduce(state, {
+            type: STAGE_LOCAL_EVENT_TYPE.VIEW_CHANGE,
+            payload: {
+              view: cloneViewPreset(preset),
+              name: decision.view,
+              source: "auto",
+              durationMs: autoTransitionMs
+            },
+            t: now
+          });
+          viewDuration = autoTransitionMs;
+        }
+      }
+    }
+    trackedSpeaking = state.speaking.active;
+    trackedExpressionKey = state.expression.key;
+    if (!viewsEqual(state.view.target, adapterViewTarget)) {
+      const durationMs = Math.max(0, viewDuration);
+      try {
+        adapter.setView(cloneViewPreset(state.view.target), { durationMs });
+      } catch {
+      }
+      adapterViewTarget = cloneViewPreset(state.view.target);
+      if (durationMs <= 0 || viewsEqual(state.view.current, state.view.target)) {
+        viewTransition = null;
+        state = setViewCurrent(state, state.view.target);
+      } else {
+        viewTransition = startViewTransition(state.view.current, state.view.target, durationMs);
+        const stepped = stepViewTransition(viewTransition, dt);
+        viewTransition = stepped.transition;
+        if (stepped.view) state = setViewCurrent(state, stepped.view);
+      }
+    } else if (viewTransition) {
+      const stepped = stepViewTransition(viewTransition, dt);
+      viewTransition = stepped.transition;
+      if (stepped.view) state = setViewCurrent(state, stepped.view);
     }
     const previous = rendered;
     if (state !== previous) {
@@ -988,16 +1584,38 @@ async function createStage(options) {
     loadAppearance,
     loadAppearanceUrl: async (url) => {
       const fetched = await fetchManifest(url, variant, options.fetchImpl);
-      await loadAppearance(fetched);
-      return fetched;
+      await loadAppearance(fetched.input);
+      return fetched.input;
     },
     getManifest: () => manifest,
+    getMountedLookId: () => mountedLookId,
+    setView: (view, viewOptions = {}) => {
+      const payload = {
+        view,
+        source: viewOptions.source ?? "host"
+      };
+      if (viewOptions.durationMs !== void 0) payload.durationMs = viewOptions.durationMs;
+      if (viewOptions.override !== void 0) payload.override = viewOptions.override;
+      emit({
+        type: STAGE_LOCAL_EVENT_TYPE.VIEW_CHANGE,
+        payload,
+        t: clock()
+      });
+    },
+    getViews: () => {
+      const copy = {};
+      for (const [name, preset] of Object.entries(viewPresets)) {
+        copy[name] = cloneViewPreset(preset);
+      }
+      return copy;
+    },
     destroy: () => {
       if (destroyed) return;
       destroyed = true;
       stop();
       adapter.destroy();
       queue = [];
+      viewTransition = null;
     }
   };
   if (options.autoStart === true) start();
@@ -1089,6 +1707,6 @@ function capabilityFlagsForMode(mode) {
   return CAPABILITY_FLAGS.filter((flag) => flag.modes.includes(mode));
 }
 
-export { BRIDGE_CHANNEL, BRIDGE_ENVELOPE_VERSION, BRIDGE_MESSAGE_TYPE, CAPABILITY_FLAGS, CAPABILITY_FLAG_IDS, DEFAULT_BRIDGE_INTERVAL_MS, DEFAULT_STAGE_MODE, ENGINE_EVENT_TYPE, MODE_SWITCHER_CONTEXTS, NEUTRAL_EXPRESSION_KEY, SILENCE_VISEME, STAGE_EVENT_TYPES, STAGE_LOCAL_EVENT_TYPE, STAGE_MODES, STAGE_MODE_ENTRIES, STAGE_TRANSITION_ACTIONS, StageError, VISEME_CLASSIFIER_TUNING, applySnapshot, capabilityFlagsForMode, channelOf, classifyViseme, createBridgeBatcher, createHostClock, createInitialState, createStage, createVisemeClassifier, decodeEnvelope, defaultFrameScheduler, encodeEnvelope, fromEngineEvent, getCapabilityFlag, hostClockHandshake, isCapabilityFlag, isStageEvent, isStageEventType, isStageMode, parseKeyList, reduce, reduceAll, requiresStageInstance, resolveModeSwitcher, resolveStageMode, resolveStageModeDetailed, stageTransitionAction, toWireState };
+export { BRIDGE_CHANNEL, BRIDGE_ENVELOPE_VERSION, BRIDGE_MESSAGE_TYPE, CAPABILITY_FLAGS, CAPABILITY_FLAG_IDS, DEFAULT_BRIDGE_INTERVAL_MS, DEFAULT_STAGE_MODE, ENGINE_EVENT_TYPE, MODE_SWITCHER_CONTEXTS, NEUTRAL_EXPRESSION_KEY, SILENCE_VISEME, STAGE_EVENT_TYPES, STAGE_LOCAL_EVENT_TYPE, STAGE_MODES, STAGE_MODE_ENTRIES, STAGE_TRANSITION_ACTIONS, StageError, VISEME_CLASSIFIER_TUNING, applySnapshot, attachViewGestures, capabilityFlagsForMode, channelOf, classifyViseme, createBridgeBatcher, createHostClock, createInitialState, createStage, createVisemeClassifier, decodeEnvelope, defaultFrameScheduler, encodeEnvelope, fromEngineEvent, getCapabilityFlag, hostClockHandshake, isCapabilityFlag, isStageEvent, isStageEventType, isStageMode, parseKeyList, reduce, reduceAll, requiresStageInstance, resolveModeSwitcher, resolveStageMode, resolveStageModeDetailed, setViewCurrent, stageTransitionAction, toWireState };
 //# sourceMappingURL=index.js.map
 //# sourceMappingURL=index.js.map

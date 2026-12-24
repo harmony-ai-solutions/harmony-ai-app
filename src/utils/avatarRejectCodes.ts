@@ -31,6 +31,56 @@ export const AVATAR_REJECT_REASON_CODES: readonly string[] = Object.freeze([
 
 const REJECT_CODE_SET = new Set<string>(AVATAR_REJECT_REASON_CODES);
 
+/**
+ * Exact bundle-specific messages (AvatarBundleSpec §11) plus the other typed
+ * rejection codes the bundle/set/card routes answer.
+ */
+export const AVATAR_BUNDLE_UNSUPPORTED_FORMAT_MESSAGE =
+  'This bundle needs a newer app version';
+export const AVATAR_NSFW_GATE_MISSING_MESSAGE =
+  'This set contains outfits that need the content gate, which this version does not have yet';
+
+/** Engine bundle/set/card codes that have a dedicated app message. */
+export const AVATAR_BUNDLE_ERROR_MESSAGE_KEYS: Readonly<
+  Record<string, string>
+> = Object.freeze({
+  unsupported_format_version: 'bundle.errors.unsupported_format_version',
+  nsfw_gate_missing: 'bundle.errors.nsfw_gate_missing',
+  not_a_design: 'bundle.errors.not_a_design',
+  ambiguous_item: 'bundle.errors.ambiguous_item',
+  item_in_set: 'bundle.errors.item_in_set',
+  invalid_manifest: 'bundle.errors.invalid_manifest',
+  no_card: 'bundle.errors.no_card',
+  no_profile: 'bundle.errors.no_profile',
+  invalid_card: 'bundle.errors.invalid_card',
+});
+
+const BUNDLE_CODE_SET = new Set<string>(
+  Object.keys(AVATAR_BUNDLE_ERROR_MESSAGE_KEYS),
+);
+
+/** True when `code` is one of the bundle/set/card rejection codes. */
+export function isBundleRejectCode(code: unknown): boolean {
+  return typeof code === 'string' && BUNDLE_CODE_SET.has(code.trim());
+}
+
+/** i18n key for a bundle-specific error code, or `null` for other codes. */
+export function avatarBundleErrorKey(errorOrCode: unknown): string | null {
+  const code = isAvatarClientError(errorOrCode)
+    ? String(errorOrCode.code)
+    : typeof errorOrCode === 'object' &&
+        errorOrCode !== null &&
+        typeof (errorOrCode as Record<string, unknown>).code === 'string'
+      ? ((errorOrCode as Record<string, unknown>).code as string).trim()
+      : typeof errorOrCode === 'string'
+        ? errorOrCode.trim()
+        : '';
+  const trimmed = code.trim();
+  return trimmed !== ''
+    ? (AVATAR_BUNDLE_ERROR_MESSAGE_KEYS[trimmed] ?? null)
+    : null;
+}
+
 /** Client-side HTTP-class codes that can replace a missing typed code. */
 export const AVATAR_HTTP_ERROR_CODES: readonly HttpErrorCode[] = Object.freeze([
   'bad_request',
@@ -85,7 +135,10 @@ export interface ImportFileFailure {
  */
 export interface ImportFailure {
   code: string;
+  /** True for any typed engine rejection (asset or bundle/set/card code). */
   typed: boolean;
+  /** i18n key for a bundle-specific code, or `null`. */
+  codeKey: string | null;
   /** The engine's `error` text, when it sent one. */
   reason: string;
   status: number | null;
@@ -122,9 +175,11 @@ export function normalizeImportFailure(error: unknown): ImportFailure {
           : [],
       };
     });
+    const codeKey = avatarBundleErrorKey(error.code);
     return {
       code: error.code,
-      typed: isRejectReasonCode(error.code),
+      typed: isRejectReasonCode(error.code) || codeKey !== null,
+      codeKey,
       reason: typeof error.reason === 'string' ? error.reason : '',
       status: typeof error.status === 'number' ? error.status : null,
       results,
@@ -143,9 +198,11 @@ export function normalizeImportFailure(error: unknown): ImportFailure {
       : 'network_error';
   const reason =
     typeof record.message === 'string' ? record.message : String(error ?? '');
+  const codeKey = avatarBundleErrorKey(code);
   return {
     code,
-    typed: isRejectReasonCode(code),
+    typed: isRejectReasonCode(code) || codeKey !== null,
+    codeKey,
     reason,
     status: typeof record.status === 'number' ? record.status : null,
     results: [],
@@ -170,6 +227,13 @@ export function failureReasonCodes(
   }
   if (out.length === 0 && failure?.typed) out.push(failure.code);
   return out;
+}
+
+/** Human message for one engine rejection/bundle code, or `null`. */
+export function rejectCodeMessageKey(code: unknown): string | null {
+  const typed = rejectReasonKey(code);
+  if (typed) return typed;
+  return avatarBundleErrorKey(code);
 }
 
 /** True when at least one file in the failure was usable (a mixed import). */

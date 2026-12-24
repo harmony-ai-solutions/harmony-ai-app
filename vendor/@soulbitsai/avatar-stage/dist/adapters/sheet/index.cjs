@@ -60,9 +60,98 @@ function splitCompoundKey(key) {
   return key.split(COMPOUND_KEY_SPLIT).filter((part) => part !== "");
 }
 
+// src/view.ts
+var VIEW_DEFAULTS = {
+  body: { center: [0.5, 0.5], scale: 1 },
+  face: { center: [0.5, 0.22], scale: 2 }
+};
+var VIEW_SCALE_LIMITS = { min: 1};
+var VIEW_BODY_NAME = "body";
+var VIEW_FACE_NAME = "face";
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function clamp(value, min, max) {
+  return value < min ? min : value > max ? max : value;
+}
+function cloneViewPreset(view) {
+  return { center: [view.center[0], view.center[1]], scale: view.scale };
+}
+function parseViewPreset(raw) {
+  if (!isRecord(raw)) return null;
+  const center = raw.center;
+  if (!Array.isArray(center) || center.length < 2) return null;
+  const x = center[0];
+  const y = center[1];
+  const scale = raw.scale;
+  if (typeof x !== "number" || !Number.isFinite(x) || typeof y !== "number" || !Number.isFinite(y) || typeof scale !== "number" || !Number.isFinite(scale) || scale <= 0) {
+    return null;
+  }
+  return {
+    center: [clamp(x, 0, 1), clamp(y, 0, 1)],
+    scale: Math.max(VIEW_SCALE_LIMITS.min, scale)
+  };
+}
+function parseViewPresets(raw) {
+  const declared = {};
+  const issues = [];
+  if (raw === void 0 || raw === null) return { declared, issues };
+  if (!isRecord(raw)) {
+    issues.push({ name: "", message: "views is not an object; ignored" });
+    return { declared, issues };
+  }
+  for (const [key, value] of Object.entries(raw)) {
+    const name = key.trim();
+    if (name === "") continue;
+    const preset = parseViewPreset(value);
+    if (!preset) {
+      issues.push({
+        name,
+        message: `views.${name} needs center:[x,y] and scale > 0; ignored`
+      });
+      continue;
+    }
+    declared[name] = preset;
+  }
+  return { declared, issues };
+}
+function facePresetFromAnchors(anchors) {
+  if (!isRecord(anchors)) return null;
+  for (const key of [VIEW_FACE_NAME, "head"]) {
+    const raw = anchors[key];
+    if (raw === void 0 || raw === null) continue;
+    let preset = null;
+    if (Array.isArray(raw) && raw.length >= 2) {
+      preset = parseViewPreset({
+        center: raw,
+        scale: VIEW_DEFAULTS.face.scale
+      });
+    } else if (isRecord(raw)) {
+      const center = Array.isArray(raw.center) ? raw.center : [raw.x, raw.y];
+      preset = parseViewPreset({
+        center,
+        scale: raw.scale ?? VIEW_DEFAULTS.face.scale
+      });
+    }
+    if (preset) return preset;
+  }
+  return null;
+}
+function resolveViewPresets(rawViews, anchors) {
+  const { declared } = parseViewPresets(rawViews);
+  const presets = {
+    [VIEW_BODY_NAME]: cloneViewPreset(VIEW_DEFAULTS.body),
+    [VIEW_FACE_NAME]: facePresetFromAnchors(anchors) ?? cloneViewPreset(VIEW_DEFAULTS.face)
+  };
+  for (const [name, preset] of Object.entries(declared)) {
+    presets[name] = cloneViewPreset(preset);
+  }
+  return presets;
+}
+
 // src/adapters/sheet/manifest.ts
 var SHEET_VARIANT = "sheet";
-function isRecord(value) {
+function isRecord2(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function asString(value) {
@@ -80,13 +169,16 @@ function maybeJson(value) {
 }
 function collectAssets(source) {
   const index = /* @__PURE__ */ new Map();
-  const list = isRecord(source) && Array.isArray(source.assets) ? source.assets : [];
+  const decoded = maybeJson(source);
+  const record = isRecord2(decoded) ? decoded : null;
+  const look = record ? maybeJson(record.look) : null;
+  const list = record ? Array.isArray(record.assets) ? record.assets : isRecord2(look) && Array.isArray(look.assets) ? look.assets : [] : [];
   for (const item of list) {
-    if (!isRecord(item)) continue;
+    if (!isRecord2(item)) continue;
     const url = asString(item.url);
     if (!url) continue;
-    const flags = isRecord(item.flags) ? item.flags : {};
-    const record = {
+    const flags = isRecord2(item.flags) ? item.flags : {};
+    const record2 = {
       url,
       poster: asString(item.poster_url),
       mime: asString(item.mime),
@@ -94,7 +186,7 @@ function collectAssets(source) {
       stacked: flags.stacked === true ? true : flags.stacked === false ? false : null
     };
     for (const key of [asString(item.id), asString(item.content_sha256)]) {
-      if (key) index.set(key, record);
+      if (key) index.set(key, record2);
     }
   }
   return index;
@@ -115,20 +207,20 @@ function normalizeKind(kind, mime, url) {
 }
 function normalizeSource(raw, assets) {
   if (typeof raw === "string") return normalizeSource({ url: raw }, assets);
-  if (!isRecord(raw)) return null;
+  if (!isRecord2(raw)) return null;
   const reference = asString(raw.asset_id) ?? asString(raw.asset) ?? asString(raw.url) ?? asString(raw.src) ?? null;
   if (!reference) return null;
   const asset = assets.get(reference);
   const url = asset?.url ?? asString(raw.url) ?? asString(raw.src) ?? reference;
   const mime = asString(raw.mime) ?? asString(raw.content_type) ?? asString(raw.type) ?? asset?.mime ?? null;
-  const nestedFlags = isRecord(raw.flags) ? raw.flags : {};
+  const nestedFlags = isRecord2(raw.flags) ? raw.flags : {};
   const stacked = raw.stacked === true || nestedFlags.stacked === true || asset?.stacked === true;
   const kind = normalizeKind(raw.kind ?? asset?.kind, mime, url);
   return { url, mime: mime ?? "", kind, stacked };
 }
 function sourceReference(raw) {
   if (typeof raw === "string") return asString(raw);
-  if (!isRecord(raw)) return null;
+  if (!isRecord2(raw)) return null;
   return asString(raw.asset_id) ?? asString(raw.asset) ?? asString(raw.url) ?? asString(raw.src) ?? null;
 }
 function resolvePoster(doc, sources, rawSources, assets) {
@@ -151,7 +243,7 @@ function resolvePoster(doc, sources, rawSources, assets) {
 }
 function normalizeEntry(key, raw, assets, warnings) {
   const doc = typeof raw === "string" ? maybeJson(raw) ?? { url: raw } : raw;
-  if (!isRecord(doc)) {
+  if (!isRecord2(doc)) {
     warnings.push(`entry "${key}" is not an object; skipped`);
     return null;
   }
@@ -179,7 +271,7 @@ function collectEntries(entriesDoc, assets, warnings) {
   const entries = [];
   if (Array.isArray(entriesDoc)) {
     for (const raw of entriesDoc) {
-      if (!isRecord(raw)) {
+      if (!isRecord2(raw)) {
         warnings.push("array entry is not an object; skipped");
         continue;
       }
@@ -193,7 +285,7 @@ function collectEntries(entriesDoc, assets, warnings) {
     }
     return entries;
   }
-  if (!isRecord(entriesDoc)) return entries;
+  if (!isRecord2(entriesDoc)) return entries;
   for (const [key, raw] of Object.entries(entriesDoc)) {
     if (key.trim() === "") continue;
     const entry = normalizeEntry(key.trim(), raw, assets, warnings);
@@ -202,20 +294,53 @@ function collectEntries(entriesDoc, assets, warnings) {
   return entries;
 }
 function findEntriesDocument(source) {
-  if (!isRecord(source)) return null;
+  if (!isRecord2(source)) return null;
   const backgroundToken = asString(source.background_token) ?? asString(source.backgroundToken) ?? null;
   if (source.entries !== void 0) return { doc: source.entries, backgroundToken };
   const nested = maybeJson(source.manifest);
-  if (isRecord(nested)) {
+  if (isRecord2(nested)) {
     const nestedToken = asString(nested.background_token) ?? backgroundToken;
     if (nested.entries !== void 0) return { doc: nested.entries, backgroundToken: nestedToken };
   }
   const sheet = maybeJson(source.sheet);
-  if (isRecord(sheet)) {
+  if (isRecord2(sheet)) {
     const sheetToken = asString(sheet.background_token) ?? backgroundToken;
     if (sheet.entries !== void 0) return { doc: sheet.entries, backgroundToken: sheetToken };
   }
+  const look = maybeJson(source.look);
+  if (isRecord2(look)) {
+    if (look.entries !== void 0) return { doc: look.entries, backgroundToken };
+    const lookManifest = maybeJson(look.manifest);
+    if (isRecord2(lookManifest)) {
+      const lookToken = asString(lookManifest.background_token) ?? backgroundToken;
+      if (lookManifest.entries !== void 0) {
+        return { doc: lookManifest.entries, backgroundToken: lookToken };
+      }
+    }
+  }
   return null;
+}
+function findViewsDocument(source) {
+  const doc = maybeJson(source);
+  if (!isRecord2(doc)) return {};
+  if (doc.views !== void 0 || doc.anchors !== void 0) return doc;
+  const nested = maybeJson(doc.manifest);
+  if (isRecord2(nested) && (nested.views !== void 0 || nested.anchors !== void 0)) {
+    return nested;
+  }
+  const sheet = maybeJson(doc.sheet);
+  if (isRecord2(sheet) && (sheet.views !== void 0 || sheet.anchors !== void 0)) {
+    return sheet;
+  }
+  const look = maybeJson(doc.look);
+  if (isRecord2(look)) {
+    if (look.views !== void 0 || look.anchors !== void 0) return look;
+    const lookManifest = maybeJson(look.manifest);
+    if (isRecord2(lookManifest) && (lookManifest.views !== void 0 || lookManifest.anchors !== void 0)) {
+      return lookManifest;
+    }
+  }
+  return doc;
 }
 function parseSheetManifest(source) {
   const warnings = [];
@@ -233,12 +358,15 @@ function parseSheetManifest(source) {
     seen.add(entry.key);
     map.set(entry.key, entry);
   }
-  const object = isRecord(doc) ? doc : {};
+  const object = isRecord2(doc) ? doc : {};
+  const look = maybeJson(object.look);
+  const viewsDoc = findViewsDocument(doc);
   return {
-    id: asString(object.id) ?? null,
-    libraryItemId: asString(object.library_item_id) ?? null,
+    id: asString(object.id) ?? asString(object.appearance_id) ?? null,
+    libraryItemId: asString(object.library_item_id) ?? (isRecord2(look) ? asString(look.library_item_id) : null) ?? null,
     backgroundToken: found?.backgroundToken ?? null,
     entries: map,
+    views: resolveViewPresets(viewsDoc.views, viewsDoc.anchors),
     warnings,
     raw: source
   };
@@ -1615,6 +1743,22 @@ var SheetAdapter = class {
   /** The sheet has no mouth channel: clips carry their own baked animation. */
   setSpeaking(_viseme, _amplitude) {
     this.player.setSpeaking();
+  }
+  /**
+   * Views are **explicitly unsupported** on the sheet adapter: its media are
+   * HTML `<img>`/`<video>` layers positioned with `object-fit: cover` inside a
+   * DOM container, so there is no artboard coordinate space to anchor a
+   * normalised `center` on (the surface factory contracts carry no intrinsic
+   * media size or crop rect), and CSS-upscaling raster clips would only
+   * soften them. The stage still tracks/announces the view (state + telemetry)
+   * for every adapter alike; the sheet just cannot render it.
+   */
+  setView(_view, _options = {}) {
+    return {
+      ok: false,
+      code: "unsupported",
+      reason: "sheet surfaces are DOM <img>/<video> layers with object-fit: cover; no artboard coordinate space or intrinsic media geometry to anchor a view transform"
+    };
   }
   loadAppearance(manifest) {
     if (this.destroyed) return;

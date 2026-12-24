@@ -179,6 +179,10 @@ async function main() {
     path.join(VENDOR_DIST, 'adapters', 'rive', 'index.js'),
     'vendored rive adapter bundle',
   );
+  ensureFile(
+    path.join(VENDOR_DIST, 'adapters', 'vrm', 'index.js'),
+    'vendored vrm adapter bundle',
+  );
   ensureFile(RIVE_SHIM, 'lazy rive runtime shim');
 
   const synced = fs.existsSync(path.join(VENDOR_STAGE_DIR, 'SYNCED-FROM.json'))
@@ -225,6 +229,14 @@ async function main() {
         VENDOR_DIST,
         'adapters',
         'rive',
+        'index.js',
+      ),
+      // Registration side effect; `three` and `@pixiv/three-vrm` are resolved
+      // from the app's node_modules and inlined by esbuild (phase 4-2).
+      '@soulbitsai/avatar-stage/adapters/vrm': path.join(
+        VENDOR_DIST,
+        'adapters',
+        'vrm',
         'index.js',
       ),
       // The adapter's lazy `import("@rive-app/canvas-advanced")` becomes the

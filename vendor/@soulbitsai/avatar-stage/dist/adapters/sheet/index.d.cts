@@ -1,5 +1,5 @@
-import { A as AppearanceManifest, b as StageMountTarget, c as TransitionReason, S as StageAdapter, a as AdapterCreateOptions, T as TransitionOptions, R as RegisterAdapterOptions } from '../../adapter-Bc7CgUKQ.cjs';
-import { A as AvatarStageState, V as Viseme } from '../../reducer-NZ80pHVJ.cjs';
+import { A as AppearanceManifest, a as AppearanceDocument, c as StageMountTarget, d as TransitionReason, S as StageAdapter, b as AdapterCreateOptions, T as TransitionOptions, R as RegisterAdapterOptions } from '../../adapter-BkiWQFc-.cjs';
+import { a as ViewPresets, A as AvatarStageState, V as Viseme, b as ViewTarget, c as ViewApplyOptions, d as ViewApplyResult } from '../../reducer-DmikwxcO.cjs';
 
 /**
  * `sheet` variant manifest: expression key -> poster + media sources.
@@ -82,6 +82,12 @@ interface SheetManifest {
     backgroundToken: string | null;
     /** Entry lookup. Insertion order is the authored order. */
     entries: Map<string, SheetEntry>;
+    /**
+     * Resolved view presets (`views` grammar, 0.2.0): always includes `body`
+     * and `face` defaults. Parsed for grammar consistency; the sheet adapter
+     * itself reports `setView` as unsupported (no artboard space to anchor on).
+     */
+    views: ViewPresets;
     /** Human-readable parse notes (never thrown). */
     warnings: string[];
     /** The untouched input document for forward compatibility / diagnostics. */
@@ -92,8 +98,11 @@ interface SheetManifest {
  * skipped and reported through `warnings`.
  */
 declare function parseSheetManifest(source: unknown): SheetManifest;
-/** Convenience: parse a host `AppearanceManifest` (variant-owned fields included). */
-declare function parseSheetAppearance(manifest: AppearanceManifest): SheetManifest;
+/**
+ * Convenience: parse a host `AppearanceManifest` or the appearance-level
+ * document (variant-owned fields included).
+ */
+declare function parseSheetAppearance(manifest: AppearanceManifest | AppearanceDocument): SheetManifest;
 /**
  * Stable-order sources for playback: stills keep authored order; clips are
  * MP4-first, everything else in the middle, WebM last. Never drops a source.
@@ -717,6 +726,16 @@ declare class SheetAdapter implements StageAdapter {
     update(state: AvatarStageState, dtMs: number): void;
     /** The sheet has no mouth channel: clips carry their own baked animation. */
     setSpeaking(_viseme: Viseme | null, _amplitude: number): void;
+    /**
+     * Views are **explicitly unsupported** on the sheet adapter: its media are
+     * HTML `<img>`/`<video>` layers positioned with `object-fit: cover` inside a
+     * DOM container, so there is no artboard coordinate space to anchor a
+     * normalised `center` on (the surface factory contracts carry no intrinsic
+     * media size or crop rect), and CSS-upscaling raster clips would only
+     * soften them. The stage still tracks/announces the view (state + telemetry)
+     * for every adapter alike; the sheet just cannot render it.
+     */
+    setView(_view: ViewTarget, _options?: ViewApplyOptions): ViewApplyResult;
     loadAppearance(manifest: AppearanceManifest): void;
     transition(state: AvatarStageState, options: TransitionOptions): void;
     destroy(): void;

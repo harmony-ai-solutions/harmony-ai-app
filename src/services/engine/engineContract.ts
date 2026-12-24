@@ -204,8 +204,21 @@
  * the OpenAPI descriptions enumerate the accepted providers / merged blocks.
  * No REST path, endpoint manifest entry or shared fixture key changed ? the
  * canonical/vendored fixtures move to `contractVersion` 1.18.0 in lockstep.
+ *
+ * 1.18.0 → 1.21.0 (avatar bundle format, 2026-12-24): the avatar bundle phases
+ * added the set routes (`/api/avatar/sets*`, card action + backups), bundle
+ * inspect (`POST /api/avatar/library/inspect-bundle`), the appearance-level
+ * document (`GET /api/avatar/characters/:profileId/appearances/:appearanceId/manifest`)
+ * and bind-set, and reshaped the install result (`set`, `character_card`,
+ * `looks[]`, `outfits[]`, `counts`, `warnings`, `code` — no single `item`).
+ * Library items gain `set_row_id`/`look_id`/`role`; appearances gain
+ * `outfit_row_id`/`gating_json`; the snapshot appearance gains the outfit-row
+ * fields. New fixtures: `avatarAppearanceDocument`, `avatarBindSetResult`,
+ * `avatarAppearanceNotADesign`, `avatarBundleInspectResult`, `avatarSet`,
+ * `avatarSetList`, `avatarSetCardOverwrite`, `avatarSetCardCopy`,
+ * `characterCardBackups`, `characterCardRestore`.
  */
-export const ENGINE_CONTRACT_VERSION = '1.18.0';
+export const ENGINE_CONTRACT_VERSION = '1.21.0';
 
 /** Outcome of a contract-version comparison. */
 export interface ContractVersionCheck {
@@ -631,11 +644,172 @@ export const REQUIRED_ENGINE_ENDPOINTS: ContractEndpoint[] = [
   // `@soulbitsai/avatar-profile-client` (not this transport manifest), so they
   // are deliberately absent here until a library surface consumes them.
   {
+    id: 'avatarLibrary.list',
+    method: 'GET',
+    path: '/api/avatar/library',
+    fixture: 'avatarLibraryPage',
+    note: 'library list (set-backed and loose items)',
+  },
+  {
+    id: 'avatarLibrary.create',
+    method: 'POST',
+    path: '/api/avatar/library',
+    fixture: 'avatarLibraryItem',
+    note: 'library item create (files import)',
+  },
+  {
+    id: 'avatarLibrary.get',
+    method: 'GET',
+    path: '/api/avatar/library/:id',
+    fixture: 'avatarLibraryItem',
+    note: 'library item detail',
+  },
+  {
+    id: 'avatarLibrary.update',
+    method: 'PUT',
+    path: '/api/avatar/library/:id',
+    fixture: 'avatarLibraryItem',
+    note: 'library item update (description/manifest)',
+  },
+  {
+    id: 'avatarLibrary.delete',
+    method: 'DELETE',
+    path: '/api/avatar/library/:id',
+    fixture: 'statusOk',
+    note: 'library item soft-delete',
+  },
+  {
     id: 'avatarLibrary.manifest',
     method: 'GET',
     path: '/api/avatar/library/:id/manifest',
     fixture: 'avatarManifest',
     note: 'resolved variant manifest + id-addressed asset URLs (stage mount)',
+  },
+  {
+    id: 'avatarLibrary.export',
+    method: 'GET',
+    path: '/api/avatar/library/:id/export',
+    fixture: 'statusOk',
+    note: 'single-look .sba export (409 not_a_design for non-designs)',
+  },
+  {
+    id: 'avatarLibrary.importAssets',
+    method: 'POST',
+    path: '/api/avatar/library/:id/assets',
+    fixture: 'avatarImportResult',
+    note: 'multipart asset import',
+  },
+  {
+    id: 'avatarLibrary.installBundle',
+    method: 'POST',
+    path: '/api/avatar/library/install-bundle',
+    fixture: 'avatarBundleInstallResult',
+    note: 'idempotent .sba install (set/looks/outfits/card)',
+  },
+  {
+    id: 'avatarLibrary.inspectBundle',
+    method: 'POST',
+    path: '/api/avatar/library/inspect-bundle',
+    fixture: 'avatarBundleInspectResult',
+    note: 'summary before install (validates without extracting)',
+  },
+  {
+    id: 'avatarSets.list',
+    method: 'GET',
+    path: '/api/avatar/sets',
+    fixture: 'avatarSetList',
+    note: 'installed avatar sets',
+  },
+  {
+    id: 'avatarSets.get',
+    method: 'GET',
+    path: '/api/avatar/sets/:id',
+    fixture: 'avatarSet',
+    note: 'one set with its looks and outfit rows',
+  },
+  {
+    id: 'avatarSets.export',
+    method: 'GET',
+    path: '/api/avatar/sets/:id/export',
+    fixture: 'statusOk',
+    note: 'whole-set .sba export',
+  },
+  {
+    id: 'avatarSets.delete',
+    method: 'DELETE',
+    path: '/api/avatar/sets/:id',
+    fixture: 'statusOk',
+    note: 'remove a set',
+  },
+  {
+    id: 'avatarSets.card',
+    method: 'POST',
+    path: '/api/avatar/sets/:id/card',
+    fixture: 'avatarSetCardOverwrite',
+    note: 'changed-card action (overwrite/copy)',
+  },
+  {
+    id: 'characterProfiles.cardBackups',
+    method: 'GET',
+    path: '/api/character-profiles/:id/card-backups',
+    fixture: 'characterCardBackups',
+    note: 'a profile card backups list',
+  },
+  {
+    id: 'characterProfiles.cardBackup',
+    method: 'GET',
+    path: '/api/character-profiles/:id/card-backups/:backupId',
+    fixture: 'statusOk',
+    note: 'download one card backup (binary)',
+  },
+  {
+    id: 'characterProfiles.restoreCardBackup',
+    method: 'POST',
+    path: '/api/character-profiles/:id/card-backups/:backupId/restore',
+    fixture: 'characterCardRestore',
+    note: 'restore a card backup (keeps a restore point)',
+  },
+  {
+    id: 'avatarAppearances.list',
+    method: 'GET',
+    path: '/api/avatar/characters/:profileId/appearances',
+    fixture: 'avatarAppearanceList',
+    note: 'appearance bindings of a profile',
+  },
+  {
+    id: 'avatarAppearances.create',
+    method: 'POST',
+    path: '/api/avatar/characters/:profileId/appearances',
+    fixture: 'avatarAppearance',
+    note: 'create a binding (outfit_row_id or library_item_id)',
+  },
+  {
+    id: 'avatarAppearances.update',
+    method: 'PUT',
+    path: '/api/avatar/characters/:profileId/appearances/:appearanceId',
+    fixture: 'avatarAppearance',
+    note: 'update a binding',
+  },
+  {
+    id: 'avatarAppearances.delete',
+    method: 'DELETE',
+    path: '/api/avatar/characters/:profileId/appearances/:appearanceId',
+    fixture: 'statusOk',
+    note: 'soft-delete a binding',
+  },
+  {
+    id: 'avatarAppearances.manifest',
+    method: 'GET',
+    path: '/api/avatar/characters/:profileId/appearances/:appearanceId/manifest',
+    fixture: 'avatarAppearanceDocument',
+    note: 'appearance-level document for a stance (stage seed/re-seed)',
+  },
+  {
+    id: 'avatarAppearances.bindSet',
+    method: 'POST',
+    path: '/api/avatar/characters/:profileId/appearances/bind-set',
+    fixture: 'avatarBindSetResult',
+    note: 'bind every outfit of a set to a profile',
   },
   {
     id: 'avatarRelationship.get',

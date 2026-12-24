@@ -1,8 +1,8 @@
-import { V as Viseme, B as BRIDGE_ENVELOPE_VERSION, S as StageEvent, A as AvatarStageState, a as StageWarning, b as AvatarStateSnapshot } from './reducer-NZ80pHVJ.cjs';
-export { c as ActiveDyad, d as AiExpressionUpdateEvent, e as AppearancePreview, f as AppearanceUpdateEvent, g as AppearanceUpdatePayload, h as AvatarPresenceRejectedEvent, i as AvatarRegisterEvent, j as AvatarRequestCapabilitiesEvent, C as CANONICAL_VISEMES, k as CharacterAppearanceSync, l as CharacterExpressionPayload, E as ENGINE_EVENT_TYPE, m as EffectiveSet, n as EffectiveSetEntry, o as EngineEventType, p as EntityUtteranceEditEvent, q as EntityUtteranceEvent, r as EnvelopeOptions, s as ExpressionSetEvent, t as ExpressionSetPayload, u as ExpressionSetRef, H as HostPlaybackEvent, v as HostVisemeEvent, I as InitialStateOptions, M as MouthCompositeHooks, w as MouthFrame, x as MouthWriteGuard, N as NEUTRAL_EXPRESSION_KEY, P as PresenceRejectedPayload, y as PresenceSummary, R as RegisterEntryPayload, z as RegisterPayload, D as RequestCapabilitiesPayload, F as RmsOptions, G as STAGE_EVENT_TYPES, J as STAGE_LOCAL_EVENT_TYPE, K as SnapshotEvent, L as StageAppearanceState, O as StageEventBase, Q as StageEventType, T as StageExpressionState, U as StageLocalEventType, W as StageSpeakingState, X as StageState, Y as StageVocabulary, Z as StageWarningCode, _ as SttSpeechEvent, $ as TopEmotionEntry, a0 as TypingIndicatorEvent, a1 as TypingIndicatorPayload, a2 as UtterancePayload, a3 as VISEME_ALIASES, a4 as VRM1_FALLBACK_OF_VISEME, a5 as VRM1_PRESET_OF_VISEME, a6 as VRM1_VISEME_PRESETS, a7 as VisemeOrderError, a8 as Vrm1VisemePreset, a9 as applySnapshot, aa as compositeVisemesLast, ab as createInitialState, ac as createMouthWriteGuard, ad as envelopeFromLevels, ae as envelopeStep, af as fromEngineEvent, ag as isStageEvent, ah as isStageEventType, ai as isViseme, aj as normalizeViseme, ak as parseKeyList, al as reduce, am as reduceAll, an as rmsAmplitude, ao as toVrm1Preset } from './reducer-NZ80pHVJ.cjs';
-import { A as AppearanceManifest, b as StageMountTarget, S as StageAdapter } from './adapter-Bc7CgUKQ.cjs';
-export { a as AdapterCreateOptions, d as AppearanceAsset, D as DuplicateAdapterError, K as KnownStageVariant, R as RegisterAdapterOptions, e as STAGE_VARIANTS, f as StageAdapterFactory, g as TRANSITION_BUDGETS, h as TRANSITION_BUDGET_RANGE, i as TransitionBudgetName, T as TransitionOptions, c as TransitionReason, j as getAdapterFactory, k as hasAdapter, l as listAdapterVariants, r as registerAdapter, m as resetAdapterRegistry, n as resolveTransitionMs, u as unregisterAdapter } from './adapter-Bc7CgUKQ.cjs';
-export { A as AvatarUserPreferences, C as CAPABILITY_FLAGS, a as CAPABILITY_FLAG_IDS, b as CapabilityFlag, c as CapabilityFlagDefinition, d as CapabilityFlagPhase, D as DEFAULT_STAGE_MODE, M as MODE_SWITCHER_CONTEXTS, e as ModeSwitcherContext, f as ModeSwitcherInputs, g as ModeSwitcherState, S as STAGE_MODES, h as STAGE_MODE_ENTRIES, i as STAGE_TRANSITION_ACTIONS, j as StageHandle, k as StageHost, l as StageMode, m as StageModeEntry, n as StageModeInputs, o as StageModeResolution, p as StageModeResolutionReason, q as StageTransitionAction, r as StoredStageModePreference, s as capabilityFlagsForMode, t as getCapabilityFlag, u as isCapabilityFlag, v as isStageMode, w as requiresStageInstance, x as resolveModeSwitcher, y as resolveStageMode, z as resolveStageModeDetailed, B as stageTransitionAction } from './modes-BgRGKuhO.cjs';
+import { V as Viseme, e as ViewMetrics, A as AvatarStageState, S as StageEvent, B as BRIDGE_ENVELOPE_VERSION, f as ViewPreset, g as ViewSource, h as StageWarning, i as AutoZoomOptions, j as AvatarStateSnapshot, b as ViewTarget, a as ViewPresets } from './reducer-DmikwxcO.cjs';
+export { k as ActiveDyad, l as AiExpressionUpdateEvent, m as AppearancePreview, n as AppearanceUpdateEvent, o as AppearanceUpdatePayload, p as AutoZoomDecision, q as AutoZoomInput, r as AutoZoomReason, s as AvatarPresenceRejectedEvent, t as AvatarRegisterEvent, u as AvatarRequestCapabilitiesEvent, C as CANONICAL_VISEMES, v as CharacterAppearanceSync, w as CharacterExpressionPayload, E as ENGINE_EVENT_TYPE, x as EffectiveSet, y as EffectiveSetEntry, z as EngineEventType, D as EntityUtteranceEditEvent, F as EntityUtteranceEvent, G as EnvelopeOptions, H as ExpressionSetEvent, I as ExpressionSetPayload, J as ExpressionSetRef, K as HostPlaybackEvent, L as HostVisemeEvent, M as InitialStateOptions, N as MouthCompositeHooks, O as MouthFrame, P as MouthWriteGuard, Q as NEUTRAL_EXPRESSION_KEY, R as PresenceRejectedPayload, T as PresenceSummary, U as RegisterEntryPayload, W as RegisterPayload, X as RequestCapabilitiesPayload, Y as RmsOptions, Z as STAGE_EVENT_TYPES, _ as STAGE_LOCAL_EVENT_TYPE, $ as SnapshotEvent, a0 as StageAppearanceState, a1 as StageEventBase, a2 as StageEventType, a3 as StageExpressionState, a4 as StageLocalEventType, a5 as StageSpeakingState, a6 as StageState, a7 as StageViewState, a8 as StageVocabulary, a9 as StageWarningCode, aa as SttSpeechEvent, ab as TopEmotionEntry, ac as TypingIndicatorEvent, ad as TypingIndicatorPayload, ae as UtterancePayload, af as VIEW_BODY_NAME, ag as VIEW_DEFAULTS, ah as VIEW_FACE_NAME, ai as VIEW_HOLD_MS, aj as VIEW_SCALE_LIMITS, ak as VIEW_TRANSITION_MS, al as VISEME_ALIASES, am as VRM1_FALLBACK_OF_VISEME, an as VRM1_PRESET_OF_VISEME, ao as VRM1_VISEME_PRESETS, ap as ViewApplyErrorCode, c as ViewApplyOptions, d as ViewApplyResult, aq as ViewBox, ar as ViewChangeEvent, as as ViewChangePayload, at as ViewFitKind, au as ViewPresetIssue, av as ViewPresetParseResult, aw as ViewTransition, ax as VisemeOrderError, ay as Vrm1VisemePreset, az as applySnapshot, aA as clampViewPreset, aB as cloneViewPreset, aC as compositeVisemesLast, aD as createInitialState, aE as createMouthWriteGuard, aF as easeInOutCubic, aG as envelopeFromLevels, aH as envelopeStep, aI as fitContentSize, aJ as fromEngineEvent, aK as isStageEvent, aL as isStageEventType, aM as isViseme, aN as lerpViewPreset, aO as normalizeViseme, aP as panViewBy, aQ as parseKeyList, aR as parseViewPreset, aS as parseViewPresets, aT as pinchView, aU as reduce, aV as reduceAll, aW as resolveViewPresets, aX as resolveViewTarget, aY as rmsAmplitude, aZ as sampleViewTransition, a_ as screenToViewPoint, a$ as selectAutoView, b0 as setViewCurrent, b1 as startViewTransition, b2 as stepViewTransition, b3 as toVrm1Preset, b4 as viewFitKind, b5 as viewFrameForAlign, b6 as viewPointToScreen, b7 as viewPresetsEqual, b8 as viewTransitionProgress, b9 as viewsEqual } from './reducer-DmikwxcO.cjs';
+import { A as AppearanceManifest, a as AppearanceDocument, c as StageMountTarget, S as StageAdapter } from './adapter-BkiWQFc-.cjs';
+export { b as AdapterCreateOptions, e as AppearanceAsset, f as AppearanceDocumentForm, D as DuplicateAdapterError, K as KnownStageVariant, R as RegisterAdapterOptions, g as ResolvedLook, h as STAGE_VARIANTS, i as StageAdapterFactory, j as TRANSITION_BUDGETS, k as TRANSITION_BUDGET_RANGE, l as TransitionBudgetName, T as TransitionOptions, d as TransitionReason, m as canRenderDocument, n as documentForm, o as documentLook, p as documentLookId, q as documentRenderRefusal, r as getAdapterFactory, s as hasAdapter, t as isAppearanceDocument, u as isResolvedLook, v as listAdapterVariants, w as parseAppearanceDocument, x as registerAdapter, y as resetAdapterRegistry, z as resolveTransitionMs, B as unregisterAdapter } from './adapter-BkiWQFc-.cjs';
+export { A as AvatarUserPreferences, C as CAPABILITY_FLAGS, a as CAPABILITY_FLAG_IDS, b as CapabilityFlag, c as CapabilityFlagDefinition, d as CapabilityFlagPhase, D as DEFAULT_STAGE_MODE, M as MODE_SWITCHER_CONTEXTS, e as ModeSwitcherContext, f as ModeSwitcherInputs, g as ModeSwitcherState, S as STAGE_MODES, h as STAGE_MODE_ENTRIES, i as STAGE_TRANSITION_ACTIONS, j as StageHandle, k as StageHost, l as StageMode, m as StageModeEntry, n as StageModeInputs, o as StageModeResolution, p as StageModeResolutionReason, q as StageTransitionAction, r as StoredStageModePreference, s as capabilityFlagsForMode, t as getCapabilityFlag, u as isCapabilityFlag, v as isStageMode, w as requiresStageInstance, x as resolveModeSwitcher, y as resolveStageMode, z as resolveStageModeDetailed, B as stageTransitionAction } from './modes-DHgiHr2Q.cjs';
 
 /**
  * Shared RMS/band → canonical viseme classifier.
@@ -118,6 +118,112 @@ declare function classifyViseme(rms: number, bands?: VisemeBands | null, tuning?
  * switching); see {@link VISEME_CLASSIFIER_TUNING}.
  */
 declare function createVisemeClassifier(tuning?: Partial<VisemeClassifierTuning> | null): VisemeClassifier;
+
+/**
+ * WebView-stage view gestures (0.2.0): pinch-to-zoom + pan and double-tap
+ * toggle between the `face` and `body` views.
+ *
+ * Framework-agnostic and host-owned: the WebView bootstrap (or desktop stage
+ * host) calls `attachViewGestures(element, stage, options)` against any
+ * element-like target and the `Stage` (only `getState()` + `dispatch()` +
+ * `adapter.getViewMetrics()` are read). Gestures only ever emit the shared
+ * stage-local `view_change` event — they never touch bridge decoding, envelope
+ * ordering or the frame loop. `view_change` rides the STATE channel's ordered
+ * FIFO queue (record 3-4), so gesture events cannot reorder or coalesce with
+ * lifecycle events.
+ *
+ * Scrolling is never allowed: the target gets `touch-action: none` (restored
+ * on destroy) and pointer/touch moves call `preventDefault()`.
+ *
+ * Gesture semantics:
+ *   - one pointer drag: pan while zoomed (scale > 1); ignored at whole-body
+ *     scale so a stray drag cannot shift the default view;
+ *   - two pointers: pinch around the midpoint (also pans when the midpoint
+ *     moves), scale clamped to `[1, maxScale]` (default 4), centre clamped
+ *     inside the artboard;
+ *   - double-tap: toggles to `body` when the target is `face`, otherwise to
+ *     `face`; eased over `transitionMs` (default 500 ms);
+ *   - every gesture sets `override: true`, so the user's view wins over
+ *     auto-zoom until the next speaking or strong-expression event.
+ */
+
+/** The minimal stage surface gestures read (`Stage` satisfies it). */
+interface ViewGestureStage {
+    getState(): AvatarStageState;
+    adapter?: {
+        getViewMetrics?(): ViewMetrics | null;
+    } | null;
+    dispatch(event: StageEvent): void;
+}
+/** Structural pointer/touch event (only the fields gestures read). */
+interface GesturePointerLike {
+    pointerId?: number;
+    pointerType?: string;
+    clientX: number;
+    clientY: number;
+    preventDefault?: () => void;
+    stopPropagation?: () => void;
+}
+/** Structural event target (`HTMLElement` / a canvas / a test fake). */
+interface ViewGestureElement {
+    addEventListener(type: string, listener: (event: GesturePointerLike) => void, options?: unknown): void;
+    removeEventListener(type: string, listener: (event: GesturePointerLike) => void, options?: unknown): void;
+    getBoundingClientRect?(): {
+        left: number;
+        top: number;
+        width: number;
+        height: number;
+    };
+    setPointerCapture?(pointerId: number): void;
+    releasePointerCapture?(pointerId: number): void;
+    style?: {
+        touchAction?: string;
+    } & Record<string, unknown>;
+    width?: number;
+    height?: number;
+    clientWidth?: number;
+    clientHeight?: number;
+}
+/** Options for `attachViewGestures`. */
+interface ViewGestureOptions {
+    /** Named view shown on double-tap when not already there. Default `"face"`. */
+    faceView?: string;
+    /** Named view double-tap returns to. Default `"body"`. */
+    bodyView?: string;
+    /** Pinch scale ceiling. Default 4. */
+    maxScale?: number;
+    /** Easing duration for double-tap transitions (ms). Default 500 (0 = snap). */
+    transitionMs?: number;
+    /** Clock in ms. Default `Date.now`. */
+    now?: () => number;
+    /** Max gap between taps (ms). Default 300. */
+    doubleTapMs?: number;
+    /** Max distance between the two taps (px). Default 32. */
+    doubleTapDistancePx?: number;
+    /** Pointer travel that turns a tap into a drag (px). Default 10. */
+    tapSlopPx?: number;
+    /**
+     * Fitted content metrics override. Defaults to
+     * `stage.adapter.getViewMetrics()`, then an element-box approximation.
+     */
+    getMetrics?: () => ViewMetrics | null;
+    /**
+     * Artboard width/height aspect ratio used only for the fallback metrics
+     * (when the adapter exposes no `getViewMetrics`). Omitted = fill box.
+     */
+    artboardAspect?: number;
+}
+interface ViewGestureController {
+    /** Detach listeners; restore `touch-action`. Idempotent. */
+    destroy(): void;
+    /** Is a pointer gesture (pan/pinch) currently active? */
+    isActive(): boolean;
+}
+/**
+ * Attach pinch/pan/double-tap view gestures to an element for a stage.
+ * Returns a controller whose `destroy()` removes every listener.
+ */
+declare function attachViewGestures(element: ViewGestureElement, stage: ViewGestureStage, options?: ViewGestureOptions): ViewGestureController;
 
 /**
  * Shared expression/stance key resolution (open question #13).
@@ -259,6 +365,14 @@ interface WireStageState {
     thinking: boolean;
     last_event_at: number | null;
     warnings: number;
+    /** View projection (0.2.0, additive): eased current + target + override. */
+    view: {
+        current: ViewPreset;
+        target: ViewPreset;
+        name: string | null;
+        source: ViewSource;
+        override: boolean;
+    };
 }
 /** `stage/state` — render telemetry. */
 interface StageStateEnvelope extends EnvelopeBase {
@@ -437,7 +551,12 @@ declare function hostClockHandshake(hostNow: number, replyTo?: string): HostCloc
  */
 
 /** Error codes `createStage` / `Stage` raise. */
-type StageErrorCode = "adapter_not_registered" | "manifest_fetch_failed" | "manifest_invalid" | "manifest_variant_mismatch" | "mount_failed" | "adapter_failed" | "destroyed";
+type StageErrorCode = "adapter_not_registered" | "manifest_fetch_failed" | "manifest_invalid" | "manifest_variant_mismatch" | "document_unsupported" | "mount_failed" | "adapter_failed" | "destroyed";
+/**
+ * What the stage mounts: the legacy stage manifest (`AppearanceManifest`) or
+ * the engine's appearance-level document (`AppearanceDocument`, §10).
+ */
+type StageAppearanceInput = AppearanceManifest | AppearanceDocument;
 /** Typed stage error (no host APIs, works in every runtime). */
 declare class StageError extends Error {
     readonly code: StageErrorCode;
@@ -461,11 +580,18 @@ type StageFetchLike = (url: string) => Promise<StageFetchResponse>;
 type FrameScheduler = (callback: () => void) => () => void;
 /** Options for `createStage`. */
 interface CreateStageOptions {
-    /** Registered variant id (`"sheet"`, `"rive"`, `"vrm"`, …). */
-    variant: string;
-    /** Manifest inline (host already fetched it). Wins over `manifestUrl`. */
-    manifest?: AppearanceManifest;
-    /** Manifest URL; fetched through `fetchImpl`. */
+    /**
+     * Registered variant id (`"sheet"`, `"rive"`, `"vrm"`, …). Required for a
+     * legacy manifest; optional for an appearance document, whose variant is the
+     * mounted look's (`look.variant`, or `body.variant` in form B).
+     */
+    variant?: string;
+    /**
+     * Manifest or appearance document inline (host already fetched it). Wins
+     * over `manifestUrl`.
+     */
+    manifest?: StageAppearanceInput;
+    /** Manifest or appearance document URL; fetched through `fetchImpl`. */
     manifestUrl?: string;
     /** Mount target; when omitted the host calls `stage.mount(target)` later. */
     canvas?: StageMountTarget;
@@ -493,6 +619,23 @@ interface CreateStageOptions {
     onWarning?: (warning: StageWarning) => void;
     /** Called when the adapter throws during a tick (the loop then stops). */
     onError?: (error: unknown) => void;
+    /**
+     * Auto-zoom selector (0.2.0). Omitted/`true` = enabled with defaults (face
+     * while speaking or reacting strongly, body after the hold); `false`
+     * disables automatic view changes; an object tunes the selector.
+     */
+    autoZoom?: boolean | AutoZoomOptions;
+    /** Ease duration for view transitions (ms). Default 500; reduced motion → 0. */
+    viewTransitionMs?: number;
+}
+/** Options for `Stage.setView`. */
+interface StageViewOptions {
+    /** Easing duration in ms (defaults to the stage's view transition duration). */
+    durationMs?: number;
+    /** Who asked (default `"host"`). */
+    source?: ViewSource;
+    /** Hold as a user override (defaults to `source === "gesture"`). */
+    override?: boolean;
 }
 /** The stage handle returned by `createStage`. */
 interface Stage {
@@ -528,12 +671,31 @@ interface Stage {
      * `viseme` may be any known alias; unknown names collapse to `null`.
      */
     setSpeaking(viseme: string | null, amplitude?: number): void;
-    /** Swap appearance through the adapter (and remember the manifest). */
-    loadAppearance(manifest: AppearanceManifest): Promise<void>;
-    /** Fetch a manifest, then `loadAppearance`. */
-    loadAppearanceUrl(url: string): Promise<AppearanceManifest>;
-    /** The manifest currently loaded (null before the first load). */
-    getManifest(): AppearanceManifest | null;
+    /**
+     * Swap appearance through the adapter (and remember the input). Accepts the
+     * legacy stage manifest or an appearance-level document; a document whose
+     * look id differs from the mounted one re-seeds the look.
+     */
+    loadAppearance(manifest: StageAppearanceInput): Promise<void>;
+    /** Fetch a manifest or appearance document, then `loadAppearance`. */
+    loadAppearanceUrl(url: string): Promise<StageAppearanceInput>;
+    /** The input currently loaded (null before the first load). */
+    getManifest(): StageAppearanceInput | null;
+    /**
+     * The library item id of the mounted look: `documentLookId` for an
+     * appearance document, `library_item_id` for a legacy manifest (null when
+     * neither names one). The host compares it with `documentLookId(document)`
+     * to decide whether a stance change re-seeds the stage.
+     */
+    getMountedLookId(): string | null;
+    /**
+     * Select the view (named manifest preset or explicit geometry); queues a
+     * `view_change` event. `durationMs` defaults to the stage's view transition
+     * duration; `source` defaults to `"host"`.
+     */
+    setView(view: ViewTarget, options?: StageViewOptions): void;
+    /** Resolved view presets of the loaded manifest (defaults before any load). */
+    getViews(): Readonly<ViewPresets>;
     /** Stop, release the adapter. Idempotent. */
     destroy(): void;
 }
@@ -542,7 +704,12 @@ declare function defaultFrameScheduler(): FrameScheduler;
 /**
  * Create a stage. Async because the manifest may need fetching and the adapter's
  * `mount`/`loadAppearance` may be async.
+ *
+ * Accepts the legacy stage manifest or an appearance-level document. For a
+ * document the adapter variant is the mounted look's (`look.variant`, or
+ * `body.variant` in form B) unless `options.variant` names one; the adapter
+ * receives the document itself.
  */
 declare function createStage(options: CreateStageOptions): Promise<Stage>;
 
-export { AppearanceManifest, type AvailableKeyMatch, type AvailableKeyMatchReason, AvatarStageState, AvatarStateSnapshot, BRIDGE_CHANNEL, BRIDGE_ENVELOPE_VERSION, BRIDGE_MESSAGE_TYPE, type BridgeBatcher, type BridgeBatcherOptions, type BridgeBatcherStats, type BridgeChannel, type BridgeEnvelope, type BridgeEnvelopeType, type BridgeMessageType, COMPOUND_KEY_SPLIT, type CreateStageOptions, DEFAULT_BRIDGE_INTERVAL_MS, type DecodeResult, type DropPolicy, type FrameScheduler, type HostClock, type HostClockEnvelope, type HostClockOptions, PLUGIN_KEY_PREFIX, type PluginKeyParts, SILENCE_VISEME, type Stage, StageAdapter, StageError, type StageErrorCode, StageEvent, type StageEventEnvelope, type StageFetchLike, type StageFetchResponse, StageMountTarget, type StageReadyEnvelope, type StageStateEnvelope, StageWarning, VISEME_CLASSIFIER_TUNING, Viseme, type VisemeBands, type VisemeClassification, type VisemeClassifier, type VisemeClassifierTuning, type WireStageState, bareKeyOf, channelOf, classifyViseme, createBridgeBatcher, createHostClock, createStage, createVisemeClassifier, decodeEnvelope, defaultFrameScheduler, encodeEnvelope, hostClockHandshake, matchAvailableKey, parsePluginKey, pluginNamespacedKey, splitCompoundKey, toWireState };
+export { AppearanceDocument, AppearanceManifest, AutoZoomOptions, type AvailableKeyMatch, type AvailableKeyMatchReason, AvatarStageState, AvatarStateSnapshot, BRIDGE_CHANNEL, BRIDGE_ENVELOPE_VERSION, BRIDGE_MESSAGE_TYPE, type BridgeBatcher, type BridgeBatcherOptions, type BridgeBatcherStats, type BridgeChannel, type BridgeEnvelope, type BridgeEnvelopeType, type BridgeMessageType, COMPOUND_KEY_SPLIT, type CreateStageOptions, DEFAULT_BRIDGE_INTERVAL_MS, type DecodeResult, type DropPolicy, type FrameScheduler, type GesturePointerLike, type HostClock, type HostClockEnvelope, type HostClockOptions, PLUGIN_KEY_PREFIX, type PluginKeyParts, SILENCE_VISEME, type Stage, StageAdapter, StageError, type StageErrorCode, StageEvent, type StageEventEnvelope, type StageFetchLike, type StageFetchResponse, StageMountTarget, type StageReadyEnvelope, type StageStateEnvelope, type StageViewOptions, StageWarning, VISEME_CLASSIFIER_TUNING, type ViewGestureController, type ViewGestureElement, type ViewGestureOptions, type ViewGestureStage, ViewMetrics, ViewPreset, ViewPresets, ViewSource, ViewTarget, Viseme, type VisemeBands, type VisemeClassification, type VisemeClassifier, type VisemeClassifierTuning, type WireStageState, attachViewGestures, bareKeyOf, channelOf, classifyViseme, createBridgeBatcher, createHostClock, createStage, createVisemeClassifier, decodeEnvelope, defaultFrameScheduler, encodeEnvelope, hostClockHandshake, matchAvailableKey, parsePluginKey, pluginNamespacedKey, splitCompoundKey, toWireState };

@@ -28,12 +28,15 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Platform,
   ScrollView,
+  Share,
   StyleSheet,
   TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
+import * as RNFS from 'react-native-fs';
 import {
   useFocusEffect,
   useNavigation,
@@ -85,15 +88,24 @@ import { safeCreateEditorState } from '../../utils/avatarExpressionUtils';
 import {
   createAppearance,
   deleteAppearance,
+  downloadCardBackup,
+  getSet,
   listAppearances,
+  listCardBackups,
   listLibrary,
+  listSets,
   loadExpressionSetSource,
+  restoreCardBackup,
   updateAppearance,
 } from '../../services/avatar/avatarClient';
 import type {
   AvatarAppearance,
   AvatarLibraryItem,
+  AvatarOutfit,
+  AvatarSet,
+  AvatarSetDetail,
   AvatarVisibility,
+  CharacterCardBackup,
   ExpressionSetDoc,
 } from '../../services/avatar/avatarClient';
 import { getEntityByCharacterProfileId, resolvePersonaId } from '../../database/repositories';
@@ -362,23 +374,55 @@ const BindingEditor: React.FC<BindingEditorProps> = ({
   );
 };
 
-// ── Library picker sheet ──────────────────────────────────────────────────
+// ── Outfit picker entry (one per outfit row) ──────────────────────────────
+
+/** One selectable outfit: its row, set, default look and garment look items. */
+export interface OutfitPickerEntry {
+  outfit: AvatarOutfit;
+  set: AvatarSet;
+  lookItem: AvatarLibraryItem | null;
+  garmentItems: AvatarLibraryItem[];
+}
+
+/** The preview asset for an outfit (a clothed outfit shows a garment, never the bare body). */
+function outfitPreviewAssetId(entry: OutfitPickerEntry): string | null {
+  const garment = entry.garmentItems[0];
+  if (garment) return libraryItemPreviewAssetId(garment);
+  return libraryItemPreviewAssetId(entry.lookItem);
+}
+
+// ── Library / outfit picker sheet ─────────────────────────────────────────
 
 interface AppearanceLibraryPickerProps {
   visible: boolean;
   items: AvatarLibraryItem[];
+  /** Outfits from set details; when `useOutfits`, one entry per outfit row. */
+  outfits?: OutfitPickerEntry[];
+  useOutfits?: boolean;
   boundItemIds: string[];
   onSelect: (item: AvatarLibraryItem) => void;
+  onSelectOutfit?: (entry: OutfitPickerEntry) => void;
   onClose: () => void;
 }
 
 /**
- * Filtered library picker. Already-bound items are disabled (not hidden) so the
- * list does not jump while the user scans it.
+ * Filtered library/outfit picker. With set-backed outfits it shows ONE entry
+ * per outfit row (its stance looks are not entries; garments show in the
+ * clothes form); otherwise it falls back to the loose library items. Bound
+ * items are disabled (not hidden) so the list does not jump while scanning.
  */
 export const AppearanceLibraryPicker: React.FC<
   AppearanceLibraryPickerProps
-> = ({ visible, items, boundItemIds, onSelect, onClose }) => {
+> = ({
+  visible,
+  items,
+  outfits = [],
+  useOutfits = false,
+  boundItemIds,
+  onSelect,
+  onSelectOutfit,
+  onClose,
+}) => {
   const { t } = useTranslation('avatar');
   const { theme } = useAppTheme();
   const [query, setQuery] = useState('');
@@ -388,14 +432,29 @@ export const AppearanceLibraryPicker: React.FC<
   }, [visible]);
 
   const bound = useMemo(() => new Set(boundItemIds), [boundItemIds]);
+  const needle = query.trim().toLowerCase();
   const filtered = useMemo(
     () =>
       items.filter(item => {
-        const needle = query.trim().toLowerCase();
         if (needle === '') return true;
         return (item.name ?? '').toLowerCase().includes(needle);
       }),
-    [items, query],
+    [items, needle],
+  );
+  const filteredOutfits = useMemo(
+    () =>
+      outfits.filter(entry => {
+        if (needle === '') return true;
+        const haystack = [
+          entry.outfit.label,
+          entry.lookItem?.name ?? '',
+          ...entry.garmentItems.map(garment => garment.name),
+        ]
+          .join(' ')
+          .toLowerCase();
+        return haystack.includes(needle);
+      }),
+    [outfits, needle],
   );
 
   if (!visible) return null;
@@ -410,7 +469,9 @@ export const AppearanceLibraryPicker: React.FC<
       >
         <View style={styles.pickerHead}>
           <ThemedText size={15} weight="bold">
-            {t('bindings.pickerTitle')}
+            {useOutfits
+              ? t('bindings.outfitPickerTitle')
+              : t('bindings.pickerTitle')}
           </ThemedText>
           <TouchableOpacity
             onPress={onClose}
@@ -434,7 +495,84 @@ export const AppearanceLibraryPicker: React.FC<
         />
 
         <ScrollView style={styles.pickerList}>
-          {items.length === 0 ? (
+          {useOutfits ? (
+            filteredOutfits.length === 0 ? (
+              <ThemedText size={11} variant="muted">
+                {t('bindings.pickerEmpty')}
+              </ThemedText>
+            ) : (
+              filteredOutfits.map(entry => {
+                const disabled =
+                  bound.has(entry.outfit.id) ||
+                  (entry.lookItem ? bound.has(entry.lookItem.id) : false);
+                const garmentNames = entry.garmentItems
+                  .map(garment => garment.name)
+                  .join(', ');
+                return (
+                  <TouchableOpacity
+                    key={entry.outfit.id}
+                    onPress={() => {
+                      if (disabled) return;
+                      hapticLightPress();
+                      onSelectOutfit?.(entry);
+                    }}
+                    disabled={disabled}
+                    activeOpacity={0.8}
+                    style={[
+                      styles.pickerRow,
+                      {
+                        borderColor:
+                          (theme?.colors.border.default ?? '#333333') + '55',
+                        opacity: disabled ? 0.45 : 1,
+                      },
+                    ]}
+                    accessibilityRole="button"
+                    accessibilityState={{ disabled }}
+                    testID={`avatar-outfit-${entry.outfit.id}`}
+                  >
+                    <AvatarThumb
+                      assetId={outfitPreviewAssetId(entry)}
+                      size={44}
+                      radius={8}
+                    />
+                    <View style={styles.pickerRowText}>
+                      <ThemedText size={12} weight="medium" numberOfLines={1}>
+                        {entry.outfit.label || entry.lookItem?.name || entry.outfit.outfitId}
+                      </ThemedText>
+                      <ThemedText size={10} variant="muted" numberOfLines={1}>
+                        {[entry.set.name, entry.outfit.form.toUpperCase()]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </ThemedText>
+                      {garmentNames !== '' ? (
+                        <ThemedText
+                          size={10}
+                          variant="secondary"
+                          testID={`avatar-outfit-garments-${entry.outfit.id}`}
+                        >
+                          {garmentNames}
+                        </ThemedText>
+                      ) : null}
+                      {entry.lookItem?.description ? (
+                        <ThemedText
+                          size={10}
+                          variant="secondary"
+                          testID={`appearance-picker-description-${entry.outfit.id}`}
+                        >
+                          {entry.lookItem.description}
+                        </ThemedText>
+                      ) : null}
+                      {entry.lookItem && isWatermarkedItem(entry.lookItem) ? (
+                        <WatermarkBadge
+                          testID={`appearance-picker-watermark-${entry.outfit.id}`}
+                        />
+                      ) : null}
+                    </View>
+                  </TouchableOpacity>
+                );
+              })
+            )
+          ) : items.length === 0 ? (
             <ThemedText size={11} variant="muted">
               {t('bindings.pickerEmpty')}
             </ThemedText>
@@ -523,11 +661,16 @@ export const CharacterAppearancesScreen: React.FC = () => {
 
   const [appearances, setAppearances] = useState<AvatarAppearance[]>([]);
   const [items, setItems] = useState<AvatarLibraryItem[]>([]);
+  const [setDetails, setSetDetails] = useState<AvatarSetDetail[]>([]);
+  const [cardBackups, setCardBackups] = useState<CharacterCardBackup[]>([]);
+  const [backupsAvailable, setBackupsAvailable] = useState(false);
+  const [backupBusyId, setBackupBusyId] = useState<string | null>(null);
   const [unlockedItemIds, setUnlockedItemIds] = useState<string[]>([]);
   const [doc, setDoc] = useState<ExpressionSetDoc | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [draft, setDraft] = useState<AppearanceDraft | null>(null);
+  const [draftOutfitRowId, setDraftOutfitRowId] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [saveErrors, setSaveErrors] = useState<AppearanceIssue[]>([]);
@@ -570,6 +713,51 @@ export const CharacterAppearancesScreen: React.FC = () => {
         }
       }
       setUnlockedItemIds(unlocks);
+
+      // Set details carry the outfit rows (one picker entry per outfit) and
+      // their garment looks. Optional for older mocks.
+      if (typeof listSets === 'function') {
+        try {
+          const sets = await listSets();
+          const details =
+            typeof getSet === 'function' && Array.isArray(sets)
+              ? await Promise.all(
+                  sets.map(async set => {
+                    try {
+                      return await getSet(set.id);
+                    } catch (setErr) {
+                      log.warn(`failed to load set ${set.id}:`, String(setErr));
+                      return null;
+                    }
+                  }),
+                )
+              : [];
+          setSetDetails(
+            details.filter((detail): detail is AvatarSetDetail => detail !== null),
+          );
+        } catch (setErr) {
+          log.warn('failed to load avatar sets:', String(setErr));
+          setSetDetails([]);
+        }
+      } else {
+        setSetDetails([]);
+      }
+
+      // Character card backups (changed-card surface).
+      if (typeof listCardBackups === 'function') {
+        try {
+          const backups = await listCardBackups(profileId);
+          setBackupsAvailable(true);
+          setCardBackups(Array.isArray(backups) ? backups : []);
+        } catch (backupErr) {
+          log.warn('failed to load card backups:', String(backupErr));
+          setBackupsAvailable(false);
+          setCardBackups([]);
+        }
+      } else {
+        setBackupsAvailable(false);
+        setCardBackups([]);
+      }
     } catch (err) {
       log.warn('failed to load appearances:', String(err));
       setError(avatarErrorMessage(err));
@@ -588,6 +776,7 @@ export const CharacterAppearancesScreen: React.FC = () => {
 
   useEffect(() => {
     setDraft(null);
+    setDraftOutfitRowId(null);
     setSaveErrors([]);
   }, [profileId]);
 
@@ -596,14 +785,64 @@ export const CharacterAppearancesScreen: React.FC = () => {
     [items],
   );
   const unlockedIds = useMemo(() => new Set(unlockedItemIds), [unlockedItemIds]);
+
+  /** One picker entry per outfit row; garments resolved from the set's looks. */
+  const outfitEntries = useMemo<OutfitPickerEntry[]>(() => {
+    const entries: OutfitPickerEntry[] = [];
+    for (const detail of setDetails) {
+      for (const outfit of detail.outfits) {
+        const lookId =
+          outfit.form === 'b'
+            ? outfit.bodyItemId ?? outfit.lookItemId
+            : outfit.lookItemId ?? outfit.bodyItemId;
+        const lookItem = lookId ? itemsById.get(lookId) ?? null : null;
+        const garmentItems = (outfit.garmentItemIds ?? [])
+          .map(id => itemsById.get(id))
+          .filter((item): item is AvatarLibraryItem => Boolean(item));
+        entries.push({ outfit, set: detail, lookItem, garmentItems });
+      }
+    }
+    return entries;
+  }, [setDetails, itemsById]);
+
+  const outfitByRowId = useMemo(
+    () => new Map(outfitEntries.map(entry => [entry.outfit.id, entry])),
+    [outfitEntries],
+  );
+
+  const outfitIsUnlocked = useCallback(
+    (entry: OutfitPickerEntry): boolean => {
+      if (unlockedIds.has(entry.outfit.id)) return true;
+      if (entry.outfit.lookItemId && unlockedIds.has(entry.outfit.lookItemId)) {
+        return true;
+      }
+      if (entry.outfit.bodyItemId && unlockedIds.has(entry.outfit.bodyItemId)) {
+        return true;
+      }
+      return false;
+    },
+    [unlockedIds],
+  );
+
   const visibleAppearances = useMemo(
-    () => appearances.filter(appearance => unlockedIds.has(appearance.libraryItemId)),
+    () =>
+      appearances.filter(
+        appearance =>
+          unlockedIds.has(appearance.libraryItemId) ||
+          (Boolean(appearance.outfitRowId) &&
+            unlockedIds.has(appearance.outfitRowId as string)),
+      ),
     [appearances, unlockedIds],
   );
   const visibleItems = useMemo(
     () => items.filter(item => unlockedIds.has(item.id)),
     [items, unlockedIds],
   );
+  const visibleOutfits = useMemo(
+    () => outfitEntries.filter(outfitIsUnlocked),
+    [outfitEntries, outfitIsUnlocked],
+  );
+  const useOutfits = setDetails.length > 0;
 
   const openAdd = () => {
     setSaveErrors([]);
@@ -612,10 +851,26 @@ export const CharacterAppearancesScreen: React.FC = () => {
 
   const handlePick = (item: AvatarLibraryItem) => {
     const hasActive = visibleAppearances.some(appearance => appearance.isActive);
+    setDraftOutfitRowId(null);
     setDraft({
       ...createAppearanceDraft({
         libraryItemId: item.id,
         label: item.name,
+        sortOrder: nextSortOrder(visibleAppearances),
+        isActive: !hasActive,
+      }),
+      id: null,
+    });
+    setPickerOpen(false);
+  };
+
+  const handlePickOutfit = (entry: OutfitPickerEntry) => {
+    const hasActive = visibleAppearances.some(appearance => appearance.isActive);
+    setDraftOutfitRowId(entry.outfit.id);
+    setDraft({
+      ...createAppearanceDraft({
+        libraryItemId: entry.lookItem?.id ?? entry.outfit.bodyItemId ?? '',
+        label: entry.outfit.label || entry.lookItem?.name || entry.outfit.outfitId,
         sortOrder: nextSortOrder(visibleAppearances),
         isActive: !hasActive,
       }),
@@ -648,6 +903,11 @@ export const CharacterAppearancesScreen: React.FC = () => {
     try {
       if (draft.id) {
         await updateAppearance(profileId, draft.id, payload);
+      } else if (draftOutfitRowId) {
+        await createAppearance(profileId, {
+          outfitRowId: draftOutfitRowId,
+          ...payload,
+        });
       } else {
         await createAppearance(profileId, {
           libraryItemId: draft.libraryItemId,
@@ -656,6 +916,7 @@ export const CharacterAppearancesScreen: React.FC = () => {
       }
       showToast(t('bindings.saved'));
       setDraft(null);
+      setDraftOutfitRowId(null);
       await load();
     } catch (err) {
       log.warn('failed to save appearance:', String(err));
@@ -729,6 +990,52 @@ export const CharacterAppearancesScreen: React.FC = () => {
         },
       ],
     );
+  };
+
+  const handleDownloadBackup = async (backup: CharacterCardBackup) => {
+    if (backupBusyId) return;
+    if (typeof downloadCardBackup !== 'function') return;
+    setBackupBusyId(backup.id);
+    try {
+      const file = await downloadCardBackup(profileId, backup.id, backup.mime);
+      const path = `${RNFS.CachesDirectoryPath}/${file.fileName}`;
+      await RNFS.writeFile(path, file.data, 'base64');
+      await Share.share(
+        {
+          url: `file://${path}`,
+          ...(Platform.OS === 'android' ? { message: `file://${path}` } : {}),
+          title: file.fileName,
+        },
+        { dialogTitle: t('bindings.cardBackups.download') },
+      );
+    } catch (err) {
+      showToast(
+        t('bindings.cardBackups.downloadFailed', {
+          message: avatarErrorMessage(err),
+        }),
+      );
+    } finally {
+      setBackupBusyId(null);
+    }
+  };
+
+  const handleRestoreBackup = async (backup: CharacterCardBackup) => {
+    if (backupBusyId) return;
+    if (typeof restoreCardBackup !== 'function') return;
+    setBackupBusyId(backup.id);
+    try {
+      await restoreCardBackup(profileId, backup.id);
+      showToast(t('bindings.cardBackups.restored'));
+      await load();
+    } catch (err) {
+      showToast(
+        t('bindings.cardBackups.restoreFailed', {
+          message: avatarErrorMessage(err),
+        }),
+      );
+    } finally {
+      setBackupBusyId(null);
+    }
   };
 
   const handleMove = async (appearance: AvatarAppearance, delta: -1 | 1) => {
@@ -843,6 +1150,16 @@ export const CharacterAppearancesScreen: React.FC = () => {
 
         {visibleAppearances.map((appearance, index) => {
           const item = itemsById.get(appearance.libraryItemId) ?? null;
+          const outfitEntry = appearance.outfitRowId
+            ? outfitByRowId.get(appearance.outfitRowId) ?? null
+            : null;
+          const shownItem = outfitEntry?.lookItem ?? item;
+          const thumbAssetId = outfitEntry
+            ? outfitPreviewAssetId(outfitEntry)
+            : libraryItemPreviewAssetId(item);
+          const garmentNames = (outfitEntry?.garmentItems ?? [])
+            .map(garment => garment.name)
+            .join(', ');
           const editing = draft?.id === appearance.id;
           return (
             <ThemedCard
@@ -856,7 +1173,7 @@ export const CharacterAppearancesScreen: React.FC = () => {
                 testID={`appearance-${appearance.id}`}
               >
                 <AvatarThumb
-                  assetId={libraryItemPreviewAssetId(item)}
+                  assetId={thumbAssetId}
                   size={56}
                   radius={10}
                   testID={`appearance-thumb-${appearance.id}`}
@@ -883,23 +1200,40 @@ export const CharacterAppearancesScreen: React.FC = () => {
                     ) : null}
                   </View>
                   <ThemedText size={10} variant="muted" numberOfLines={1}>
-                    {item
-                      ? t('bindings.boundTo', { name: item.name })
-                      : t('bindings.missingItem')}
+                    {outfitEntry
+                      ? t('bindings.boundTo', {
+                          name:
+                            outfitEntry.outfit.label ||
+                            shownItem?.name ||
+                            t('bindings.labelPlaceholder'),
+                        })
+                      : shownItem
+                        ? t('bindings.boundTo', { name: shownItem.name })
+                        : t('bindings.missingItem')}
                   </ThemedText>
+                  {garmentNames !== '' ? (
+                    <ThemedText
+                      size={10}
+                      variant="secondary"
+                      numberOfLines={1}
+                      testID={`appearance-garments-${appearance.id}`}
+                    >
+                      {t('bindings.garments', { garments: garmentNames })}
+                    </ThemedText>
+                  ) : null}
                   <ThemedText size={10} variant="muted" numberOfLines={1}>
                     {keySubsetLabel(appearance.expressionKeys, t)}
                   </ThemedText>
-                  {item?.description ? (
+                  {shownItem?.description ? (
                     <ThemedText
                       size={10}
                       variant="secondary"
                       testID={`appearance-description-${appearance.id}`}
                     >
-                      {item.description}
+                      {shownItem.description}
                     </ThemedText>
                   ) : null}
-                  {item && isWatermarkedItem(item) ? (
+                  {shownItem && isWatermarkedItem(shownItem) ? (
                     <WatermarkBadge
                       testID={`appearance-watermark-${appearance.id}`}
                     />
@@ -996,12 +1330,25 @@ export const CharacterAppearancesScreen: React.FC = () => {
         })}
 
         {draft && draft.id === null ? (
+          (() => {
+            const draftOutfit = draftOutfitRowId
+              ? outfitByRowId.get(draftOutfitRowId) ?? null
+              : null;
+            const draftItem = draftOutfit?.lookItem ??
+              itemsById.get(draft.libraryItemId) ??
+              null;
+            const draftGarments = (draftOutfit?.garmentItems ?? [])
+              .map(garment => garment.name)
+              .join(', ');
+            return (
           <ThemedCard elevated style={styles.card}>
             <View style={styles.bindingRow}>
               <AvatarThumb
-                assetId={libraryItemPreviewAssetId(
-                  itemsById.get(draft.libraryItemId) ?? null,
-                )}
+                assetId={
+                  draftOutfit
+                    ? outfitPreviewAssetId(draftOutfit)
+                    : libraryItemPreviewAssetId(draftItem)
+                }
                 size={56}
                 radius={10}
               />
@@ -1010,15 +1357,25 @@ export const CharacterAppearancesScreen: React.FC = () => {
                   {draft.label || t('bindings.labelPlaceholder')}
                 </ThemedText>
                 <ThemedText size={10} variant="muted" numberOfLines={1}>
-                  {itemsById.get(draft.libraryItemId)?.name ?? ''}
+                  {draftOutfit?.outfit.label ?? draftItem?.name ?? ''}
                 </ThemedText>
-                {itemsById.get(draft.libraryItemId)?.description ? (
+                {draftGarments !== '' ? (
+                  <ThemedText
+                    size={10}
+                    variant="secondary"
+                    numberOfLines={1}
+                    testID="appearance-draft-garments"
+                  >
+                    {t('bindings.garments', { garments: draftGarments })}
+                  </ThemedText>
+                ) : null}
+                {draftItem?.description ? (
                   <ThemedText
                     size={10}
                     variant="secondary"
                     testID="appearance-draft-description"
                   >
-                    {itemsById.get(draft.libraryItemId)?.description}
+                    {draftItem.description}
                   </ThemedText>
                 ) : null}
               </View>
@@ -1038,14 +1395,71 @@ export const CharacterAppearancesScreen: React.FC = () => {
               }}
             />
           </ThemedCard>
+            );
+          })()
+        ) : null}
+
+        {backupsAvailable ? (
+          <View style={styles.backupSection} testID="avatar-card-backups">
+            <ThemedText size={13} weight="bold">
+              {t('bindings.cardBackups.title')}
+            </ThemedText>
+            <ThemedText size={10} variant="muted">
+              {t('bindings.cardBackups.hint')}
+            </ThemedText>
+            {cardBackups.length === 0 ? (
+              <ThemedText size={11} variant="muted">
+                {t('bindings.cardBackups.empty')}
+              </ThemedText>
+            ) : (
+              cardBackups.map(backup => (
+                <View
+                  key={backup.id}
+                  style={styles.backupRow}
+                  testID={`avatar-card-backup-${backup.id}`}
+                >
+                  <View style={styles.flex}>
+                    <ThemedText size={11} weight="medium" numberOfLines={1}>
+                      {backup.reason || backup.id}
+                    </ThemedText>
+                    <ThemedText size={10} variant="muted" numberOfLines={1}>
+                      {backup.createdAt}
+                    </ThemedText>
+                  </View>
+                  <AvatarChip
+                    label={t('bindings.cardBackups.download')}
+                    disabled={backupBusyId !== null}
+                    onPress={() => {
+                      void handleDownloadBackup(backup);
+                    }}
+                    testID={`avatar-card-backup-download-${backup.id}`}
+                  />
+                  <AvatarChip
+                    label={t('bindings.cardBackups.restore')}
+                    disabled={backupBusyId !== null}
+                    onPress={() => {
+                      void handleRestoreBackup(backup);
+                    }}
+                    testID={`avatar-card-backup-restore-${backup.id}`}
+                  />
+                </View>
+              ))
+            )}
+          </View>
         ) : null}
       </ScrollView>
 
       <AppearanceLibraryPicker
         visible={pickerOpen}
         items={visibleItems}
-        boundItemIds={visibleAppearances.map(appearance => appearance.libraryItemId)}
+        outfits={visibleOutfits}
+        useOutfits={useOutfits}
+        boundItemIds={visibleAppearances.flatMap(appearance => [
+          appearance.libraryItemId,
+          ...(appearance.outfitRowId ? [appearance.outfitRowId] : []),
+        ])}
         onSelect={handlePick}
+        onSelectOutfit={handlePickOutfit}
         onClose={() => setPickerOpen(false)}
       />
     </View>
@@ -1062,6 +1476,7 @@ function inputStyle(theme: Theme | null | undefined) {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
+  flex: { flex: 1 },
   content: { paddingHorizontal: 14, paddingTop: 8, gap: 10 },
   headerChip: {
     flexDirection: 'row',
@@ -1152,6 +1567,19 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   pickerRowText: { flex: 1, gap: 2 },
+  backupSection: {
+    marginTop: 8,
+    padding: 12,
+    gap: 6,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: 'rgba(148,163,184,0.35)',
+  },
+  backupRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
 });
 
 export default CharacterAppearancesScreen;

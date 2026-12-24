@@ -22,7 +22,6 @@
 import type {
   AudioTagCapabilitiesDto,
   AvatarAppearanceDto,
-  AvatarBundleInstallResultDto,
   AvatarExpressionSetDto,
   AvatarImportResultDto,
   AvatarLibraryItemDto,
@@ -80,7 +79,20 @@ import type { LanSyncPairingPayload, SyncPairingPayload } from '../../sync/syncC
  * otherwise (bumping one side without the other is the deliberate-drift canary
  * the plan asks for).
  */
-export const FIXTURE_CONTRACT_VERSION = '1.18.0';
+export const FIXTURE_CONTRACT_VERSION = '1.21.0';
+
+/** 1.21.0 additions on the library item wire shape. */
+export type AvatarLibraryItemFixture = AvatarLibraryItemDto & {
+  set_row_id?: string | null;
+  look_id?: string | null;
+  role?: string | null;
+};
+
+/** 1.21.0 additions on the appearance wire shape. */
+export type AvatarAppearanceFixture = AvatarAppearanceDto & {
+  outfit_row_id?: string | null;
+  gating_json?: string;
+};
 
 const CREATED = '2026-10-12T09:00:00Z';
 const UPDATED = '2026-10-12T10:00:00Z';
@@ -1129,7 +1141,7 @@ export const outreachNotificationLiveEventFixture = {
  * `provenance_json` are JSON-encoded strings on the wire (not objects) — the
  * engine's `AvatarLibraryItem` pins that.
  */
-export const avatarLibraryItemFixture: AvatarLibraryItemDto = {
+export const avatarLibraryItemFixture: AvatarLibraryItemFixture = {
   id: 'avli-1',
   name: 'Mika',
   description: 'A warm evening look with a soft scarf.',
@@ -1138,6 +1150,9 @@ export const avatarLibraryItemFixture: AvatarLibraryItemDto = {
   provenance_json: '{"source":"import","author":"Studio"}',
   poster_asset_id: 'avat-1',
   thumb_asset_id: 'avat-2',
+  set_row_id: 'avset-1',
+  look_id: 'front',
+  role: 'look',
   created_at: '2026-11-22T10:00:00Z',
   updated_at: '2026-11-22T10:00:00Z',
   deleted_at: null,
@@ -1153,12 +1168,14 @@ export const avatarLibraryPageFixture: AvatarLibraryPageDto = {
  * carry the literal `"null"` when the appearance accepts EVERY key the profile
  * offers — the register handshake must stay SILENT in that case.
  */
-export const avatarAppearanceFixture: AvatarAppearanceDto = {
+export const avatarAppearanceFixture: AvatarAppearanceFixture = {
   id: 'avap-1',
   character_profile_id: 'prof-1',
   library_item_id: 'avli-1',
+  outfit_row_id: 'avout-1',
   label: 'Default look',
   gating_text: '',
+  gating_json: '{}',
   visibility: 'public',
   expression_keys_json: 'null',
   stance_keys_json: 'null',
@@ -1242,20 +1259,262 @@ export const avatarImportResultFixture: AvatarImportResultDto = {
 };
 
 /** `POST /api/avatar/library/install-bundle` — idempotent `.sba` install. */
-export const avatarBundleInstallResultFixture: AvatarBundleInstallResultDto = {
-  item: {
-    ...avatarLibraryItemFixture,
-    id: 'avli-2',
-    provenance_json:
-      '{"source":"marketplace","bundle_sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}',
-    poster_asset_id: 'avat-4',
-    thumb_asset_id: 'avat-5',
-  },
+export const avatarBundleInstallResultFixture = {
   already_installed: false,
   bundle_sha256: '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08',
-  assets_imported: 3,
-  assets_reused: 0,
+  set: {
+    row_id: 'avset-1',
+    id: 'soulbits.draconia.default',
+    author: 'Soulbits',
+    name: 'Draconia — default outfit',
+    licence: 'proprietary',
+    version: 1,
+  },
+  character_card: {
+    status: 'imported',
+    profile_id: 'prof-1',
+  },
+  looks: [
+    {
+      id: 'front',
+      role: 'look',
+      library_item_id: 'avli-1',
+      name: 'Draconia — default outfit, front',
+      created: true,
+    },
+  ],
+  outfits: [
+    {
+      id: 'default',
+      row_id: 'avout-1',
+      label: 'Default outfit',
+      appearance_id: 'avap-1',
+      nsfw: false,
+      disabled: false,
+      bound: true,
+      worn: true,
+    },
+  ],
+  counts: {
+    looks: 1,
+    outfits: 1,
+    assets_imported: 3,
+    assets_reused: 0,
+    nsfw: 0,
+    disabled: 0,
+  },
   warnings: [],
+  code: null,
+};
+
+/** `POST /api/avatar/library/inspect-bundle` — summary before install. */
+export const avatarBundleInspectResultFixture = {
+  set: {
+    id: 'soulbits.draconia.default',
+    name: 'Draconia — default outfit',
+    author: 'Soulbits',
+    licence: 'proprietary',
+  },
+  character_card: true,
+  looks: [
+    {
+      id: 'front',
+      role: 'look',
+      name: 'Draconia — default outfit, front',
+      variant: 'rive',
+    },
+  ],
+  outfits: [
+    {
+      id: 'default',
+      label: 'Default outfit',
+      look_count: 1,
+      stance_count: 0,
+      nsfw: false,
+      disabled: false,
+    },
+  ],
+  worn_first: 'default',
+  counts: {
+    looks: 1,
+    outfits: 1,
+    nsfw: 0,
+    disabled: 0,
+  },
+};
+
+/** `GET /api/avatar/characters/:profileId/appearances/:appearanceId/manifest`. */
+export const avatarAppearanceDocumentFixture = {
+  appearance_id: 'avap-1',
+  set_id: 'soulbits.draconia.default',
+  outfit_id: 'default',
+  stance: 'seated',
+  nsfw: false,
+  disabled: false,
+  look: {
+    library_item_id: 'avli-1',
+    name: 'Draconia — default outfit, front',
+    variant: 'rive',
+    manifest: {
+      artboard: 'Draconia',
+      defaultState: 'idle',
+    },
+    provenance: {
+      source: 'import',
+      author: 'Soulbits',
+    },
+    poster_asset_id: 'avat-1',
+    thumb_asset_id: 'avat-2',
+    assets: [
+      {
+        id: 'avat-3',
+        kind: 'rive',
+        mime: 'application/x-rive',
+        width: null,
+        height: null,
+        duration_ms: null,
+        byte_size: 48213,
+        content_sha256:
+          '37b2b9b6f1b3d5f7f0b0d5c2a1e9f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0',
+        url: '/api/avatar/assets/avat-3',
+        poster_url: '/api/avatar/assets/avat-3/poster',
+        thumb_url: '/api/avatar/assets/avat-3/thumb',
+        flags: { container: 'rive', usable: true },
+        usable: true,
+        reject_reasons: [],
+        warnings: [],
+      },
+    ],
+  },
+  body: null,
+  garments: [],
+  state: null,
+};
+
+/** `POST /api/avatar/characters/:profileId/appearances/bind-set`. */
+export const avatarBindSetResultFixture = {
+  outfits: [
+    {
+      id: 'default',
+      row_id: 'avout-1',
+      label: 'Default outfit',
+      appearance_id: 'avap-1',
+      worn: true,
+      created: true,
+    },
+  ],
+};
+
+/** Typed 409 body for exporting an item that is not an outfit design. */
+export const avatarAppearanceNotADesignFixture = {
+  error: 'avatar library item is not the default look of an outfit',
+  code: 'not_a_design',
+};
+
+/** `GET /api/avatar/sets/:id` — the set row plus looks and outfit rows. */
+export const avatarSetFixture = {
+  id: 'avset-1',
+  set_id: 'soulbits.draconia.default',
+  author: 'Soulbits',
+  name: 'Draconia — default outfit',
+  description: '',
+  licence: 'proprietary',
+  provenance_json: '{"source":"import"}',
+  bundle_sha256: '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08',
+  version: 1,
+  profile_id: 'prof-1',
+  card_profiles_json: '[{"profile_id":"prof-1","role":"card"}]',
+  card_sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+  last_result_json: '{}',
+  created_at: '2026-12-24T10:00:00Z',
+  updated_at: '2026-12-24T10:00:00Z',
+  deleted_at: null,
+  looks: [
+    {
+      id: 'avli-1',
+      name: 'Draconia — default outfit, front',
+      description: '',
+      variant: 'rive',
+      manifest_json: '{}',
+      provenance_json: '{}',
+      poster_asset_id: null,
+      thumb_asset_id: null,
+      set_row_id: 'avset-1',
+      look_id: 'front',
+      role: 'look',
+      created_at: '2026-12-24T10:00:00Z',
+      updated_at: '2026-12-24T10:00:00Z',
+      deleted_at: null,
+    },
+  ],
+  outfits: [
+    {
+      id: 'avout-1',
+      set_row_id: 'avset-1',
+      outfit_id: 'default',
+      label: 'Default outfit',
+      visibility: 'public',
+      form: 'r',
+      look_item_id: 'avli-1',
+      state: null,
+      stance_looks_json: '{}',
+      body_item_id: null,
+      garment_item_ids_json: '[]',
+      nsfw: 0,
+      disabled: 0,
+      worn_first: 1,
+      gating_text: '',
+      gating_json: '{}',
+      expression_keys_json: 'null',
+      stance_keys_json: 'null',
+      sort_order: 0,
+      created_at: '2026-12-24T10:00:00Z',
+      updated_at: '2026-12-24T10:00:00Z',
+      deleted_at: null,
+    },
+  ],
+};
+
+/** `GET /api/avatar/sets` — the live sets (without looks/outfits). */
+export const avatarSetListFixture = {
+  items: [
+    (() => {
+      const set = { ...avatarSetFixture };
+      delete (set as { looks?: unknown }).looks;
+      delete (set as { outfits?: unknown }).outfits;
+      return set;
+    })(),
+  ],
+};
+
+/** `POST /api/avatar/sets/:id/card` — overwrite (200) and copy (201). */
+export const avatarSetCardOverwriteFixture = {
+  profiles: [{ profile_id: 'prof-1', backup_id: 'cbak-1' }],
+};
+export const avatarSetCardCopyFixture = {
+  profile_id: 'prof-2',
+};
+
+/** `GET /api/character-profiles/:id/card-backups`. */
+export const characterCardBackupsFixture = {
+  items: [
+    {
+      id: 'cbak-1',
+      profile_id: 'prof-1',
+      set_row_id: 'avset-1',
+      mime: 'image/png',
+      sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+      reason: 'set_update',
+      created_at: '2026-12-24T10:00:00Z',
+    },
+  ],
+};
+
+/** `POST /api/character-profiles/:id/card-backups/:backupId/restore`. */
+export const characterCardRestoreFixture = {
+  profile_id: 'prof-1',
+  backup_id: 'cbak-2',
+  restored_backup_id: 'cbak-1',
 };
 
 /**
@@ -1400,14 +1659,24 @@ export const CONTRACT_FIXTURES: Record<string, unknown> = {
   engineLogLevelOk: engineLogLevelOkFixture,
   outreachNotificationEvent: outreachNotificationEventFixture,
   outreachNotificationLiveEvent: outreachNotificationLiveEventFixture,
-  // Avatar (contract 1.14.0)
+  // Avatar (contract 1.14.0-1.21.0)
   avatarLibraryItem: avatarLibraryItemFixture,
   avatarLibraryPage: avatarLibraryPageFixture,
   avatarAppearance: avatarAppearanceFixture,
   avatarAppearanceList: avatarAppearanceListFixture,
+  avatarAppearanceDocument: avatarAppearanceDocumentFixture,
+  avatarBindSetResult: avatarBindSetResultFixture,
+  avatarAppearanceNotADesign: avatarAppearanceNotADesignFixture,
   avatarManifest: avatarManifestFixture,
   avatarImportResult: avatarImportResultFixture,
   avatarBundleInstallResult: avatarBundleInstallResultFixture,
+  avatarBundleInspectResult: avatarBundleInspectResultFixture,
+  avatarSet: avatarSetFixture,
+  avatarSetList: avatarSetListFixture,
+  avatarSetCardOverwrite: avatarSetCardOverwriteFixture,
+  avatarSetCardCopy: avatarSetCardCopyFixture,
+  characterCardBackups: characterCardBackupsFixture,
+  characterCardRestore: characterCardRestoreFixture,
   avatarState: avatarStateFixture,
   avatarExpressionSet: avatarExpressionSetFixture,
   avatarRelationship: avatarRelationshipFixture,

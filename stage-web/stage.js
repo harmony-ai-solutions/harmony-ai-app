@@ -38,9 +38,11 @@ import {
   encodeEnvelope,
   toWireState,
 } from '@soulbitsai/avatar-stage';
-// Side-effect import: registers the `sheet` variant. Without it
-// `createStage({variant:"sheet"})` throws `adapter_not_registered`.
+// Side-effect imports: register the `sheet` and `vrm` variants. Without them
+// `createStage` throws `adapter_not_registered`. The VRM entry registers only;
+// `three` and `@pixiv/three-vrm` stay behind the adapter's lazy imports.
 import '@soulbitsai/avatar-stage/adapters/sheet';
+import '@soulbitsai/avatar-stage/adapters/vrm';
 
 /** @typedef {import('@soulbitsai/avatar-stage').Stage} Stage */
 
@@ -87,6 +89,8 @@ let stage = null;
 let readySent = false;
 let bootFailed = false;
 let bootStarted = false;
+/** Serialized promise chain: a loadAppearance call settles before any dispatch. */
+let appearanceChain = Promise.resolve();
 
 const now = () => Date.now();
 const hostClock = createHostClock({ now });
@@ -153,6 +157,36 @@ function absolutizeManifest(manifest, baseUrl) {
       }))
     : [];
   return { ...manifest, assets };
+}
+
+/** One resolved look inside an appearance document (assets absolutized). */
+function absolutizeLook(look, baseUrl) {
+  if (!look || typeof look !== 'object') return look;
+  return absolutizeManifest(look, baseUrl);
+}
+
+/**
+ * Absolutize every resolved look an appearance document carries (look, body,
+ * garments) against the loopback base URL. The document itself is passed
+ * through unchanged apart from the nested asset URLs.
+ */
+function absolutizeDocument(doc, baseUrl) {
+  if (!doc || typeof doc !== 'object') return doc;
+  const garments = Array.isArray(doc.garments)
+    ? doc.garments.map(garment => absolutizeLook(garment, baseUrl))
+    : [];
+  return {
+    ...doc,
+    look: doc.look ? absolutizeLook(doc.look, baseUrl) : null,
+    body: doc.body ? absolutizeLook(doc.body, baseUrl) : null,
+    garments,
+  };
+}
+
+/** The variant of the look an appearance document mounts. */
+function documentVariant(doc) {
+  const look = doc && (doc.look || doc.body || (Array.isArray(doc.garments) ? doc.garments[0] : null));
+  return look && typeof look.variant === 'string' ? look.variant : '';
 }
 
 /**
@@ -296,19 +330,46 @@ function sendReady() {
   });
 }
 
+/**
+ * Apply one event only after any queued appearance load has settled: the host
+ * injects `__avatarStageLoadAppearance(document)` BEFORE the stance event, so
+ * the re-seed is guaranteed to land before the event is dispatched (§11).
+ */
 function handleStageEvent(event) {
   if (!stage || !event || typeof event.type !== 'string') return;
-  if (event.type === STAGE_LOCAL_EVENT_TYPE.SNAPSHOT) {
-    // Defensive: the init path already applied the snapshot.
-    stage.applySnapshot(event.payload);
-    return;
-  }
-  try {
-    stage.dispatch(event);
-  } catch (error) {
-    console.warn('[avatar-stage] dispatch failed', error);
-  }
+  appearanceChain = appearanceChain
+    .then(() => {
+      if (!stage) return;
+      if (event.type === STAGE_LOCAL_EVENT_TYPE.SNAPSHOT) {
+        // Defensive: the init path already applied the snapshot.
+        stage.applySnapshot(event.payload);
+        return;
+      }
+      stage.dispatch(event);
+    })
+    .catch(error => {
+      console.warn('[avatar-stage] dispatch failed', error);
+    });
 }
+
+/**
+ * Host → stage re-seed channel: the host fetched the appearance-level document
+ * for a new stance and injects it BEFORE the stance event is sent. The load is
+ * chained ahead of every subsequent dispatch.
+ */
+window.__avatarStageLoadAppearance = nextDocument => {
+  if (!stage || !nextDocument || typeof nextDocument !== 'object') return false;
+  const init = window.__AVATAR_STAGE_INIT__ || {};
+  const base =
+    typeof init.baseUrl === 'string' ? init.baseUrl.replace(/\/+$/, '') : '';
+  const document = absolutizeDocument(nextDocument, base);
+  appearanceChain = appearanceChain
+    .then(() => stage && stage.loadAppearance(document))
+    .catch(error => {
+      console.error('[avatar-stage] re-seed failed', error);
+    });
+  return true;
+};
 
 function receive(raw) {
   const decoded = decodeEnvelope(raw);
@@ -363,21 +424,34 @@ async function boot() {
     requestId: 'boot',
   });
 
-  const manifest = absolutizeManifest(init.manifest, init.baseUrl);
-  const variant = init.variant || (manifest && manifest.variant) || 'sheet';
+  const useDocument = Boolean(init.document && typeof init.document === 'object');
+  const document = useDocument
+    ? absolutizeDocument(init.document, init.baseUrl)
+    : null;
+  const manifest = useDocument
+    ? null
+    : absolutizeManifest(init.manifest, init.baseUrl);
+  const variant =
+    init.variant ||
+    documentVariant(document) ||
+    (manifest && manifest.variant) ||
+    'sheet';
 
   // Rive (6-2): the adapter is registered by a lazy import BEFORE createStage,
   // and the runtime's WASM location + `.riv` byte fetch ride along as
   // `adapterOptions`. Sheet sessions never resolve any of this.
   let adapterOptions = null;
   if (variant === RIVE_VARIANT) {
-    adapterOptions = await prepareRiveAdapter(manifest);
+    const riveManifest = document
+      ? document.look || document.body || null
+      : manifest;
+    adapterOptions = await prepareRiveAdapter(riveManifest);
   }
 
   try {
     const created = await createStage({
       variant,
-      manifest,
+      manifest: useDocument ? document : manifest,
       canvas: root,
       transitionBudget: 'phone',
       transitionMs:
@@ -438,8 +512,13 @@ window.__avatarStageAcceptInit = nextInit => {
   if (!nextInit || typeof nextInit !== 'object') return;
   window.__AVATAR_STAGE_INIT__ = nextInit;
   if (stage) {
-    if (nextInit.snapshot && typeof nextInit.snapshot === 'object') {
-      stage.applySnapshot(nextInit.snapshot);
+    const base =
+      typeof nextInit.baseUrl === 'string' ? nextInit.baseUrl.replace(/\/+$/, '') : '';
+    if (nextInit.document && typeof nextInit.document === 'object') {
+      const absolute = absolutizeDocument(nextInit.document, base);
+      appearanceChain = appearanceChain
+        .then(() => stage && stage.loadAppearance(absolute))
+        .catch(error => console.error('[avatar-stage] init re-seed failed', error));
     }
     return;
   }
@@ -459,7 +538,12 @@ window.__avatarStageReseed = nextInit => {
   window.__AVATAR_STAGE_INIT__ = nextInit;
   if (!stage) return;
   if (nextInit.snapshot && typeof nextInit.snapshot === 'object') {
-    stage.applySnapshot(nextInit.snapshot);
+    appearanceChain = appearanceChain
+      .then(() => stage && stage.applySnapshot(nextInit.snapshot))
+      .catch(error => console.warn('[avatar-stage] snapshot re-seed failed', error));
+  }
+  if (nextInit.document && typeof nextInit.document === 'object') {
+    window.__avatarStageLoadAppearance(nextInit.document);
   }
 };
 

@@ -1,0 +1,277 @@
+/**
+ * Stage seed + stance re-seed (avatar bundle phase 4-2, AvatarBundleSpec §11).
+ *
+ * The seed takes the active appearance, reads the stance from the snapshot's
+ * current expression, fetches the appearance-level document with that stance
+ * and mounts it. A stance event whose document names another look re-seeds
+ * BEFORE the event is dispatched; the same look does not re-seed.
+ */
+
+import type { AppearanceDocument, StageEvent } from '@soulbitsai/avatar-stage';
+
+const mockGetAvatarState = jest.fn();
+const mockFetchAppearanceDocument = jest.fn();
+
+jest.mock('../../../utils/logger', () => ({
+  createLogger: () => ({
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+    debug: jest.fn(),
+  }),
+}));
+
+jest.mock('../../engine/EngineApiClient', () => ({
+  engineApiClient: {
+    getAvatarState: (...args: unknown[]) => mockGetAvatarState(...args),
+  },
+}));
+
+jest.mock('../../engine/EngineService', () => ({
+  getEngineConnection: () => ({
+    adminBaseUrl: 'http://127.0.0.1:28081',
+    token: 'tok',
+  }),
+  onEngineConnectionChange: jest.fn(() => () => {}),
+}));
+
+jest.mock('../avatarClient', () => ({
+  fetchAppearanceDocument: (...args: unknown[]) =>
+    mockFetchAppearanceDocument(...args),
+}));
+
+import {
+  dispatchStageEventWithStanceReseed,
+  loadAvatarStageSeed,
+  planStageStanceReseed,
+} from '../avatarService';
+
+function appearance(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'avap-1',
+    character_profile_id: 'prof-1',
+    library_item_id: 'avli-1',
+    outfit_row_id: 'avout-1',
+    label: 'Default',
+    gating_text: '',
+    visibility: 'public',
+    expression_keys_json: 'null',
+    stance_keys_json: 'null',
+    is_active: 1,
+    sort_order: 0,
+    created_at: '2026-11-22T10:00:00Z',
+    updated_at: '2026-11-22T10:00:00Z',
+    deleted_at: null,
+    ...overrides,
+  };
+}
+
+function documentFor(lookId: string, stance = 'seated'): AppearanceDocument {
+  return {
+    appearance_id: 'avap-1',
+    set_id: 'soulbits.draconia.default',
+    outfit_id: 'default',
+    stance,
+    nsfw: false,
+    disabled: false,
+    look: {
+      library_item_id: lookId,
+      name: `Look ${lookId}`,
+      variant: 'rive',
+      manifest: { artboard: 'Draconia' },
+      assets: [
+        {
+          id: 'avat-3',
+          kind: 'rive',
+          url: '/api/avatar/assets/avat-3',
+          poster_url: '/api/avatar/assets/avat-3/poster',
+          thumb_url: '/api/avatar/assets/avat-3/thumb',
+        },
+      ],
+    },
+    body: null,
+    garments: [],
+    state: null,
+  };
+}
+
+beforeEach(() => {
+  jest.clearAllMocks();
+});
+
+describe('loadAvatarStageSeed', () => {
+  it('fetches the appearance document for the snapshot stance', async () => {
+    mockGetAvatarState.mockResolvedValue({
+      entity_id: 'ent-1',
+      current_expression: {
+        emotional_state: 'calm',
+        facial_expression: 'soft',
+        expression_key: 'neutral',
+        stance_key: 'seated',
+      },
+      active_appearance: appearance(),
+      available_appearances: [appearance()],
+      expression_set_ref: { set: 'character', registry: true, presences: [] },
+    });
+    const doc = documentFor('avli-seated', 'seated');
+    mockFetchAppearanceDocument.mockResolvedValue(doc);
+
+    const seed = await loadAvatarStageSeed('ent-1');
+
+    expect(mockFetchAppearanceDocument).toHaveBeenCalledWith(
+      'prof-1',
+      'avap-1',
+      'seated',
+    );
+    expect(seed).toMatchObject({
+      entityId: 'ent-1',
+      document: doc,
+      mountedLookId: 'avli-seated',
+      profileId: 'prof-1',
+      appearanceId: 'avap-1',
+      posterUrl: '/api/avatar/assets/avat-3/poster',
+    });
+    expect(seed.snapshot.active_appearance?.id).toBe('avap-1');
+  });
+
+  it('fetches the default stance when the snapshot has no stance', async () => {
+    mockGetAvatarState.mockResolvedValue({
+      entity_id: 'ent-1',
+      current_expression: null,
+      active_appearance: appearance(),
+      available_appearances: [appearance()],
+      expression_set_ref: { set: 'character', registry: true, presences: [] },
+    });
+    const doc = documentFor('avli-1', '');
+    mockFetchAppearanceDocument.mockResolvedValue(doc);
+
+    const seed = await loadAvatarStageSeed('ent-1');
+
+    expect(mockFetchAppearanceDocument).toHaveBeenCalledWith(
+      'prof-1',
+      'avap-1',
+      '',
+    );
+    expect(seed.mountedLookId).toBe('avli-1');
+  });
+
+  it('resolves with no document when the entity has no appearance', async () => {
+    mockGetAvatarState.mockResolvedValue({
+      entity_id: 'ent-1',
+      current_expression: null,
+      active_appearance: null,
+      available_appearances: [],
+      expression_set_ref: { set: '', registry: false, presences: [] },
+    });
+
+    const seed = await loadAvatarStageSeed('ent-1');
+
+    expect(mockFetchAppearanceDocument).not.toHaveBeenCalled();
+    expect(seed.document).toBeNull();
+    expect(seed.mountedLookId).toBeNull();
+  });
+});
+
+describe('stance re-seed', () => {
+  const stanceEvent = (stanceKey: string): StageEvent =>
+    ({
+      type: 'AI_EXPRESSION_UPDATE',
+      payload: {
+        emotional_state: 'calm',
+        facial_expression: 'seated',
+        stance_key: stanceKey,
+      },
+      t: 1000,
+    }) as StageEvent;
+
+  it('fetches the stance document and re-seeds BEFORE dispatching', async () => {
+    const event = stanceEvent('seated');
+    const doc = documentFor('avli-seated', 'seated');
+    mockFetchAppearanceDocument.mockResolvedValue(doc);
+    const order: string[] = [];
+
+    const reseeded = await dispatchStageEventWithStanceReseed(event, {
+      profileId: 'prof-1',
+      appearanceId: 'avap-1',
+      mountedLookId: 'avli-1',
+      currentStance: '',
+      loadAppearance: loaded => {
+        expect(loaded).toBe(doc);
+        order.push('load');
+      },
+      sendEvent: () => {
+        order.push('send');
+      },
+    });
+
+    expect(mockFetchAppearanceDocument).toHaveBeenCalledWith(
+      'prof-1',
+      'avap-1',
+      'seated',
+    );
+    expect(reseeded).toBe(true);
+    expect(order).toEqual(['load', 'send']);
+  });
+
+  it('does not re-seed when the document names the mounted look', async () => {
+    const event = stanceEvent('seated');
+    mockFetchAppearanceDocument.mockResolvedValue(documentFor('avli-1', 'seated'));
+    const loadAppearance = jest.fn();
+    const sendEvent = jest.fn();
+
+    const reseeded = await dispatchStageEventWithStanceReseed(event, {
+      profileId: 'prof-1',
+      appearanceId: 'avap-1',
+      mountedLookId: 'avli-1',
+      currentStance: '',
+      loadAppearance,
+      sendEvent,
+    });
+
+    expect(reseeded).toBe(false);
+    expect(loadAppearance).not.toHaveBeenCalled();
+    expect(sendEvent).toHaveBeenCalledWith(event);
+  });
+
+  it('skips the document fetch for an expression-only update at no stance', async () => {
+    const event = {
+      type: 'AI_EXPRESSION_UPDATE',
+      payload: {
+        emotional_state: 'happy',
+        facial_expression: 'smile',
+        expression_key: 'joy',
+      },
+      t: 1000,
+    } as StageEvent;
+
+    await expect(
+      planStageStanceReseed(event, {
+        profileId: 'prof-1',
+        appearanceId: 'avap-1',
+        mountedLookId: 'avli-1',
+        currentStance: '',
+      }),
+    ).resolves.toBeNull();
+    expect(mockFetchAppearanceDocument).not.toHaveBeenCalled();
+  });
+
+  it('still dispatches when the document fetch fails (fail-open)', async () => {
+    mockFetchAppearanceDocument.mockRejectedValue(new Error('engine offline'));
+    const sendEvent = jest.fn();
+
+    const reseeded = await dispatchStageEventWithStanceReseed(
+      stanceEvent('seated'),
+      {
+        profileId: 'prof-1',
+        appearanceId: 'avap-1',
+        mountedLookId: 'avli-1',
+        currentStance: '',
+        loadAppearance: jest.fn(),
+        sendEvent,
+      },
+    );
+
+    expect(reseeded).toBe(false);
+    expect(sendEvent).toHaveBeenCalled();
+  });
+});

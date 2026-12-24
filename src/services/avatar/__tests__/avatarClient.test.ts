@@ -18,19 +18,32 @@
 import type { AvatarClient } from '@soulbitsai/avatar-profile-client';
 
 import {
+  AVATAR_BUNDLE_UNSUPPORTED_FORMAT_MESSAGE,
+  AVATAR_NSFW_GATE_MISSING_MESSAGE,
   AVATAR_PROFILE_EXTENSIONS_KEY,
+  applySetCardAction,
+  avatarBundleErrorKey,
+  bindSet,
   buildAvatarFormData,
   clearAvatarAssetCache,
+  createAppearance,
   createAvatarProfileClient,
   createAvatarTransport,
+  fetchAppearanceDocument,
   fetchAvatarAssetBytes,
   expressionNamespaceOf,
   createLibraryItem,
   getLibraryItem,
+  getSet,
   importLibraryAssets,
+  inspectBundle,
   installLibraryBundle,
+  listAppearances,
+  listCardBackups,
   listLibrary,
+  listSets,
   loadAvatarAssetDataUrl,
+  restoreCardBackup,
   updateLibraryItem,
   resetAvatarAssetCacheLifecycleForTests,
   saveExpressionSet,
@@ -274,16 +287,52 @@ describe('multipart import wiring', () => {
     expect((input.files[0].data as { uri: string }).uri).toBe('file:///a.mp4');
   });
 
-  it('installs a .sba bundle with its source and never auto-binds', async () => {
+  it('installs a .sba bundle with its source and maps the set result', async () => {
     const transport = jest.fn(async (_request: RecordedRequest) => ({
       status: 200,
       body: {
         already_installed: false,
         bundle_sha256: 'abc',
-        assets_imported: 2,
-        assets_reused: 0,
+        set: {
+          row_id: 'avset-1',
+          id: 'soulbits.draconia.default',
+          author: 'Soulbits',
+          name: 'Draconia',
+          licence: 'proprietary',
+          version: 1,
+        },
+        character_card: { status: 'imported', profile_id: 'prof-1' },
+        looks: [
+          {
+            id: 'front',
+            role: 'look',
+            library_item_id: 'avli-1',
+            name: 'Front',
+            created: true,
+          },
+        ],
+        outfits: [
+          {
+            id: 'default',
+            row_id: 'avout-1',
+            label: 'Default outfit',
+            appearance_id: 'avap-1',
+            nsfw: false,
+            disabled: false,
+            bound: true,
+            worn: true,
+          },
+        ],
+        counts: {
+          looks: 1,
+          outfits: 1,
+          assets_imported: 2,
+          assets_reused: 0,
+          nsfw: 0,
+          disabled: 0,
+        },
         warnings: [],
-        item: { ...wireItem, id: 'avli-bundle' },
+        code: null,
       },
     }));
     setAvatarClientForTests({ transport } as unknown as AvatarClient);
@@ -311,10 +360,16 @@ describe('multipart import wiring', () => {
     expect(result).toMatchObject({
       alreadyInstalled: false,
       bundleSha256: 'abc',
-      assetsImported: 2,
-      assetsReused: 0,
+      set: { rowId: 'avset-1', id: 'soulbits.draconia.default' },
+      characterCard: { status: 'imported', profileId: 'prof-1' },
+      counts: { looks: 1, outfits: 1, assetsImported: 2, assetsReused: 0 },
     });
-    expect(result.item).toMatchObject({ id: 'avli-bundle', description: '' });
+    expect(result.outfits[0]).toMatchObject({
+      rowId: 'avout-1',
+      bound: true,
+      worn: true,
+    });
+    expect((result as unknown as { item?: unknown }).item).toBeUndefined();
   });
 
   it('builds a FormData with RN file descriptors and shared fields', () => {
@@ -430,22 +485,40 @@ describe('library item description (engine phase 8-6)', () => {
     expect(updated.description).toBe('New look');
   });
 
-  it('keeps description on the install-bundle result item', async () => {
+  it('keeps set-backed fields on library items and maps the install result', async () => {
     const transport = transportFake(200, {
-      already_installed: true,
-      bundle_sha256: 'sha',
-      assets_imported: 0,
-      assets_reused: 3,
-      warnings: [],
-      item: describedWire,
+      items: [{ ...describedWire, set_row_id: 'avset-1', look_id: 'front', role: 'look' }],
+    });
+    const items = await listLibrary();
+    expect(items[0]).toMatchObject({
+      description: 'Silver hair, moonlit gown',
+      setRowId: 'avset-1',
+      lookId: 'front',
+      role: 'look',
+    });
+
+    transport.mockResolvedValueOnce({
+      status: 200,
+      body: {
+        already_installed: true,
+        bundle_sha256: 'sha',
+        set: { row_id: 'avset-1', id: 'set', author: 'A', name: 'Set', licence: 'x', version: 1 },
+        character_card: { status: 'changed', profile_id: 'prof-1' },
+        looks: [],
+        outfits: [],
+        counts: { looks: 0, outfits: 0, assets_imported: 0, assets_reused: 3, nsfw: 0, disabled: 0 },
+        warnings: ['nsfw_gate_missing'],
+        code: null,
+      },
     });
     const result = await installLibraryBundle({
       name: 'avatar.sba',
       type: 'application/zip',
       data: new Uint8Array([1, 2]),
     });
-    expect(result.item?.description).toBe('Silver hair, moonlit gown');
     expect(result.alreadyInstalled).toBe(true);
+    expect(result.characterCard.status).toBe('changed');
+    expect(result.warnings).toEqual(['nsfw_gate_missing']);
   });
 
   it('keeps the engine typed error code on a rejected description', async () => {
@@ -599,5 +672,280 @@ describe('authored expression set (profile extensions)', () => {
     ).rejects.toMatchObject({
       code: 'not_found',
     });
+  });
+});
+
+describe('bundle format client (contract 1.21.0)', () => {
+  function transportFake(status: number, body: unknown) {
+    const transport = jest.fn(async (_request: RecordedRequest) => ({
+      status,
+      body,
+    }));
+    setAvatarClientForTests({ transport } as unknown as AvatarClient);
+    return transport;
+  }
+
+  it('maps the inspect summary from the engine wire shape', async () => {
+    const transport = transportFake(200, {
+      set: {
+        id: 'soulbits.draconia.default',
+        name: 'Draconia',
+        author: 'Soulbits',
+        licence: 'proprietary',
+      },
+      character_card: true,
+      looks: [{ id: 'front', role: 'look', name: 'Front', variant: 'rive' }],
+      outfits: [
+        {
+          id: 'default',
+          label: 'Default outfit',
+          look_count: 1,
+          stance_count: 0,
+          nsfw: false,
+          disabled: false,
+        },
+      ],
+      worn_first: 'default',
+      counts: { looks: 1, outfits: 1, nsfw: 0, disabled: 0 },
+    });
+
+    const summary = await inspectBundle({
+      name: 'draconia.sba',
+      type: 'application/zip',
+      data: new Uint8Array([1]),
+    });
+
+    expect(transport.mock.calls[0][0]).toMatchObject({
+      method: 'POST',
+      path: '/api/avatar/library/inspect-bundle',
+    });
+    expect(summary).toMatchObject({
+      set: { id: 'soulbits.draconia.default', name: 'Draconia' },
+      characterCard: true,
+      wornFirst: 'default',
+      outfits: [{ id: 'default', lookCount: 1, stanceCount: 0 }],
+      counts: { looks: 1, outfits: 1, nsfw: 0, disabled: 0 },
+    });
+  });
+
+  it('maps sets, the set detail, the appearance document and bind-set', async () => {
+    const transport = transportFake(200, {
+      items: [
+        {
+          id: 'avset-1',
+          set_id: 'soulbits.draconia.default',
+          author: 'Soulbits',
+          name: 'Draconia',
+          description: '',
+          licence: 'proprietary',
+          bundle_sha256: 'sha',
+          version: 1,
+          profile_id: 'prof-1',
+        },
+      ],
+    });
+    const sets = await listSets();
+    expect(sets[0]).toMatchObject({
+      id: 'avset-1',
+      setId: 'soulbits.draconia.default',
+      name: 'Draconia',
+    });
+
+    transport.mockResolvedValueOnce({
+      status: 200,
+      body: {
+        id: 'avset-1',
+        set_id: 'soulbits.draconia.default',
+        name: 'Draconia',
+        looks: [
+          {
+            id: 'avli-1',
+            name: 'Front',
+            variant: 'rive',
+            role: 'look',
+            set_row_id: 'avset-1',
+            look_id: 'front',
+          },
+        ],
+        outfits: [
+          {
+            id: 'avout-1',
+            set_row_id: 'avset-1',
+            outfit_id: 'default',
+            label: 'Default outfit',
+            form: 'r',
+            look_item_id: 'avli-1',
+            stance_looks_json: '{"seated":"avli-2"}',
+            garment_item_ids_json: '[]',
+            worn_first: 1,
+          },
+        ],
+      },
+    });
+    const detail = await getSet('avset-1');
+    expect(detail.looks[0]).toMatchObject({ id: 'avli-1', role: 'look' });
+    expect(detail.outfits[0]).toMatchObject({
+      id: 'avout-1',
+      lookItemId: 'avli-1',
+      stanceLooks: { seated: 'avli-2' },
+      wornFirst: true,
+    });
+
+    transport.mockResolvedValueOnce({
+      status: 200,
+      body: {
+        appearance_id: 'avap-1',
+        set_id: 'soulbits.draconia.default',
+        outfit_id: 'default',
+        stance: 'seated',
+        nsfw: false,
+        disabled: false,
+        look: {
+          library_item_id: 'avli-2',
+          variant: 'rive',
+          assets: [{ id: 'a1', url: '/api/avatar/assets/a1' }],
+        },
+        body: null,
+        garments: [],
+        state: null,
+      },
+    });
+    const doc = await fetchAppearanceDocument('prof-1', 'avap-1', 'seated');
+    expect(transport.mock.calls[2][0]).toMatchObject({
+      method: 'GET',
+      path: '/api/avatar/characters/prof-1/appearances/avap-1/manifest?stance=seated',
+    });
+    expect(doc.look?.library_item_id).toBe('avli-2');
+
+    transport.mockResolvedValueOnce({
+      status: 200,
+      body: {
+        outfits: [
+          {
+            id: 'default',
+            row_id: 'avout-1',
+            label: 'Default outfit',
+            appearance_id: 'avap-1',
+            worn: true,
+            created: true,
+          },
+        ],
+      },
+    });
+    const bound = await bindSet('prof-1', 'avset-1');
+    expect(transport.mock.calls[3][0]).toMatchObject({
+      method: 'POST',
+      path: '/api/avatar/characters/prof-1/appearances/bind-set',
+      body: { set_row_id: 'avset-1' },
+    });
+    expect(bound.outfits[0]).toMatchObject({
+      rowId: 'avout-1',
+      appearanceId: 'avap-1',
+      worn: true,
+    });
+  });
+
+  it('creates an appearance from an outfit row id and keeps outfit fields on rows', async () => {
+    const transport = transportFake(201, {
+      id: 'avap-2',
+      character_profile_id: 'prof-1',
+      library_item_id: 'avli-1',
+      outfit_row_id: 'avout-1',
+      label: 'Outfit',
+      is_active: 1,
+    });
+    const created = await createAppearance('prof-1', {
+      outfitRowId: 'avout-1',
+      label: 'Outfit',
+    });
+    expect(transport.mock.calls[0][0]).toMatchObject({
+      method: 'POST',
+      path: '/api/avatar/characters/prof-1/appearances',
+      body: { outfit_row_id: 'avout-1', label: 'Outfit' },
+    });
+    expect(created.outfitRowId).toBe('avout-1');
+
+    transport.mockResolvedValueOnce({
+      status: 200,
+      body: { items: [{ id: 'avap-2', outfit_row_id: 'avout-1' }] },
+    });
+    const rows = await listAppearances('prof-1');
+    expect(rows[0].outfitRowId).toBe('avout-1');
+  });
+
+  it('maps the unsupported_format_version rejection to the newer-app message', async () => {
+    transportFake(422, {
+      error: 'bundle format version 2 is newer than this engine supports',
+      code: 'unsupported_format_version',
+    });
+
+    await expect(
+      inspectBundle({ name: 'future.sba', type: 'application/zip', data: new Uint8Array([1]) }),
+    ).rejects.toMatchObject({
+      code: 'unsupported_format_version',
+      reason: AVATAR_BUNDLE_UNSUPPORTED_FORMAT_MESSAGE,
+    });
+  });
+
+  it('maps bind-set 409 nsfw_gate_missing to the gate message and key', async () => {
+    transportFake(409, {
+      error: 'this set contains outfits that need the content gate, which this version does not have yet',
+      code: 'nsfw_gate_missing',
+    });
+
+    let caught: unknown;
+    try {
+      await bindSet('prof-1', 'avset-1');
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toMatchObject({
+      code: 'nsfw_gate_missing',
+      reason: AVATAR_NSFW_GATE_MISSING_MESSAGE,
+    });
+    expect(avatarBundleErrorKey(caught)).toBe('bundle.errors.nsfw_gate_missing');
+  });
+
+  it('maps card actions and card backups', async () => {
+    const transport = transportFake(200, {
+      profiles: [{ profile_id: 'prof-1', backup_id: 'cbak-1' }],
+    });
+    const action = await applySetCardAction('avset-1', 'overwrite');
+    expect(transport.mock.calls[0][0]).toMatchObject({
+      method: 'POST',
+      path: '/api/avatar/sets/avset-1/card',
+      body: { action: 'overwrite' },
+    });
+    expect(action.profiles[0]).toEqual({ profileId: 'prof-1', backupId: 'cbak-1' });
+
+    transport.mockResolvedValueOnce({
+      status: 200,
+      body: {
+        items: [
+          {
+            id: 'cbak-1',
+            profile_id: 'prof-1',
+            set_row_id: 'avset-1',
+            mime: 'image/png',
+            sha256: 's',
+            reason: 'set_update',
+            created_at: '2026-12-24T10:00:00Z',
+          },
+        ],
+      },
+    });
+    const backups = await listCardBackups('prof-1');
+    expect(backups[0]).toMatchObject({ id: 'cbak-1', setRowId: 'avset-1' });
+
+    transport.mockResolvedValueOnce({
+      status: 200,
+      body: {
+        profile_id: 'prof-1',
+        backup_id: 'cbak-2',
+        restored_backup_id: 'cbak-1',
+      },
+    });
+    const restored = await restoreCardBackup('prof-1', 'cbak-1');
+    expect(restored.restoredBackupId).toBe('cbak-1');
   });
 });

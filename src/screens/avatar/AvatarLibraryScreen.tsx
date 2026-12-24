@@ -23,7 +23,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
-  FlatList,
   ScrollView,
   StyleSheet,
   TextInput,
@@ -53,8 +52,8 @@ import { RiveManifestEditor } from '../../components/avatar/RiveManifestEditor';
 import {
   avatarErrorMessage,
   failureReasonCodes,
-  isRejectReasonCode,
   normalizeImportFailure,
+  rejectCodeMessageKey,
 } from '../../utils/avatarRejectCodes';
 import type { ImportFailure } from '../../utils/avatarRejectCodes';
 import {
@@ -82,20 +81,35 @@ import {
   provenanceSourceOf,
 } from '../../utils/avatarLibraryUtils';
 import {
+  applySetCardAction,
+  avatarBundleErrorKey,
+  bindSet,
   createLibraryItem,
   deleteLibraryItem,
   getLibraryManifest,
+  getSet,
   importLibraryAssets,
+  inspectBundle,
   installLibraryBundle,
   listLibrary,
+  listSets,
   updateLibraryItem,
 } from '../../services/avatar/avatarClient';
 import type {
   AvatarLibraryItem,
+  AvatarOutfit,
+  AvatarSet,
+  AvatarSetCardAction,
+  AvatarSetDetail,
   AvatarUploadFile,
   AvatarVariant,
+  BundleInspectResult,
+  BundleInstallResult,
+  BindSetResult,
   ResolvedManifest,
 } from '../../services/avatar/avatarClient';
+import { getAllCharacterProfiles } from '../../services/engine/repositories/characters';
+import type { CharacterProfile } from '../../database/models';
 import { hapticLightPress } from '../../utils/haptics';
 import { createLogger } from '../../utils/logger';
 
@@ -138,6 +152,493 @@ function toPickedFile(doc: {
     kind: isRiveFilename(name) ? 'rive' : '',
   };
 }
+
+// ── Library grouping ──────────────────────────────────────────────────────
+
+/** One set with the library looks shown inside it. */
+export interface LibrarySetGroup {
+  set: AvatarSet;
+  detail: AvatarSetDetail | null;
+  looks: AvatarLibraryItem[];
+  outfits: AvatarOutfit[];
+}
+
+/**
+ * Group library items by set: a set is listed once and the outfit designs that
+ * belong to it are shown inside the set, never as separate top-level entries.
+ * Stance looks, a body and garments are not entries of their own (items carry
+ * `set_row_id` and `role`; the set's outfits name their stance looks).
+ */
+export function groupLibraryBySet(
+  items: AvatarLibraryItem[],
+  sets: AvatarSet[],
+  details: AvatarSetDetail[] = [],
+): { sets: LibrarySetGroup[]; loose: AvatarLibraryItem[] } {
+  const detailById = new Map(details.map(detail => [detail.id, detail]));
+  const setIds = new Set(sets.map(set => set.id));
+  const groups: LibrarySetGroup[] = sets.map(set => {
+    const detail = detailById.get(set.id) ?? null;
+    const setItems = items.filter(item => item.setRowId === set.id);
+    const outfits = detail?.outfits ?? [];
+    const stanceOnly = new Set<string>();
+    const defaultIds = new Set<string>();
+    for (const outfit of outfits) {
+      if (outfit.form === 'b') {
+        if (outfit.bodyItemId && !outfit.garmentItemIds?.length) {
+          defaultIds.add(outfit.bodyItemId);
+        }
+      } else if (outfit.lookItemId) {
+        defaultIds.add(outfit.lookItemId);
+      }
+      for (const target of Object.values(outfit.stanceLooks ?? {})) {
+        if (target && !defaultIds.has(target)) stanceOnly.add(target);
+      }
+    }
+    const looks = setItems.filter(item => {
+      const role = item.role ?? 'look';
+      if (role !== 'look') return false;
+      if (stanceOnly.has(item.id) && !defaultIds.has(item.id)) return false;
+      return true;
+    });
+    return { set, detail, looks, outfits };
+  });
+  const loose = items.filter(
+    item => !item.setRowId || !setIds.has(item.setRowId),
+  );
+  return { sets: groups, loose };
+}
+
+// ── Bundle summary / result sheets ────────────────────────────────────────
+
+/** Human line for one warning/reject code (verbatim typed strings first). */
+function bundleCodeText(
+  code: string,
+  t: (key: string, options?: Record<string, unknown>) => string,
+): string {
+  const messageKey = rejectCodeMessageKey(code);
+  if (messageKey) return t(messageKey);
+  return t('reject.generic', { code });
+}
+
+export interface BundleSummarySheetProps {
+  summary: BundleInspectResult;
+  busy?: boolean;
+  onCancel: () => void;
+  onInstall: () => void;
+}
+
+/**
+ * Summary sheet shown BEFORE install (§11): set name, author, licence, card yes
+ * or no, outfits with look counts, NSFW and disabled counts, worn first.
+ */
+export const BundleSummarySheet: React.FC<BundleSummarySheetProps> = ({
+  summary,
+  busy = false,
+  onCancel,
+  onInstall,
+}) => {
+  const { t } = useTranslation('avatar');
+  const { theme } = useAppTheme();
+  const wornFirst = summary.outfits.find(
+    outfit => outfit.id === summary.wornFirst,
+  );
+
+  return (
+    <View style={styles.sheetContent} testID="avatar-bundle-summary">
+      <ThemedText size={16} weight="bold">
+        {t('bundle.summary.title')}
+      </ThemedText>
+
+      <ThemedText size={15} weight="bold" testID="avatar-summary-name">
+        {summary.set.name}
+      </ThemedText>
+      <View style={styles.summaryRow}>
+        <ThemedText size={11} variant="muted">
+          {t('bundle.summary.authorLabel')}
+        </ThemedText>
+        <ThemedText size={12} testID="avatar-summary-author">
+          {summary.set.author || '—'}
+        </ThemedText>
+      </View>
+      <View style={styles.summaryRow}>
+        <ThemedText size={11} variant="muted">
+          {t('bundle.summary.licenceLabel')}
+        </ThemedText>
+        <ThemedText size={12} testID="avatar-summary-licence">
+          {summary.set.licence || '—'}
+        </ThemedText>
+      </View>
+      <View style={styles.summaryRow}>
+        <ThemedText size={11} variant="muted">
+          {t('bundle.summary.cardLabel')}
+        </ThemedText>
+        <ThemedText size={12} testID="avatar-summary-card">
+          {summary.characterCard
+            ? t('bundle.summary.cardYes')
+            : t('bundle.summary.cardNo')}
+        </ThemedText>
+      </View>
+
+      <ThemedText size={11} variant="muted" weight="medium">
+        {t('bundle.summary.outfits')}
+      </ThemedText>
+      {summary.outfits.map(outfit => (
+        <View
+          key={outfit.id}
+          style={styles.outfitRow}
+          testID={`avatar-summary-outfit-${outfit.id}`}
+        >
+          <ThemedText size={12} weight="medium">
+            {outfit.label}
+          </ThemedText>
+          <ThemedText size={10} variant="muted">
+            {t('bundle.summary.lookCount', { count: outfit.lookCount })}
+            {' · '}
+            {t('bundle.summary.stanceCount', { count: outfit.stanceCount })}
+          </ThemedText>
+          {outfit.nsfw ? (
+            <ThemedText
+              size={10}
+              style={{ color: theme?.colors.status.warning }}
+            >
+              {t('bundle.summary.nsfw')}
+            </ThemedText>
+          ) : null}
+          {outfit.disabled ? (
+            <ThemedText size={10} variant="muted">
+              {t('bundle.summary.disabled')}
+            </ThemedText>
+          ) : null}
+        </View>
+      ))}
+
+      <ThemedText size={11} variant="muted" testID="avatar-summary-counts">
+        {t('bundle.summary.counts', {
+          looks: summary.counts.looks,
+          outfits: summary.counts.outfits,
+          nsfw: summary.counts.nsfw,
+          disabled: summary.counts.disabled,
+        })}
+      </ThemedText>
+      <ThemedText size={11} variant="muted" testID="avatar-summary-worn-first">
+        {t('bundle.summary.wornFirst', {
+          outfit: wornFirst?.label ?? summary.wornFirst ?? '—',
+        })}
+      </ThemedText>
+
+      <View style={styles.sheetActions}>
+        <ThemedButton
+          label={t('import.cancel')}
+          variant="ghost"
+          onPress={onCancel}
+          disabled={busy}
+          testID="avatar-bundle-summary-cancel"
+        />
+        <ThemedButton
+          label={busy ? t('import.submitting') : t('bundle.summary.install')}
+          onPress={onInstall}
+          disabled={busy}
+          testID="avatar-bundle-summary-install"
+        />
+      </View>
+    </View>
+  );
+};
+
+export interface BundleResultSheetProps {
+  result: BundleInstallResult;
+  onClose: () => void;
+  /** Called after bind-set succeeds so a parent can refresh its list. */
+  onBound?: (bindResult: BindSetResult, profileId: string) => void;
+}
+
+/**
+ * Result sheet AFTER install (§11): bound or unbound, the worn outfit, the
+ * warnings; the changed-card options; and binding for a set without a card.
+ */
+export const BundleResultSheet: React.FC<BundleResultSheetProps> = ({
+  result: initialResult,
+  onClose,
+  onBound,
+}) => {
+  const { t } = useTranslation('avatar');
+  const { theme } = useAppTheme();
+  const [result, setResult] = React.useState(initialResult);
+  const [cardBusy, setCardBusy] = React.useState(false);
+  const [cardDone, setCardDone] = React.useState<AvatarSetCardAction | null>(
+    null,
+  );
+  const [cardError, setCardError] = React.useState('');
+  const [bindOpen, setBindOpen] = React.useState(false);
+  const [profiles, setProfiles] = React.useState<CharacterProfile[]>([]);
+  const [profilesLoading, setProfilesLoading] = React.useState(false);
+  const [bindBusy, setBindBusy] = React.useState(false);
+  const [bindError, setBindError] = React.useState('');
+
+  React.useEffect(() => {
+    setResult(initialResult);
+    setCardDone(null);
+    setCardError('');
+    setBindError('');
+  }, [initialResult]);
+
+  const bound =
+    result.outfits.length > 0 && result.outfits.every(outfit => outfit.bound);
+  const wornOutfit = result.outfits.find(outfit => outfit.worn) ?? null;
+  const changedCard = result.characterCard.status === 'changed';
+  const warningColor = theme?.colors.status.warning ?? '#f59e0b';
+  const errorColor = theme?.colors.status.error ?? '#ef4444';
+
+  const chooseCardAction = useCallback(
+    async (action: AvatarSetCardAction) => {
+      if (cardBusy) return;
+      if (typeof applySetCardAction !== 'function') {
+        setCardError(t('bundle.errors.card_action_failed'));
+        return;
+      }
+      setCardBusy(true);
+      setCardError('');
+      try {
+        await applySetCardAction(result.set.rowId, action);
+        setCardDone(action);
+      } catch (error) {
+        setCardError(
+          avatarBundleErrorKey(error)
+            ? t(avatarBundleErrorKey(error) as string)
+            : avatarErrorMessage(error),
+        );
+      } finally {
+        setCardBusy(false);
+      }
+    },
+    [cardBusy, result.set.rowId, t],
+  );
+
+  const openBind = useCallback(async () => {
+    setBindOpen(true);
+    setBindError('');
+    setProfilesLoading(true);
+    try {
+      const loaded =
+        typeof getAllCharacterProfiles === 'function'
+          ? await getAllCharacterProfiles()
+          : [];
+      setProfiles(Array.isArray(loaded) ? loaded : []);
+    } catch (error) {
+      setBindError(avatarErrorMessage(error));
+    } finally {
+      setProfilesLoading(false);
+    }
+  }, []);
+
+  const bindToProfile = useCallback(
+    async (profile: CharacterProfile) => {
+      if (bindBusy) return;
+      if (typeof bindSet !== 'function') {
+        setBindError(t('bundle.errors.nsfw_gate_missing'));
+        return;
+      }
+      setBindBusy(true);
+      setBindError('');
+      try {
+        const boundResult = await bindSet(profile.id, result.set.rowId);
+        const byRow = new Map(
+          boundResult.outfits.map(outfit => [outfit.rowId, outfit]),
+        );
+        setResult(current => ({
+          ...current,
+          characterCard: {
+            ...current.characterCard,
+            status:
+              current.characterCard.status === 'none'
+                ? 'none'
+                : current.characterCard.status,
+          },
+          outfits: current.outfits.map(outfit => {
+            const match = byRow.get(outfit.rowId);
+            return match
+              ? {
+                  ...outfit,
+                  appearanceId: match.appearanceId,
+                  bound: true,
+                  worn: match.worn,
+                }
+              : outfit;
+          }),
+        }));
+        setBindOpen(false);
+        onBound?.(boundResult, profile.id);
+      } catch (error) {
+        const key = avatarBundleErrorKey(error);
+        setBindError(key ? t(key) : avatarErrorMessage(error));
+      } finally {
+        setBindBusy(false);
+      }
+    },
+    [bindBusy, onBound, result.set.rowId, t],
+  );
+
+  return (
+    <View style={styles.sheetContent} testID="avatar-bundle-result">
+      <ThemedText size={16} weight="bold">
+        {t('bundle.result.title')}
+      </ThemedText>
+      <ThemedText size={15} weight="bold">
+        {result.set.name}
+      </ThemedText>
+
+      <ThemedText
+        size={12}
+        weight="medium"
+        testID="avatar-result-bound"
+        style={{
+          color: bound
+            ? theme?.colors.status.success ?? '#22c55e'
+            : warningColor,
+        }}
+      >
+        {bound ? t('bundle.result.bound') : t('bundle.result.unbound')}
+      </ThemedText>
+
+      <ThemedText size={11} variant="muted" testID="avatar-result-worn">
+        {t('bundle.result.worn', {
+          outfit: wornOutfit?.label ?? '—',
+        })}
+      </ThemedText>
+
+      {result.warnings.map(code => (
+        <View
+          key={code}
+          style={[
+            styles.banner,
+            { borderColor: warningColor + '66', backgroundColor: warningColor + '14' },
+          ]}
+          testID={`avatar-result-warning-${code}`}
+        >
+          <ThemedText size={11} weight="medium" style={{ color: warningColor }}>
+            {bundleCodeText(code, t)}
+          </ThemedText>
+        </View>
+      ))}
+
+      {changedCard ? (
+        <View
+          style={[
+            styles.banner,
+            { borderColor: warningColor + '66', backgroundColor: warningColor + '14' },
+          ]}
+          testID="avatar-card-options"
+        >
+          <ThemedText size={12} weight="medium" style={{ color: warningColor }}>
+            {t('bundle.cardChanged.title')}
+          </ThemedText>
+          <ThemedText size={11} variant="muted">
+            {t('bundle.cardChanged.body')}
+          </ThemedText>
+          <ThemedButton
+            label={t('bundle.cardChanged.overwrite')}
+            variant="outline"
+            onPress={() => {
+              void chooseCardAction('overwrite');
+            }}
+            disabled={cardBusy || cardDone !== null}
+            testID="avatar-card-option-overwrite"
+          />
+          <ThemedButton
+            label={t('bundle.cardChanged.copy')}
+            variant="outline"
+            onPress={() => {
+              void chooseCardAction('copy');
+            }}
+            disabled={cardBusy || cardDone !== null}
+            testID="avatar-card-option-copy"
+          />
+          {cardDone ? (
+            <ThemedText
+              size={11}
+              style={{ color: theme?.colors.status.success ?? '#22c55e' }}
+              testID="avatar-card-action-done"
+            >
+              {cardDone === 'overwrite'
+                ? t('bundle.cardChanged.overwriteDone')
+                : t('bundle.cardChanged.copyDone')}
+            </ThemedText>
+          ) : null}
+          {cardError ? (
+            <ThemedText size={11} style={{ color: errorColor }}>
+              {cardError}
+            </ThemedText>
+          ) : null}
+        </View>
+      ) : null}
+
+      {!bound ? (
+        <View style={styles.banner} testID="avatar-bundle-bind">
+          <ThemedButton
+            label={t('bundle.result.bindChoose')}
+            variant="secondary"
+            onPress={() => {
+              void openBind();
+            }}
+            disabled={bindBusy}
+            testID="avatar-bundle-bind-choose"
+          />
+          {bindError ? (
+            <ThemedText
+              size={11}
+              style={{ color: errorColor }}
+              testID="avatar-bundle-bind-error"
+            >
+              {bindError}
+            </ThemedText>
+          ) : null}
+          {bindOpen ? (
+            <View testID="avatar-bundle-bind-profiles">
+              {profilesLoading ? (
+                <ActivityIndicator size="small" />
+              ) : profiles.length === 0 ? (
+                <ThemedText size={11} variant="muted">
+                  {t('bundle.result.noCharacters')}
+                </ThemedText>
+              ) : (
+                profiles.map(profile => (
+                  <TouchableOpacity
+                    key={profile.id}
+                    onPress={() => {
+                      void bindToProfile(profile);
+                    }}
+                    disabled={bindBusy}
+                    accessibilityRole="button"
+                    style={styles.outfitRow}
+                    testID={`avatar-bundle-bind-profile-${profile.id}`}
+                  >
+                    <ThemedText size={12} weight="medium">
+                      {profile.name}
+                    </ThemedText>
+                  </TouchableOpacity>
+                ))
+              )}
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+
+      <ThemedText size={11} variant="muted" testID="avatar-result-already">
+        {result.alreadyInstalled
+          ? t('import.alreadyInstalled')
+          : t('bundle.result.installed')}
+      </ThemedText>
+
+      <View style={styles.sheetActions}>
+        <ThemedButton
+          label={t('library.detail.close')}
+          onPress={onClose}
+          testID="avatar-bundle-result-close"
+        />
+      </View>
+    </View>
+  );
+};
 
 // ── Reject banner (exported for tests) ────────────────────────────────────
 
@@ -187,13 +688,13 @@ export const ImportFailureBanner: React.FC<ImportFailureBannerProps> = ({
               <ThemedText size={11} weight="medium" style={styles.codeText}>
                 {code}
               </ThemedText>
-              {isRejectReasonCode(code) ? (
+              {rejectCodeMessageKey(code) ? (
                 <ThemedText
                   size={11}
                   variant="muted"
                   style={styles.bannerCodeText}
                 >
-                  {t(`reject.codes.${code}`)}
+                  {t(rejectCodeMessageKey(code) as string)}
                 </ThemedText>
               ) : null}
             </View>
@@ -374,6 +875,9 @@ export const AvatarImportSheet: React.FC<AvatarImportSheetProps> = ({
   const [failure, setFailure] = useState<ImportFailure | null>(null);
   const [createdItemId, setCreatedItemId] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
+  const [summary, setSummary] = useState<BundleInspectResult | null>(null);
+  const [result, setResult] = useState<BundleInstallResult | null>(null);
+  const [, setBundleBusy] = useState(false);
   /** Pre-submit `.riv` watermark scan (phase 6-2). */
   const [scan, setScan] = useState<{
     status: 'idle' | 'scanning' | 'done' | 'unreadable';
@@ -395,6 +899,9 @@ export const AvatarImportSheet: React.FC<AvatarImportSheetProps> = ({
     setFailure(null);
     setCreatedItemId(null);
     setDone(null);
+    setSummary(null);
+    setResult(null);
+    setBundleBusy(false);
     setScan({ status: 'idle', markers: [] });
     setWatermarkOverride(false);
   }, []);
@@ -463,11 +970,11 @@ export const AvatarImportSheet: React.FC<AvatarImportSheetProps> = ({
     }
     setScan({ status: 'scanning', markers: [] });
     (async () => {
-      const result = await scanRiveWatermarkUris(
+      const scanResult = await scanRiveWatermarkUris(
         riveEntries.map(entry => ({ uri: entry.uri, name: entry.name })),
       );
       if (!active) return;
-      setScan({ status: result.status, markers: result.markers });
+      setScan({ status: scanResult.status, markers: scanResult.markers });
     })();
     return () => {
       active = false;
@@ -556,25 +1063,58 @@ export const AvatarImportSheet: React.FC<AvatarImportSheetProps> = ({
     }
   };
 
-  const submitBundle = async () => {
+  const inspectSelectedBundle = async () => {
     if (!bundle) {
       setLocalError(t('import.needBundle'));
+      return;
+    }
+    if (typeof inspectBundle !== 'function') {
+      await submitBundle();
       return;
     }
     setBusy(true);
     setLocalError('');
     setFailure(null);
     try {
-      const result = await installLibraryBundle(bundle, { source: 'import' });
+      const inspected = await inspectBundle(bundle);
+      setSummary(inspected);
+    } catch (error) {
+      log.warn('avatar bundle inspect failed:', String(error));
+      setFailure(normalizeImportFailure(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submitBundle = async () => {
+    if (!bundle) {
+      setLocalError(t('import.needBundle'));
+      return;
+    }
+    setBusy(true);
+    setBundleBusy(true);
+    setLocalError('');
+    setFailure(null);
+    try {
+      const installed = await installLibraryBundle(bundle, { source: 'import' });
       // A `.sba` can carry a watermarked rig too; mirror the engine's asset
       // flag into provenance so the badge survives every list read.
-      await reconcileWatermarkProvenance(
-        result.item?.id,
-        result.item?.provenance,
-        { getManifest: getLibraryManifest, updateItem: updateLibraryItem },
-      );
+      for (const look of installed.looks) {
+        if (!look.libraryItemId) continue;
+        try {
+          await reconcileWatermarkProvenance(
+            look.libraryItemId,
+            undefined,
+            { getManifest: getLibraryManifest, updateItem: updateLibraryItem },
+          );
+        } catch {
+          // best effort; the badge is derived from the engine manifest too
+        }
+      }
+      setSummary(null);
+      setResult(installed);
       setDone(
-        result.alreadyInstalled
+        installed.alreadyInstalled
           ? t('import.alreadyInstalled')
           : t('import.bundleDone'),
       );
@@ -584,13 +1124,15 @@ export const AvatarImportSheet: React.FC<AvatarImportSheetProps> = ({
       setFailure(normalizeImportFailure(error));
     } finally {
       setBusy(false);
+      setBundleBusy(false);
     }
   };
 
   const submit = () => {
     if (busy) return;
     if (mode === 'files') void submitFiles();
-    else void submitBundle();
+    else if (summary || result) return;
+    else void inspectSelectedBundle();
   };
 
   const updateKind = (uri: string, kind: string) => {
@@ -601,6 +1143,24 @@ export const AvatarImportSheet: React.FC<AvatarImportSheetProps> = ({
 
   return (
     <SheetModal open={open} onClose={onClose} testID="avatar-import-sheet">
+      {summary ? (
+        <BundleSummarySheet
+          summary={summary}
+          busy={busy}
+          onCancel={() => setSummary(null)}
+          onInstall={() => {
+            void submitBundle();
+          }}
+        />
+      ) : result ? (
+        <BundleResultSheet
+          result={result}
+          onClose={() => {
+            setResult(null);
+            onClose();
+          }}
+        />
+      ) : (
       <ScrollView
         contentContainerStyle={styles.sheetContent}
         keyboardShouldPersistTaps="handled"
@@ -936,6 +1496,7 @@ export const AvatarImportSheet: React.FC<AvatarImportSheetProps> = ({
           />
         </View>
       </ScrollView>
+      )}
     </SheetModal>
   );
 };
@@ -1241,8 +1802,8 @@ export const AvatarDetailSheet: React.FC<AvatarDetailSheetProps> = ({
               </ThemedText>
               {badge.code ? (
                 <ThemedText size={10} style={styles.codeText} numberOfLines={1}>
-                  {isRejectReasonCode(badge.code)
-                    ? `${badge.code} — ${t(`reject.codes.${badge.code}`)}`
+                  {rejectCodeMessageKey(badge.code)
+                    ? `${badge.code} — ${t(rejectCodeMessageKey(badge.code) as string)}`
                     : badge.code}
                 </ThemedText>
               ) : null}
@@ -1330,6 +1891,8 @@ export const AvatarLibraryScreen: React.FC = () => {
   const { showToast } = useToast();
 
   const [items, setItems] = useState<AvatarLibraryItem[]>([]);
+  const [sets, setSets] = useState<AvatarSet[]>([]);
+  const [setDetails, setSetDetails] = useState<AvatarSetDetail[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
@@ -1342,8 +1905,33 @@ export const AvatarLibraryScreen: React.FC = () => {
     setLoading(true);
     setError('');
     try {
-      const loaded = await listLibrary();
-      setItems(Array.isArray(loaded) ? loaded : []);
+      const [loadedItems, loadedSets] = await Promise.all([
+        listLibrary(),
+        typeof listSets === 'function' ? listSets() : Promise.resolve([]),
+      ]);
+      setItems(Array.isArray(loadedItems) ? loadedItems : []);
+      const safeSets = Array.isArray(loadedSets) ? loadedSets : [];
+      setSets(safeSets);
+      if (typeof getSet === 'function' && safeSets.length > 0) {
+        const details = await Promise.all(
+          safeSets.map(async set => {
+            try {
+              return await getSet(set.id);
+            } catch (detailError) {
+              log.warn(
+                `failed to load set ${set.id}:`,
+                String(detailError),
+              );
+              return null;
+            }
+          }),
+        );
+        setSetDetails(
+          details.filter((detail): detail is AvatarSetDetail => detail !== null),
+        );
+      } else {
+        setSetDetails([]);
+      }
     } catch (err) {
       log.warn('failed to load the avatar library:', String(err));
       setError(avatarErrorMessage(err));
@@ -1361,6 +1949,11 @@ export const AvatarLibraryScreen: React.FC = () => {
   const filtered = useMemo(
     () => filterLibraryItems(items, { query, variant, source }),
     [items, query, variant, source],
+  );
+
+  const grouped = useMemo(
+    () => groupLibraryBySet(filtered, sets, setDetails),
+    [filtered, sets, setDetails],
   );
 
   const variantCounts = useMemo(() => {
@@ -1531,47 +2124,124 @@ export const AvatarLibraryScreen: React.FC = () => {
         }
       />
 
-      <FlatList
-        data={filtered}
-        keyExtractor={item => item.id}
-        numColumns={2}
-        ListHeaderComponent={header}
-        columnWrapperStyle={styles.column}
+      <ScrollView
         contentContainerStyle={[
           styles.listContent,
           { paddingBottom: insets.bottom + 32 },
         ]}
-        ListEmptyComponent={
-          loading ? (
-            <ActivityIndicator
-              size="small"
-              color={accent}
-              style={styles.loading}
-            />
-          ) : items.length === 0 && !error ? (
-            <ThemedEmptyState
-              icon="robot-outline"
-              title={t('library.emptyTitle')}
-              subtitle={t('library.emptyDescription')}
-              action={
-                <ThemedButton
-                  label={t('library.import')}
-                  onPress={() => setImportOpen(true)}
-                  testID="avatar-library-empty-import"
-                />
-              }
-              testID="avatar-library-empty"
-            />
-          ) : !error ? (
-            <ThemedText size={12} variant="muted" style={styles.loading}>
-              {t('library.noMatches')}
+      >
+        {header}
+
+        {loading ? (
+          <ActivityIndicator
+            size="small"
+            color={accent}
+            style={styles.loading}
+          />
+        ) : items.length === 0 && sets.length === 0 && !error ? (
+          <ThemedEmptyState
+            icon="robot-outline"
+            title={t('library.emptyTitle')}
+            subtitle={t('library.emptyDescription')}
+            action={
+              <ThemedButton
+                label={t('library.import')}
+                onPress={() => setImportOpen(true)}
+                testID="avatar-library-empty-import"
+              />
+            }
+            testID="avatar-library-empty"
+          />
+        ) : filtered.length === 0 && !error && sets.length === 0 ? (
+          <ThemedText size={12} variant="muted" style={styles.loading}>
+            {t('library.noMatches')}
+          </ThemedText>
+        ) : null}
+
+        {grouped.sets.map(group => (
+          <View
+            key={group.set.id}
+            style={[
+              styles.setCard,
+              { borderColor: (theme?.colors.border.default ?? '#333333') + '55' },
+            ]}
+            testID={`avatar-library-set-${group.set.id}`}
+          >
+            <ThemedText size={14} weight="bold" numberOfLines={1}>
+              {group.set.name || group.set.setId}
             </ThemedText>
-          ) : null
-        }
-        renderItem={({ item }) => (
-          <LibraryCard item={item} onOpen={setDetailId} />
-        )}
-      />
+            <ThemedText size={10} variant="muted" numberOfLines={1}>
+              {[group.set.author, group.set.licence]
+                .filter(Boolean)
+                .join(' · ') || t('library.set.unknownAuthor')}
+            </ThemedText>
+            <ThemedText size={10} variant="muted">
+              {t('library.set.summary', {
+                looks: group.looks.length,
+                outfits: group.outfits.length,
+              })}
+            </ThemedText>
+            {group.looks.map(look => (
+              <TouchableOpacity
+                key={look.id}
+                onPress={() => setDetailId(look.id)}
+                activeOpacity={0.8}
+                accessibilityRole="button"
+                accessibilityLabel={look.name}
+                style={styles.setLookRow}
+                testID={`avatar-library-set-look-${look.id}`}
+              >
+                <AvatarThumb
+                  assetId={libraryItemPreviewAssetId(look)}
+                  size={44}
+                  radius={8}
+                />
+                <View style={styles.flex}>
+                  <ThemedText size={12} weight="medium" numberOfLines={1}>
+                    {look.name}
+                  </ThemedText>
+                  <ThemedText size={10} variant="muted" numberOfLines={1}>
+                    {t(`library.variant.${look.variant}`, {
+                      defaultValue: look.variant,
+                    })}
+                    {look.lookId ? ` · ${look.lookId}` : ''}
+                  </ThemedText>
+                </View>
+              </TouchableOpacity>
+            ))}
+            {group.looks.length === 0 && group.outfits.length > 0
+              ? group.outfits.map(outfit => (
+                  <ThemedText
+                    key={outfit.id}
+                    size={11}
+                    variant="muted"
+                    numberOfLines={1}
+                  >
+                    {outfit.label}
+                  </ThemedText>
+                ))
+              : null}
+          </View>
+        ))}
+
+        {grouped.loose.length > 0 ? (
+          <View style={styles.grid}>
+            {grouped.loose.map(item => (
+              <View key={item.id} style={styles.gridCell}>
+                <LibraryCard item={item} onOpen={setDetailId} />
+              </View>
+            ))}
+          </View>
+        ) : null}
+
+        {filtered.length > 0 &&
+        grouped.sets.length === 0 &&
+        grouped.loose.length === 0 ? (
+          <ThemedText size={12} variant="muted" style={styles.loading}>
+            {t('library.noMatches')}
+          </ThemedText>
+        ) : null}
+      </ScrollView>
 
       <AvatarImportSheet
         open={importOpen}
@@ -1629,7 +2299,22 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   listContent: { paddingHorizontal: 14, paddingTop: 8, gap: 10 },
-  column: { gap: 10 },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  gridCell: { width: '48%', flexGrow: 1 },
+  setCard: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 14,
+    padding: 10,
+    gap: 6,
+  },
+  setLookRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 4,
+  },
+  outfitRow: { gap: 2, paddingVertical: 2 },
+  summaryRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   card: {
     flex: 1,
     borderWidth: StyleSheet.hairlineWidth,

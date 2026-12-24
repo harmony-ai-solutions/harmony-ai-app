@@ -1,4 +1,4 @@
-import { S as StageEvent, A as AvatarStageState } from './reducer-NZ80pHVJ.js';
+import { S as StageEvent, A as AvatarStageState } from './reducer-DmikwxcO.cjs';
 
 /**
  * The shared **mode contract**: which of the three view modes an entity is in,

@@ -1,0 +1,1154 @@
+import { parseAppearanceDocument, documentRenderRefusal, documentForm } from '../../chunk-VC5MP2ZC.js';
+import { hasAdapter, registerAdapter, DuplicateAdapterError } from '../../chunk-2GMQCIJ2.js';
+export { DuplicateAdapterError } from '../../chunk-2GMQCIJ2.js';
+
+// src/adapters/vrm/garment.ts
+var ARMATURE_HEIGHT_TOLERANCE_M = 0.02;
+var ARMATURE_SCALE_TOLERANCE = 0.01;
+function compareArmatures(body, garment) {
+  const reasons = [];
+  const bodyBones = new Set(body.bones);
+  const missing = garment.bones.filter((bone) => !bodyBones.has(bone));
+  if (missing.length > 0) {
+    reasons.push(`bone(s) not on the body: ${missing.join(", ")}`);
+  }
+  if (typeof body.height_m === "number" && typeof garment.height_m === "number" && Math.abs(body.height_m - garment.height_m) > ARMATURE_HEIGHT_TOLERANCE_M + 1e-9) {
+    reasons.push(
+      `height ${garment.height_m}m differs from the body's ${body.height_m}m by more than ${ARMATURE_HEIGHT_TOLERANCE_M}m`
+    );
+  }
+  if (typeof body.scale === "number" && typeof garment.scale === "number" && Math.abs(body.scale - garment.scale) > ARMATURE_SCALE_TOLERANCE + 1e-9) {
+    reasons.push(
+      `scale ${garment.scale} differs from the body's ${body.scale} by more than ${ARMATURE_SCALE_TOLERANCE}`
+    );
+  }
+  return { compatible: reasons.length === 0, reasons };
+}
+function walkNodes(root, visit) {
+  if (typeof root.traverse === "function") {
+    root.traverse((node) => visit(node));
+    return;
+  }
+  const seen = /* @__PURE__ */ new Set();
+  const stack = [root];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (seen.has(node)) continue;
+    seen.add(node);
+    visit(node);
+    const children = node.children;
+    if (Array.isArray(children)) {
+      for (let index = children.length - 1; index >= 0; index -= 1) {
+        const child = children[index];
+        if (child) stack.push(child);
+      }
+    }
+  }
+}
+function indexByName(roots) {
+  const byName = /* @__PURE__ */ new Map();
+  const seen = /* @__PURE__ */ new Set();
+  for (const root of roots) {
+    walkNodes(root, (node) => {
+      if (seen.has(node)) return;
+      seen.add(node);
+      const name = typeof node.name === "string" ? node.name : "";
+      if (name === "") return;
+      const list = byName.get(name);
+      if (list) list.push(node);
+      else byName.set(name, [node]);
+    });
+  }
+  return byName;
+}
+function findSkeleton(root) {
+  let found = null;
+  walkNodes(root, (node) => {
+    if (found) return;
+    const skeleton = node.skeleton;
+    if (skeleton && Array.isArray(skeleton.bones) && skeleton.bones.length > 0) {
+      found = skeleton;
+    }
+  });
+  return found;
+}
+function applyOutfitState(root, state) {
+  const byName = indexByName([root]);
+  const matched = [];
+  const missing = [];
+  const show = uniqueNames(state.show);
+  const hide = uniqueNames(state.hide);
+  for (const name of show) {
+    const nodes = byName.get(name);
+    if (!nodes) {
+      missing.push(name);
+      continue;
+    }
+    for (const node of nodes) node.visible = true;
+    matched.push(name);
+  }
+  for (const name of hide) {
+    const nodes = byName.get(name);
+    if (!nodes) {
+      missing.push(name);
+      continue;
+    }
+    for (const node of nodes) node.visible = false;
+    matched.push(name);
+  }
+  return { matched, missing };
+}
+function applyHides(roots, hides) {
+  const names = uniqueNames(hides);
+  const hiddenSet = new Set(names);
+  const byName = indexByName(roots);
+  const hidden = [];
+  const missing = [];
+  for (const name of names) {
+    if (byName.has(name)) hidden.push(name);
+    else missing.push(name);
+  }
+  const seen = /* @__PURE__ */ new Set();
+  for (const root of roots) {
+    walkNodes(root, (node) => {
+      if (seen.has(node)) return;
+      seen.add(node);
+      const name = typeof node.name === "string" ? node.name : "";
+      node.visible = !(name !== "" && hiddenSet.has(name));
+    });
+  }
+  return { hidden, missing };
+}
+function uniqueNames(names) {
+  const seen = /* @__PURE__ */ new Set();
+  const list = [];
+  for (const raw of names) {
+    const name = typeof raw === "string" ? raw.trim() : "";
+    if (name === "" || seen.has(name)) continue;
+    seen.add(name);
+    list.push(name);
+  }
+  return list;
+}
+function attachGarment(bodyRoot, garmentRoot, bodySkeleton) {
+  let skinnedMeshes = 0;
+  let rebound = 0;
+  let missingBones = 0;
+  const bodyBones = /* @__PURE__ */ new Map();
+  if (bodySkeleton) {
+    for (const bone of bodySkeleton.bones) {
+      const name = typeof bone.name === "string" ? bone.name : "";
+      if (name !== "" && !bodyBones.has(name)) bodyBones.set(name, bone);
+    }
+  }
+  walkNodes(garmentRoot, (node) => {
+    const skeleton = node.skeleton;
+    const isSkinned = node.isSkinnedMesh === true || skeleton !== void 0 && skeleton !== null;
+    if (!isSkinned) return;
+    skinnedMeshes += 1;
+    if (!skeleton || !Array.isArray(skeleton.bones) || !bodySkeleton) return;
+    const mapped = skeleton.bones.map((bone) => {
+      const name = typeof bone.name === "string" ? bone.name : "";
+      const match = name !== "" ? bodyBones.get(name) : void 0;
+      if (match) return match;
+      missingBones += 1;
+      return bone;
+    });
+    try {
+      skeleton.bones = mapped;
+    } catch {
+    }
+    if (typeof node.bind === "function") {
+      try {
+        node.bind(skeleton, node.bindMatrix);
+      } catch {
+      }
+    }
+    rebound += 1;
+  });
+  let attached = false;
+  if (typeof bodyRoot.add === "function") {
+    try {
+      bodyRoot.add(garmentRoot);
+      attached = true;
+    } catch {
+      attached = false;
+    }
+  }
+  if (!attached) {
+    if (!Array.isArray(bodyRoot.children)) bodyRoot.children = [];
+    if (!bodyRoot.children.includes(garmentRoot)) bodyRoot.children.push(garmentRoot);
+    garmentRoot.parent = bodyRoot;
+    attached = true;
+  }
+  return { skinnedMeshes, rebound, missingBones, attached };
+}
+function detachGarment(bodyRoot, garmentRoot) {
+  const parent = garmentRoot.parent ?? null;
+  if (parent && typeof parent.remove === "function") {
+    try {
+      parent.remove(garmentRoot);
+      garmentRoot.parent = null;
+      return true;
+    } catch {
+    }
+  }
+  if (parent && Array.isArray(parent.children)) {
+    const index = parent.children.indexOf(garmentRoot);
+    if (index >= 0) parent.children.splice(index, 1);
+    garmentRoot.parent = null;
+    return true;
+  }
+  if (typeof bodyRoot.remove === "function") {
+    try {
+      bodyRoot.remove(garmentRoot);
+      garmentRoot.parent = null;
+      return true;
+    } catch {
+    }
+  }
+  if (Array.isArray(bodyRoot.children)) {
+    const index = bodyRoot.children.indexOf(garmentRoot);
+    if (index >= 0) bodyRoot.children.splice(index, 1);
+    garmentRoot.parent = null;
+    return true;
+  }
+  return false;
+}
+
+// src/adapters/vrm/manifest.ts
+var VRM_VARIANT = "vrm";
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function asString(value) {
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
+}
+function maybeJson(value) {
+  if (typeof value !== "string") return value;
+  const text = value.trim();
+  if (text === "" || text[0] !== "{") return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+function asNonNegativeNumber(value) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : void 0;
+}
+function parseArmatureSignature(value) {
+  const decoded = maybeJson(value);
+  if (!isRecord(decoded)) return null;
+  if (!Array.isArray(decoded.bones)) return null;
+  const bones = [];
+  for (const bone of decoded.bones) {
+    const name = asString(bone);
+    if (name === null) return null;
+    bones.push(name);
+  }
+  if (bones.length === 0) return null;
+  const signature = { bones };
+  const height = asNonNegativeNumber(decoded.height_m);
+  if (height !== void 0) signature.height_m = height;
+  const scale = asNonNegativeNumber(decoded.scale);
+  if (scale !== void 0) signature.scale = scale;
+  return signature;
+}
+function fitsBodyArmature(source) {
+  const decoded = maybeJson(source);
+  if (!isRecord(decoded)) return null;
+  const fits = maybeJson(decoded.fits_body);
+  if (!isRecord(fits)) return null;
+  return parseArmatureSignature(fits.armature);
+}
+function collectAssets(source) {
+  const byKey = /* @__PURE__ */ new Map();
+  const all = [];
+  const list = isRecord(source) && Array.isArray(source.assets) ? source.assets : [];
+  for (const item of list) {
+    if (!isRecord(item)) continue;
+    const url = asString(item.url);
+    if (!url) continue;
+    const flags = isRecord(item.flags) ? item.flags : {};
+    const record = {
+      url,
+      mime: asString(item.mime),
+      kind: asString(item.kind),
+      garment: flags.garment === true
+    };
+    all.push(record);
+    for (const key of [asString(item.id), asString(item.content_sha256)]) {
+      if (key) byKey.set(key, record);
+    }
+  }
+  return { byKey, all };
+}
+function formatOfUrl(url) {
+  const path = url.toLowerCase().split(/[?#]/)[0] ?? "";
+  if (path.endsWith(".vrm")) return "vrm";
+  if (path.endsWith(".glb")) return "glb";
+  return null;
+}
+function looksLikeModel(asset) {
+  if ((asset.kind ?? "").toLowerCase() === "model") return true;
+  if (formatOfUrl(asset.url) !== null) return true;
+  return asset.garment;
+}
+function resolveSource(doc, assets, formatHint) {
+  const authored = doc.source;
+  const reference = (typeof authored === "string" ? asString(authored) : null) ?? (isRecord(authored) ? asString(authored.asset_id) ?? asString(authored.asset) ?? asString(authored.url) : null) ?? asString(doc.file) ?? asString(doc.url) ?? asString(doc.src) ?? asString(doc.asset) ?? asString(doc.asset_id) ?? null;
+  const fromRecord = (record, ref) => ({
+    url: record.url,
+    mime: record.mime,
+    reference: ref,
+    format: formatOfUrl(record.url) ?? (record.garment ? "glb" : formatHint)
+  });
+  if (reference) {
+    const asset = assets.byKey.get(reference);
+    if (asset) return fromRecord(asset, reference);
+    if (/^[a-z][a-z0-9+.-]*:/i.test(reference) || reference.startsWith("/") || reference.includes("/")) {
+      return {
+        url: reference,
+        mime: asString(doc.mime),
+        reference,
+        format: formatOfUrl(reference) ?? formatHint
+      };
+    }
+  }
+  const all = assets.all;
+  const model = all.find(looksLikeModel);
+  if (model) return fromRecord(model, reference);
+  if (all.length === 1) {
+    const only = all[0];
+    const kind = (only?.kind ?? "").toLowerCase();
+    if (only && !["poster", "thumb", "manifest", "still", "clip", "riv"].includes(kind)) {
+      return fromRecord(only, reference);
+    }
+  }
+  return null;
+}
+var AUTHORED_KEYS = [
+  "outfit_states",
+  "outfitStates",
+  "armature",
+  "hides",
+  "attach",
+  "source",
+  "expressions",
+  "visemes",
+  "stances",
+  "idleMotions"
+];
+function findAuthoredDocument(source) {
+  if (!isRecord(source)) return { doc: {}, found: false };
+  if (AUTHORED_KEYS.some((key) => source[key] !== void 0)) return { doc: source, found: true };
+  const nested = maybeJson(source.manifest);
+  if (isRecord(nested)) return { doc: nested, found: true };
+  return { doc: {}, found: false };
+}
+function collectOutfitStates(raw, issues) {
+  const states = /* @__PURE__ */ new Map();
+  if (raw === void 0 || raw === null) return states;
+  if (!isRecord(raw)) {
+    issues.push({
+      code: "malformed_outfit_state",
+      severity: "warning",
+      path: "outfit_states",
+      message: "outfit_states is not an object; ignored"
+    });
+    return states;
+  }
+  for (const [key, value] of Object.entries(raw)) {
+    const name = key.trim();
+    if (name === "") continue;
+    if (!isRecord(value)) {
+      issues.push({
+        code: "malformed_outfit_state",
+        severity: "warning",
+        path: `outfit_states.${name}`,
+        message: `outfit_states.${name} is not an object; skipped`
+      });
+      continue;
+    }
+    const readList = (field) => {
+      const list = value[field];
+      if (list === void 0 || list === null) return [];
+      if (!Array.isArray(list)) {
+        issues.push({
+          code: "malformed_outfit_state",
+          severity: "warning",
+          path: `outfit_states.${name}.${field}`,
+          message: `outfit_states.${name}.${field} is not an array; ignored`
+        });
+        return [];
+      }
+      const names = [];
+      for (const item of list) {
+        const node = asString(item);
+        if (node === null) {
+          issues.push({
+            code: "malformed_outfit_state",
+            severity: "warning",
+            path: `outfit_states.${name}.${field}`,
+            message: `outfit_states.${name}.${field} has a non-string node name; skipped`
+          });
+          continue;
+        }
+        names.push(node);
+      }
+      return names;
+    };
+    states.set(name, { show: readList("show"), hide: readList("hide") });
+  }
+  return states;
+}
+function collectHides(raw, issues) {
+  if (raw === void 0 || raw === null) return [];
+  if (!Array.isArray(raw)) {
+    issues.push({
+      code: "malformed_hides",
+      severity: "warning",
+      path: "hides",
+      message: "hides is not an array; ignored"
+    });
+    return [];
+  }
+  const names = [];
+  for (const item of raw) {
+    const name = asString(item);
+    if (name === null) {
+      issues.push({
+        code: "malformed_hides",
+        severity: "warning",
+        path: "hides",
+        message: "hides has a non-string node name; skipped"
+      });
+      continue;
+    }
+    names.push(name);
+  }
+  return names;
+}
+function resolveDefaultState(states) {
+  return states.has("default") ? "default" : null;
+}
+function parseVrmManifest(source, options = {}) {
+  const issues = [];
+  const decoded = maybeJson(source);
+  const raw = isRecord(decoded) ? decoded : {};
+  const { doc } = findAuthoredDocument(decoded);
+  if (!isRecord(decoded)) {
+    issues.push({
+      code: "not_an_object",
+      severity: "error",
+      path: "",
+      message: "manifest is not an object; nothing to render"
+    });
+  }
+  const assets = collectAssets(decoded);
+  const formatHint = options.formatHint ?? "vrm";
+  const resolvedSource = resolveSource(doc, assets, formatHint);
+  if (!resolvedSource && isRecord(decoded)) {
+    issues.push({
+      code: "missing_source",
+      severity: "error",
+      path: "assets",
+      message: "no model asset resolved; the appearance cannot render"
+    });
+  }
+  const outfitStates = collectOutfitStates(doc.outfit_states ?? doc.outfitStates, issues);
+  const defaultState = resolveDefaultState(outfitStates);
+  let armature = null;
+  if (doc.armature !== void 0 && doc.armature !== null) {
+    armature = parseArmatureSignature(doc.armature);
+    if (armature === null) {
+      issues.push({
+        code: "malformed_armature",
+        severity: "warning",
+        path: "armature",
+        message: "armature needs a non-empty bones array; ignored"
+      });
+    }
+  }
+  let attach = null;
+  if (doc.attach !== void 0 && doc.attach !== null) {
+    attach = asString(doc.attach);
+    if (attach === null) {
+      issues.push({
+        code: "malformed_attach",
+        severity: "warning",
+        path: "attach",
+        message: "attach is not a string; ignored"
+      });
+    }
+  }
+  const hides = collectHides(doc.hides, issues);
+  return {
+    id: asString(raw.id) ?? null,
+    libraryItemId: asString(raw.library_item_id) ?? null,
+    variant: asString(raw.variant) ?? null,
+    outfitStates,
+    defaultState,
+    source: resolvedSource,
+    armature,
+    attach,
+    hides,
+    issues,
+    raw: source
+  };
+}
+function vrmAppearanceRefusal(source) {
+  const document = parseAppearanceDocument(source);
+  if (document) return documentRenderRefusal(document, VRM_VARIANT);
+  const decoded = maybeJson(source);
+  const record = isRecord(decoded) ? decoded : null;
+  const variant = record && typeof record.variant === "string" ? record.variant.trim().toLowerCase() : "";
+  if (variant !== "" && variant !== VRM_VARIANT) {
+    return `variant "${variant}" is not "${VRM_VARIANT}"`;
+  }
+  return null;
+}
+function parseVrmAppearance(source) {
+  if (vrmAppearanceRefusal(source) !== null) return null;
+  const document = parseAppearanceDocument(source);
+  if (document) {
+    const form = documentForm(document);
+    if (form === "b") {
+      const body = parseVrmManifest(document.body, { formatHint: "vrm" });
+      const garments = document.garments.map(
+        (garment) => parseVrmManifest(garment, { formatHint: "glb" })
+      );
+      return {
+        form,
+        stance: document.stance,
+        state: null,
+        look: null,
+        body,
+        garments,
+        issues: [...body.issues, ...garments.flatMap((garment) => garment.issues)]
+      };
+    }
+    const look2 = parseVrmManifest(document.look, { formatHint: "vrm" });
+    return {
+      form,
+      stance: document.stance,
+      state: document.state,
+      look: look2,
+      body: null,
+      garments: [],
+      issues: [...look2.issues]
+    };
+  }
+  const decoded = maybeJson(source);
+  const record = isRecord(decoded) ? decoded : null;
+  const stateRaw = record?.state;
+  const state = typeof stateRaw === "string" && stateRaw.trim() !== "" ? stateRaw : null;
+  const look = parseVrmManifest(source, { formatHint: "vrm" });
+  return {
+    form: state !== null ? "s" : "r",
+    stance: "",
+    state,
+    look,
+    body: null,
+    garments: [],
+    issues: [...look.issues]
+  };
+}
+function parseVrmAppearanceManifest(manifest) {
+  return parseVrmManifest(manifest, { formatHint: "vrm" });
+}
+
+// src/adapters/vrm/runtime.ts
+var VrmRuntimeLoadError = class extends Error {
+  constructor(message, options) {
+    super(message, options);
+    this.name = "VrmRuntimeLoadError";
+  }
+};
+async function loadVrmModel(url, format) {
+  let THREE;
+  let GLTFLoader;
+  try {
+    THREE = await import('three');
+    ({ GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js'));
+  } catch (cause) {
+    throw new VrmRuntimeLoadError(
+      "three is not installed; add three and @pixiv/three-vrm to the host",
+      { cause }
+    );
+  }
+  const loader = new GLTFLoader();
+  if (format === "vrm") {
+    let VRMLoaderPlugin;
+    try {
+      ({ VRMLoaderPlugin } = await import('@pixiv/three-vrm'));
+    } catch (cause) {
+      throw new VrmRuntimeLoadError(
+        "the VRM runtime is not installed; add @pixiv/three-vrm to the host",
+        { cause }
+      );
+    }
+    loader.register((parser) => new VRMLoaderPlugin(parser));
+  }
+  let gltf;
+  try {
+    gltf = await loader.loadAsync(url);
+  } catch (cause) {
+    throw new VrmRuntimeLoadError(`failed to load the model: ${url}`, { cause });
+  }
+  const vrm = gltf.userData?.vrm ?? null;
+  const root = vrm?.scene ?? gltf.scene;
+  return {
+    root,
+    vrm,
+    dispose: () => {
+      const scene = vrm?.scene ?? gltf.scene;
+      scene.traverse?.((object) => {
+        const mesh = object;
+        mesh.geometry?.dispose?.();
+        const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const material of materials) material?.dispose?.();
+      });
+      vrm?.dispose?.();
+    }
+  };
+}
+var defaultVrmModelLoader = (url, format) => loadVrmModel(url, format);
+function defaultVrmViewportFactory(target) {
+  const canvas = target;
+  if (!canvas || typeof canvas.getContext !== "function") return null;
+  let context = null;
+  try {
+    context = canvas.getContext("webgl2");
+  } catch {
+    context = null;
+  }
+  if (!context) return null;
+  let disposed = false;
+  let pending = null;
+  let renderer = null;
+  let scene = null;
+  let camera = null;
+  let attached = null;
+  const ensure = () => {
+    if (!pending) {
+      pending = (async () => {
+        const THREE = await import('three');
+        const created = new THREE.WebGLRenderer({
+          canvas,
+          context
+        });
+        const width = typeof canvas.width === "number" && canvas.width > 0 ? canvas.width : 512;
+        const height = typeof canvas.height === "number" && canvas.height > 0 ? canvas.height : 512;
+        created.setSize(width, height, false);
+        const nextScene = new THREE.Scene();
+        const nextCamera = new THREE.PerspectiveCamera(30, width / height, 0.1, 100);
+        nextCamera.position.set(0, 1, 3.2);
+        nextCamera.lookAt(0, 0.9, 0);
+        nextScene.add(new THREE.AmbientLight(16777215, 1.6));
+        const key = new THREE.DirectionalLight(16777215, 1.4);
+        key.position.set(1, 2, 2);
+        nextScene.add(key);
+        if (disposed) {
+          created.dispose();
+          return;
+        }
+        renderer = created;
+        scene = nextScene;
+        camera = nextCamera;
+      })();
+    }
+    return pending;
+  };
+  return {
+    render(root) {
+      if (disposed || !root) return;
+      if (!renderer) {
+        void ensure().catch(() => {
+        });
+        return;
+      }
+      if (attached !== root) {
+        if (attached) scene?.remove(attached);
+        scene?.add(root);
+        attached = root;
+      }
+      renderer.render(scene, camera);
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      if (attached) scene?.remove(attached);
+      attached = null;
+      renderer?.dispose();
+      renderer = null;
+      scene = null;
+      camera = null;
+    }
+  };
+}
+
+// src/adapters/vrm/adapter.ts
+var VrmAdapterError = class extends Error {
+  code;
+  constructor(code, message, options) {
+    super(message, options);
+    this.name = "VrmAdapterError";
+    this.code = code;
+  }
+};
+function defaultLog() {
+  const consoleLike = globalThis.console;
+  if (consoleLike && typeof consoleLike.warn === "function") {
+    return (message, detail) => consoleLike.warn(message, detail);
+  }
+  return () => {
+  };
+}
+function readVrmOptions(raw) {
+  if (!raw) return {};
+  const options = {};
+  const loadModel = raw.loadModel;
+  if (typeof loadModel === "function") options.loadModel = loadModel;
+  const createViewport = raw.createViewport;
+  if (typeof createViewport === "function") {
+    options.createViewport = createViewport;
+  }
+  const log = raw.log;
+  if (typeof log === "function") options.log = log;
+  return options;
+}
+function snapshotVisibility(root) {
+  const map = /* @__PURE__ */ new Map();
+  walkNodes(root, (node) => {
+    map.set(node, node.visible !== false);
+  });
+  return map;
+}
+function restoreVisibility(map) {
+  for (const [node, visible] of map) node.visible = visible;
+}
+function safeDispose(model) {
+  if (!model) return;
+  try {
+    model.dispose?.();
+  } catch {
+  }
+}
+function errorMessage(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+var VrmAdapter = class {
+  variant = VRM_VARIANT;
+  log;
+  loadModel;
+  viewportFactory;
+  session = null;
+  viewport = null;
+  mounted = false;
+  destroyed = false;
+  status = "idle";
+  loadToken = 0;
+  modelLoads = 0;
+  issues = [];
+  warnings = [];
+  logged = /* @__PURE__ */ new Set();
+  constructor(createOptions, options = {}) {
+    this.log = options.log ?? defaultLog();
+    this.loadModel = options.loadModel ?? defaultVrmModelLoader;
+    this.viewportFactory = options.createViewport ?? defaultVrmViewportFactory;
+  }
+  // -------------------------------------------------------------------------
+  // StageAdapter
+  // -------------------------------------------------------------------------
+  async mount(target, _state) {
+    this.assertAlive();
+    this.mounted = true;
+    try {
+      this.viewport = this.viewportFactory(target);
+    } catch (cause) {
+      this.viewport = null;
+      throw new VrmAdapterError("mount_failed", "the VRM renderer failed to initialize", {
+        cause
+      });
+    }
+    this.render(0);
+  }
+  update(_state, dtMs) {
+    if (this.destroyed) return;
+    const dtSeconds = Math.max(0, dtMs) / 1e3;
+    const vrm = this.session?.primary.vrm ?? null;
+    if (vrm && typeof vrm.update === "function") {
+      try {
+        vrm.update(dtSeconds);
+      } catch (cause) {
+        this.warn(`vrm: model update failed: ${errorMessage(cause)}`);
+      }
+    }
+    this.render(dtSeconds);
+  }
+  /** Expressions and visemes are phase 7-1: the mouth channel is a no-op here. */
+  setSpeaking(_viseme, _amplitude) {
+  }
+  async loadAppearance(manifest) {
+    if (this.destroyed) return;
+    const token = ++this.loadToken;
+    this.status = "loading";
+    try {
+      const target = this.resolveTarget(manifest);
+      if (target.form === "b") {
+        await this.loadFormB(target, token);
+      } else {
+        await this.loadLook(target, token);
+      }
+    } catch (error) {
+      if (token === this.loadToken && !this.destroyed) {
+        this.clearSession();
+        this.status = "failed";
+      }
+      if (error instanceof VrmAdapterError) throw error;
+      throw new VrmAdapterError("model_load_failed", errorMessage(error), { cause: error });
+    }
+  }
+  /** Stances and expression poses are phase 7-1; the state is kept for `update`. */
+  transition(_state, _options) {
+  }
+  /**
+   * The view transform belongs to the VRM renderer work (phase 7-1): the
+   * adapter reports `unsupported` instead of throwing, like the sheet adapter.
+   */
+  setView(_view, _options = {}) {
+    if (this.destroyed) {
+      return { ok: false, code: "destroyed", reason: "vrm adapter was destroyed" };
+    }
+    return {
+      ok: false,
+      code: "unsupported",
+      reason: "the VRM view transform is part of the VRM renderer work (phase 7-1)"
+    };
+  }
+  destroy() {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.status = "destroyed";
+    this.clearSession();
+    try {
+      this.viewport?.dispose();
+    } catch {
+    }
+    this.viewport = null;
+    this.mounted = false;
+  }
+  // -------------------------------------------------------------------------
+  // bundle-facing API
+  // -------------------------------------------------------------------------
+  /**
+   * Remove one worn garment from the current form B scene: detach its root,
+   * dispose its model and re-evaluate the `hides` across the remaining scene
+   * (a node only the removed garment named is shown again). Returns whether a
+   * garment was removed.
+   */
+  removeGarment(garmentId) {
+    const session = this.session;
+    if (!session || session.form !== "b") return false;
+    const index = session.garments.findIndex(
+      (garment) => garment.id === garmentId || garment.libraryItemId === garmentId
+    );
+    if (index < 0) return false;
+    const [removed] = session.garments.splice(index, 1);
+    if (removed) {
+      detachGarment(session.root, removed.model.root);
+      safeDispose(removed.model);
+    }
+    this.applyGarmentHides(session);
+    this.render(0);
+    return true;
+  }
+  /** The root node of the currently loaded model (null before the first load). */
+  getSceneRoot() {
+    return this.session?.root ?? null;
+  }
+  /** Diagnostics for tests and host debug panels. */
+  getDiagnostics() {
+    return {
+      status: this.status,
+      mounted: this.mounted,
+      destroyed: this.destroyed,
+      form: this.session?.form ?? null,
+      libraryItemId: this.session?.libraryItemId ?? null,
+      state: this.session?.state ?? null,
+      garmentIds: this.session ? this.session.garments.map((garment) => garment.id) : [],
+      hiddenNodes: this.session ? [...this.session.hiddenNodes] : [],
+      warnings: [...this.warnings],
+      modelLoads: this.modelLoads,
+      issues: [...this.issues]
+    };
+  }
+  // -------------------------------------------------------------------------
+  // loading
+  // -------------------------------------------------------------------------
+  resolveTarget(input) {
+    const refusal = vrmAppearanceRefusal(input);
+    if (refusal !== null) {
+      throw new VrmAdapterError("unsupported_document", refusal);
+    }
+    const parsed = parseVrmAppearance(input);
+    if (!parsed) {
+      throw new VrmAdapterError("unsupported_document", "the document is not a VRM appearance");
+    }
+    return {
+      form: parsed.form,
+      stance: parsed.stance,
+      state: parsed.state,
+      look: parsed.look,
+      body: parsed.body,
+      garments: parsed.garments,
+      issues: parsed.issues
+    };
+  }
+  async loadLook(target, token) {
+    const look = target.look;
+    if (!look) {
+      throw new VrmAdapterError("unsupported_document", "the document has no look");
+    }
+    this.recordIssues(look.issues);
+    const source = look.source;
+    if (!source) {
+      throw new VrmAdapterError("missing_source", "the look has no model asset");
+    }
+    const existing = this.session;
+    if (existing && (existing.form === "r" || existing.form === "s") && existing.sourceUrl === source.url) {
+      restoreVisibility(existing.authoredVisibility);
+      const hidden2 = this.applyLookVisibility(existing.root, look, target.state);
+      existing.form = target.form;
+      existing.manifest = look;
+      existing.state = target.state;
+      existing.libraryItemId = look.libraryItemId;
+      existing.hiddenNodes = hidden2;
+      this.status = "ready";
+      this.render(0);
+      return;
+    }
+    const model = await this.loadModelOrThrow(source, "model_load_failed", "look");
+    if (this.destroyed || token !== this.loadToken) {
+      safeDispose(model);
+      return;
+    }
+    const authoredVisibility = snapshotVisibility(model.root);
+    const hidden = this.applyLookVisibility(model.root, look, target.state);
+    this.replaceSession({
+      form: target.form,
+      root: model.root,
+      primary: model,
+      garments: [],
+      manifest: look,
+      sourceUrl: source.url,
+      libraryItemId: look.libraryItemId,
+      state: target.state,
+      hiddenNodes: hidden,
+      authoredVisibility
+    });
+    this.status = "ready";
+    this.render(0);
+  }
+  async loadFormB(target, token) {
+    const body = target.body;
+    if (!body) {
+      throw new VrmAdapterError("unsupported_document", "the document has no body");
+    }
+    this.recordIssues(body.issues);
+    const bodySource = body.source;
+    if (!bodySource) {
+      throw new VrmAdapterError("missing_source", "the body has no model asset");
+    }
+    const bodyModel = await this.loadModelOrThrow(bodySource, "model_load_failed", "body");
+    if (this.destroyed || token !== this.loadToken) {
+      safeDispose(bodyModel);
+      return;
+    }
+    const bodySkeleton = findSkeleton(bodyModel.root);
+    const bodyArmature = body.armature ?? fitsBodyArmature(body.raw);
+    const loadedGarments = [];
+    try {
+      for (const garment of target.garments) {
+        this.recordIssues(garment.issues);
+        const garmentSource = garment.source;
+        const label = garment.libraryItemId ?? garmentSource?.url ?? "garment";
+        if (!garmentSource) {
+          throw new VrmAdapterError("missing_source", `garment ${label} has no model asset`);
+        }
+        const garmentModel = await this.loadModelOrThrow(
+          garmentSource,
+          "garment_load_failed",
+          `garment ${label}`
+        );
+        if (this.destroyed || token !== this.loadToken) {
+          safeDispose(garmentModel);
+          throw new VrmAdapterError("destroyed", "vrm adapter was destroyed");
+        }
+        const garmentArmature = garment.armature ?? fitsBodyArmature(garment.raw);
+        if (bodyArmature && garmentArmature) {
+          const comparison = compareArmatures(bodyArmature, garmentArmature);
+          if (!comparison.compatible) {
+            this.warn(
+              `vrm: garment ${label} armature mismatch (${comparison.reasons.join("; ")}); attaching anyway`
+            );
+          }
+        } else {
+          this.warn(
+            `vrm: garment ${label} armature signature missing; attaching without comparison`
+          );
+        }
+        const attach = attachGarment(bodyModel.root, garmentModel.root, bodySkeleton);
+        if (!bodySkeleton) {
+          this.warn(`vrm: the body has no skeleton; garment ${label} attached without skinning`);
+        } else if (attach.missingBones > 0) {
+          this.warn(
+            `vrm: garment ${label} has ${attach.missingBones} bone(s) not on the body; kept as-is`
+          );
+        }
+        loadedGarments.push({
+          id: garment.libraryItemId ?? garmentSource.url,
+          libraryItemId: garment.libraryItemId,
+          model: garmentModel,
+          manifest: garment
+        });
+      }
+    } catch (error) {
+      for (const garment of loadedGarments) safeDispose(garment.model);
+      safeDispose(bodyModel);
+      throw error;
+    }
+    const session = {
+      form: "b",
+      root: bodyModel.root,
+      primary: bodyModel,
+      garments: loadedGarments,
+      manifest: body,
+      sourceUrl: bodySource.url,
+      libraryItemId: body.libraryItemId,
+      state: null,
+      hiddenNodes: [],
+      authoredVisibility: snapshotVisibility(bodyModel.root)
+    };
+    this.applyGarmentHides(session);
+    this.replaceSession(session);
+    this.status = "ready";
+    this.render(0);
+  }
+  async loadModelOrThrow(source, code, what) {
+    this.modelLoads += 1;
+    try {
+      const model = await this.loadModel(source.url, source.format);
+      if (!model || !model.root) {
+        throw new Error("the loader returned no model root");
+      }
+      return model;
+    } catch (cause) {
+      throw new VrmAdapterError(code, `failed to load the ${what} model: ${source.url}`, {
+        cause
+      });
+    }
+  }
+  // -------------------------------------------------------------------------
+  // visibility
+  // -------------------------------------------------------------------------
+  applyLookVisibility(root, manifest, state) {
+    if (manifest.outfitStates.size === 0) {
+      if (state !== null) {
+        this.warn(`vrm: state "${state}" requested but the look declares no outfit_states`);
+      }
+      return [];
+    }
+    let key = state;
+    if (key === null) {
+      key = manifest.defaultState;
+    } else if (!manifest.outfitStates.has(key)) {
+      key = manifest.defaultState;
+      this.warn(
+        key !== null ? `vrm: unknown outfit state "${state}"; using the default state "${key}"` : `vrm: unknown outfit state "${state}"; no default state declared, leaving authored visibility`
+      );
+    }
+    if (key === null) return [];
+    const entry = manifest.outfitStates.get(key);
+    if (!entry) return [];
+    const result = applyOutfitState(root, entry);
+    for (const name of result.missing) {
+      this.warn(`vrm: outfit state "${key}" names node "${name}" which is not in the model`);
+    }
+    return entry.hide.filter((name) => result.matched.includes(name));
+  }
+  applyGarmentHides(session) {
+    const hides = /* @__PURE__ */ new Set();
+    for (const garment of session.garments) {
+      for (const name of garment.manifest.hides) hides.add(name);
+    }
+    const roots = [session.root];
+    for (const garment of session.garments) roots.push(garment.model.root);
+    const result = applyHides(roots, hides);
+    for (const name of result.missing) {
+      this.warn(`vrm: garment hides names node "${name}" which is not in the scene`);
+    }
+    session.hiddenNodes = result.hidden;
+  }
+  // -------------------------------------------------------------------------
+  // session lifecycle
+  // -------------------------------------------------------------------------
+  replaceSession(next) {
+    this.clearSession();
+    this.session = next;
+  }
+  clearSession() {
+    const session = this.session;
+    if (!session) return;
+    this.session = null;
+    for (const garment of session.garments) safeDispose(garment.model);
+    safeDispose(session.primary);
+  }
+  render(dtSeconds) {
+    if (!this.viewport) return;
+    try {
+      this.viewport.render(this.session?.root ?? null, dtSeconds);
+    } catch (cause) {
+      this.warn(`vrm: render failed: ${errorMessage(cause)}`);
+    }
+  }
+  recordIssues(issues) {
+    this.issues = [...issues];
+    for (const issue of issues) {
+      this.log(`vrm: ${issue.severity} (${issue.code}): ${issue.message}`);
+    }
+  }
+  warn(message) {
+    if (this.logged.has(message)) return;
+    this.logged.add(message);
+    this.warnings.push(message);
+    this.log(message);
+  }
+  assertAlive() {
+    if (this.destroyed) throw new VrmAdapterError("destroyed", "vrm adapter was destroyed");
+  }
+};
+function createVrmAdapter(createOptions) {
+  return new VrmAdapter(createOptions, readVrmOptions(createOptions.options));
+}
+function registerVrmAdapter(options = {}) {
+  try {
+    registerAdapter(VRM_VARIANT, createVrmAdapter, options);
+  } catch (error) {
+    if (error instanceof DuplicateAdapterError && options.override !== true) {
+      return;
+    }
+    throw error;
+  }
+}
+
+// src/adapters/vrm/index.ts
+if (!hasAdapter(VRM_VARIANT)) {
+  registerAdapter(VRM_VARIANT, createVrmAdapter);
+}
+
+export { ARMATURE_HEIGHT_TOLERANCE_M, ARMATURE_SCALE_TOLERANCE, VRM_VARIANT, VrmAdapter, VrmAdapterError, VrmRuntimeLoadError, applyHides, applyOutfitState, attachGarment, compareArmatures, createVrmAdapter, defaultVrmModelLoader, defaultVrmViewportFactory, detachGarment, findSkeleton, fitsBodyArmature, loadVrmModel, parseArmatureSignature, parseVrmAppearance, parseVrmAppearanceManifest, parseVrmManifest, registerVrmAdapter, vrmAppearanceRefusal, walkNodes };
+//# sourceMappingURL=index.js.map
+//# sourceMappingURL=index.js.map

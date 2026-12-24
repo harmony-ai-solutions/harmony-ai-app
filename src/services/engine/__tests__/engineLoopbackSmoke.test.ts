@@ -21,6 +21,34 @@ jest.mock('../../../utils/logger', () => ({
 import { engineApiClient } from '../EngineApiClient';
 import { resetEngineServiceForTests, setEngineConnection } from '../EngineService';
 import {
+  applySetCardAction,
+  bindSet,
+  createAppearance,
+  createAvatarProfileClient,
+  createAvatarTransport,
+  createLibraryItem,
+  deleteAppearance,
+  deleteLibraryItem,
+  deleteSet,
+  downloadCardBackup,
+  exportLibraryBundle,
+  exportSet,
+  fetchAppearanceDocument,
+  getLibraryItem,
+  getSet,
+  importLibraryAssets,
+  inspectBundle,
+  installLibraryBundle,
+  listAppearances,
+  listCardBackups,
+  listLibrary,
+  listSets,
+  restoreCardBackup,
+  setAvatarClientForTests,
+  updateAppearance,
+  updateLibraryItem,
+} from '../../avatar/avatarClient';
+import {
   REQUIRED_ENGINE_ENDPOINTS,
   type ContractEndpoint,
 } from '../engineContract';
@@ -61,7 +89,42 @@ const DRIVERS: Record<string, () => Promise<unknown>> = {
   'characterProfiles.get': () => engineApiClient.getCharacterProfile('prof-1'),
   'characterProfiles.images': () => engineApiClient.listCharacterImages('prof-1'),
   'characterProfiles.favorite': () => engineApiClient.setCharacterProfileFavorite('prof-1', true),
+  'characterProfiles.cardBackups': () => listCardBackups('prof-1'),
+  'characterProfiles.cardBackup': () => downloadCardBackup('prof-1', 'cbak-1'),
+  'characterProfiles.restoreCardBackup': () => restoreCardBackup('prof-1', 'cbak-1'),
+  'avatarLibrary.list': () => listLibrary(),
+  'avatarLibrary.create': () => createLibraryItem({ name: 'Mika', variant: 'sheet' }),
+  'avatarLibrary.get': () => getLibraryItem('avli-1'),
+  'avatarLibrary.update': () => updateLibraryItem('avli-1', { name: 'Mika' }),
+  'avatarLibrary.delete': () => deleteLibraryItem('avli-1'),
   'avatarLibrary.manifest': () => engineApiClient.getAvatarManifest('avli-1'),
+  'avatarLibrary.export': () => exportLibraryBundle('avli-1'),
+  'avatarLibrary.importAssets': () => importLibraryAssets('avli-1', []),
+  'avatarLibrary.installBundle': () =>
+    installLibraryBundle({
+      name: 'avatar.sba',
+      type: 'application/zip',
+      data: new Uint8Array([1, 2]),
+    }),
+  'avatarLibrary.inspectBundle': () =>
+    inspectBundle({
+      name: 'avatar.sba',
+      type: 'application/zip',
+      data: new Uint8Array([1, 2]),
+    }),
+  'avatarSets.list': () => listSets(),
+  'avatarSets.get': () => getSet('avset-1'),
+  'avatarSets.export': () => exportSet('avset-1'),
+  'avatarSets.delete': () => deleteSet('avset-1'),
+  'avatarSets.card': () => applySetCardAction('avset-1', 'overwrite'),
+  'avatarAppearances.list': () => listAppearances('prof-1'),
+  'avatarAppearances.create': () => createAppearance('prof-1', 'avout-1'),
+  'avatarAppearances.update': () =>
+    updateAppearance('prof-1', 'avap-1', { label: 'Default' }),
+  'avatarAppearances.delete': () => deleteAppearance('prof-1', 'avap-1'),
+  'avatarAppearances.manifest': () =>
+    fetchAppearanceDocument('prof-1', 'avap-1', 'seated'),
+  'avatarAppearances.bindSet': () => bindSet('prof-1', 'avset-1'),
   'avatarRelationship.get': () =>
     engineApiClient.getAvatarRelationship('ent-1', 'ent-2'),
   'moduleConfigs.list': () => engineApiClient.listModuleConfigs('tts'),
@@ -120,9 +183,25 @@ function routesFromManifest(): MockRoute[] {
   }));
 }
 
+/** Route the avatar client's own transport through the same mock server. */
+function installSmokeAvatarTransport(fetchImpl: ReturnType<typeof createMockManagementServer>['fetch']): void {
+  setAvatarClientForTests(
+    createAvatarProfileClient(
+      createAvatarTransport({
+        getConnection: () => ({
+          baseUrl: 'http://127.0.0.1:28081',
+          token: 'loopback-token',
+        }),
+        fetchImpl: (url, init) => fetchImpl(url, init),
+      }),
+    ),
+  );
+}
+
 beforeEach(() => {
   resetEngineServiceForTests();
   setEngineConnection(CONN);
+  setAvatarClientForTests(null);
 });
 
 afterAll(() => {
@@ -141,6 +220,7 @@ describe('engine loopback transport smoke', () => {
     async (id, endpoint) => {
       const server = createMockManagementServer(routesFromManifest());
       engineApiClient.setFetchImpl(server.fetch);
+      installSmokeAvatarTransport(server.fetch);
 
       await expect(DRIVERS[id]()).resolves.toBeDefined();
 

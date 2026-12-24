@@ -29,8 +29,24 @@ jest.mock('react-i18next', () => ({
 }));
 
 const mockLoadSeed = jest.fn();
+const mockFetchStageStanceDocument = jest.fn();
 jest.mock('../../../services/avatar/avatarService', () => ({
   loadAvatarStageSeed: (entityId: string) => mockLoadSeed(entityId),
+  snapshotStanceKey: (snapshot: { current_expression?: { stance_key?: string } } | null) =>
+    snapshot?.current_expression?.stance_key?.trim() ?? '',
+  fetchStageStanceDocument: (...args: unknown[]) =>
+    mockFetchStageStanceDocument(...args),
+  dispatchStageEventWithStanceReseed: async (
+    event: unknown,
+    options: {
+      sendEvent: (event: unknown) => void;
+      loadAppearance: (doc: unknown) => void;
+      onResolved?: (plan: unknown) => void;
+    },
+  ) => {
+    options.sendEvent(event);
+    return false;
+  },
 }));
 
 import {
@@ -78,26 +94,34 @@ const seed = (entityId: string): AvatarStageSeed => ({
     available_appearances: [appearance],
     expression_set_ref: { set: 'character', registry: true, presences: [] },
   },
-  resolved: {
-    library_item_id: 'avli-1',
-    name: 'Mika',
-    variant: 'sheet',
-    manifest: { expressions: { neutral: 'neutral.png' } },
-    assets: [
-      {
-        id: 'avat-1',
-        url: '/api/avatar/assets/avat-1',
-        poster_url: '/api/avatar/assets/avat-1/poster',
-      },
-    ],
-    poster_asset_id: 'avat-1',
+  document: {
+    appearance_id: 'avap-1',
+    set_id: 'soulbits.draconia.default',
+    outfit_id: 'default',
+    stance: '',
+    nsfw: false,
+    disabled: false,
+    look: {
+      library_item_id: 'avli-1',
+      name: 'Mika',
+      variant: 'sheet',
+      manifest: { expressions: { neutral: 'neutral.png' } },
+      poster_asset_id: 'avat-1',
+      assets: [
+        {
+          id: 'avat-1',
+          url: '/api/avatar/assets/avat-1',
+          poster_url: '/api/avatar/assets/avat-1/poster',
+        },
+      ],
+    },
+    body: null,
+    garments: [],
+    state: null,
   },
-  manifest: {
-    id: 'avap-1',
-    variant: 'sheet',
-    library_item_id: 'avli-1',
-    manifest: { expressions: { neutral: 'neutral.png' } },
-  },
+  mountedLookId: 'avli-1',
+  profileId: 'prof-1',
+  appearanceId: 'avap-1',
   posterUrl: '/api/avatar/assets/avat-1/poster',
   connection: { baseUrl: 'http://127.0.0.1:28081', token: 'tok' },
 });
@@ -146,18 +170,28 @@ describe('init payload', () => {
       v: 1,
       entityId: 'ent-1',
       variant: 'sheet',
+      profileId: 'prof-1',
+      appearanceId: 'avap-1',
       posterUrl: 'http://127.0.0.1:28081/api/avatar/assets/avat-1/poster',
       baseUrl: 'http://127.0.0.1:28081',
       token: 'tok',
       transitionMs: 200,
     });
+    expect(json.document.look.library_item_id).toBe('avli-1');
     expect(json.snapshot.active_appearance.id).toBe('avap-1');
   });
 
   it('escapes "<" so a hostile manifest cannot break out of the injected script', () => {
+    const base = seed('ent-1');
     const hostile = {
-      ...seed('ent-1'),
-      manifest: { id: 'a', variant: 'sheet', library_item_id: 'l', manifest: { x: '</script>' } },
+      ...base,
+      document: {
+        ...base.document,
+        look: {
+          ...base.document!.look,
+          manifest: { x: '</script>' },
+        },
+      },
     } as never;
     const script = buildStageInitScript(hostile);
     expect(script).not.toContain('</script>');
