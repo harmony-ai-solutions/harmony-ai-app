@@ -456,6 +456,38 @@ wiring is pending.
 
 ## Version history
 
+- **0.3.3** — VRM clearing, framing and cross-variant appearance swaps:
+  `defaultVrmViewportFactory`'s `render(null)` detaches the previous root and
+  draws the empty scene once the renderer exists (a failed/cleared load never
+  leaves a stale frame; lazy creation stays for non-null roots only), and an
+  attached root is framed from its bounds (`Box3().setFromObject(root)`: full
+  height with a 10 % margin above and below, camera at the box centre's x/y on
+  the +Z side at `(height / 2 × 1.1) / tan(fov / 2)`, `lookAt` the centre;
+  an empty box keeps the current camera); `stage.loadAppearance` with an input
+  whose variant differs from the current adapter (a document's own
+  `look.variant`/`body.variant`, or a legacy manifest's `variant`) destroys the
+  current adapter, creates the new one through the registry with the same
+  create options, loads the input and mounts it on the current mount target
+  (`stage.adapter` is `StageAdapter | null`; a failed swap leaves no adapter
+  and nothing drawn, `update`/`tick`, `setSpeaking`, `setView`, `destroy` and a
+  later `loadAppearance` tolerate the missing adapter).
+- **0.3.2** — VRM mounts into a container and never reports ready with nothing
+  to draw: `defaultVrmViewportFactory` accepts a container element
+  (`ownerDocument.createElement('canvas')` appended to the target, backed at
+  `clientWidth`/`clientHeight` × `devicePixelRatio`, removed on `dispose()`; a
+  canvas target is used unchanged and left alone on `dispose()`) and follows
+  the canvas size between renders (`setSize(width, height, false)` + camera
+  aspect/`updateProjectionMatrix`); `VrmAdapter.mount` throws
+  `VrmAdapterError("mount_failed")` naming the missing WebGL2 canvas when the
+  viewport factory returns `null`.
+- **0.3.1** — VRM adapter authenticated bytes fetch: `VrmBytesFetch`
+  (`(url: string) => Promise<Response>`, the Rive adapter's `fetchBytes` shape)
+  and an optional third parameter on `loadVrmModel(url, format, { fetchBytes })`
+  — with `fetchBytes` the default loader fetches the bytes itself, throws
+  `VrmRuntimeLoadError` naming the URL and status on a non-ok response, and
+  parses the buffer with `loader.parseAsync(buffer, "")` instead of
+  `loader.loadAsync(url)`; `VrmAdapterOptions.fetchBytes` passes it to the
+  default loader when `loadModel` is not given (no other behaviour change).
 - **0.3.0** — appearance-level document and VRM adapter: the appearance document
   type (`AppearanceDocument`, outfit forms R/S/B, `parseAppearanceDocument`,
   `documentForm`/`documentLook`/`documentLookId`, `documentRenderRefusal`); the

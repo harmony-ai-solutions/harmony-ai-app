@@ -358,17 +358,27 @@ function handleStageEvent(stageEvent) {
  * chained ahead of every subsequent dispatch.
  */
 window.__avatarStageLoadAppearance = nextDocument => {
-  if (!stage || !nextDocument || typeof nextDocument !== 'object') return false;
+  if (!stage) throw new Error('avatar stage is not mounted');
+  if (!nextDocument || typeof nextDocument !== 'object') return false;
   const init = window.__AVATAR_STAGE_INIT__ || {};
   const base =
     typeof init.baseUrl === 'string' ? init.baseUrl.replace(/\/+$/, '') : '';
   const appearanceDocument = absolutizeDocument(nextDocument, base);
-  appearanceChain = appearanceChain
-    .then(() => stage && stage.loadAppearance(appearanceDocument))
-    .catch(error => {
-      console.error('[avatar-stage] re-seed failed', error);
-    });
-  return true;
+  const load = appearanceChain.then(async () => {
+    if (!stage) throw new Error('avatar stage is not mounted');
+    try {
+      return await stage.loadAppearance(appearanceDocument);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`[avatar-stage] re-seed failed ${message}`);
+      if (typeof window.__avatarStageReseedFailed === 'function') {
+        window.__avatarStageReseedFailed(String(message));
+      }
+      throw error;
+    }
+  });
+  appearanceChain = load.catch(() => {});
+  return load;
 };
 
 function receive(raw) {
@@ -446,6 +456,11 @@ async function boot() {
       ? appearanceDocument.look || appearanceDocument.body || null
       : manifest;
     adapterOptions = await prepareRiveAdapter(riveManifest);
+  } else if (variant === 'vrm') {
+    // VRM (stage 0.3.1): model bytes load through the authenticated loopback
+    // fetch, the same function the Rive adapter receives. Re-seeds through
+    // `stage.loadAppearance` keep the adapter and these options.
+    adapterOptions = { fetchBytes: stageBytesFetch };
   }
 
   try {

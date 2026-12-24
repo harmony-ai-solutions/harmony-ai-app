@@ -43,7 +43,9 @@ jest.mock('../avatarClient', () => ({
 import {
   dispatchStageEventWithStanceReseed,
   loadAvatarStageSeed,
+  planStageAppearanceReseed,
   planStageStanceReseed,
+  stageEventAppearanceBindingId,
 } from '../avatarService';
 
 function appearance(overrides: Record<string, unknown> = {}) {
@@ -273,5 +275,181 @@ describe('stance re-seed', () => {
 
     expect(reseeded).toBe(false);
     expect(sendEvent).toHaveBeenCalled();
+  });
+});
+
+describe('appearance re-seed', () => {
+  const appearanceEvent = (
+    bindingId?: unknown,
+    payload: Record<string, unknown> = {},
+  ): StageEvent =>
+    ({
+      type: 'APPEARANCE_UPDATE',
+      payload: {
+        entity_id: 'ent-1',
+        appearance_id: 'avout-2',
+        ...(bindingId !== undefined ? { binding_id: bindingId } : {}),
+        preview: {},
+        reason: 'activated',
+        ...payload,
+      },
+      t: 1000,
+    }) as unknown as StageEvent;
+
+  const stanceEvent = (): StageEvent =>
+    ({
+      type: 'AI_EXPRESSION_UPDATE',
+      payload: { stance_key: 'seated' },
+      t: 1000,
+    }) as StageEvent;
+
+  it('reads the trimmed binding id of APPEARANCE_UPDATE only', () => {
+    expect(stageEventAppearanceBindingId(appearanceEvent('  avap-2  '))).toBe(
+      'avap-2',
+    );
+    expect(stageEventAppearanceBindingId(appearanceEvent())).toBe('');
+    expect(stageEventAppearanceBindingId(stanceEvent())).toBeNull();
+    expect(stageEventAppearanceBindingId(null)).toBeNull();
+  });
+
+  it('resolves another binding and its document look', async () => {
+    const doc = documentFor('avli-2', 'seated');
+    const fetchDocument = jest.fn().mockResolvedValue(doc);
+
+    const plan = await planStageAppearanceReseed(appearanceEvent(' avap-2 '), {
+      profileId: 'prof-1',
+      appearanceId: 'avap-1',
+      mountedLookId: 'avli-1',
+      currentStance: 'seated',
+      fetchDocument,
+    });
+
+    expect(fetchDocument).toHaveBeenCalledWith('prof-1', 'avap-2', 'seated');
+    expect(plan).toEqual({
+      appearanceId: 'avap-2',
+      document: doc,
+      lookId: 'avli-2',
+    });
+  });
+
+  it('uses the default document fetch and empty stance when absent', async () => {
+    const doc = documentFor('avli-default', '');
+    mockFetchAppearanceDocument.mockResolvedValue(doc);
+
+    const plan = await planStageAppearanceReseed(appearanceEvent('avap-2'), {
+      profileId: 'prof-1',
+      appearanceId: 'avap-1',
+      mountedLookId: 'avli-1',
+    });
+
+    expect(mockFetchAppearanceDocument).toHaveBeenCalledWith(
+      'prof-1',
+      'avap-2',
+      '',
+    );
+    expect(plan?.lookId).toBe('avli-default');
+  });
+
+  it('returns null for the same binding, a missing id, another event or no profile', async () => {
+    const fetchDocument = jest.fn();
+    const base = {
+      profileId: 'prof-1',
+      appearanceId: 'avap-1',
+      mountedLookId: 'avli-1',
+      currentStance: '',
+      fetchDocument,
+    };
+
+    await expect(
+      planStageAppearanceReseed(appearanceEvent('avap-1'), base),
+    ).resolves.toBeNull();
+    await expect(
+      planStageAppearanceReseed(appearanceEvent(), base),
+    ).resolves.toBeNull();
+    await expect(
+      planStageAppearanceReseed(stanceEvent(), base),
+    ).resolves.toBeNull();
+    await expect(
+      planStageAppearanceReseed(appearanceEvent('avap-2'), {
+        ...base,
+        profileId: null,
+      }),
+    ).resolves.toBeNull();
+    expect(fetchDocument).not.toHaveBeenCalled();
+  });
+
+  it('rejects when the appearance document fetch fails', async () => {
+    const fetchDocument = jest.fn().mockRejectedValue(new Error('engine offline'));
+
+    await expect(
+      planStageAppearanceReseed(appearanceEvent('avap-2'), {
+        profileId: 'prof-1',
+        appearanceId: 'avap-1',
+        mountedLookId: 'avli-1',
+        currentStance: '',
+        fetchDocument,
+      }),
+    ).rejects.toThrow('engine offline');
+  });
+
+  it('injects the document before sending APPEARANCE_UPDATE and reports the plan', async () => {
+    const event = appearanceEvent('avap-2');
+    const doc = documentFor('avli-2', 'seated');
+    const fetchDocument = jest.fn().mockResolvedValue(doc);
+    const order: string[] = [];
+    const onAppearanceResolved = jest.fn(plan => {
+      order.push('resolved');
+      expect(plan).toEqual({
+        appearanceId: 'avap-2',
+        document: doc,
+        lookId: 'avli-2',
+      });
+    });
+
+    const reseeded = await dispatchStageEventWithStanceReseed(event, {
+      profileId: 'prof-1',
+      appearanceId: 'avap-1',
+      mountedLookId: 'avli-1',
+      currentStance: 'seated',
+      fetchDocument,
+      loadAppearance: loaded => {
+        expect(loaded).toBe(doc);
+        order.push('load');
+      },
+      sendEvent: sent => {
+        expect(sent).toBe(event);
+        order.push('send');
+      },
+      onAppearanceResolved,
+    });
+
+    expect(reseeded).toBe(true);
+    expect(order.indexOf('load')).toBeGreaterThanOrEqual(0);
+    expect(order.indexOf('load')).toBeLessThan(order.indexOf('send'));
+    expect(onAppearanceResolved).toHaveBeenCalledTimes(1);
+  });
+
+  it('still sends APPEARANCE_UPDATE when the fetch fails (fail-open)', async () => {
+    const event = appearanceEvent('avap-2');
+    const fetchDocument = jest.fn().mockRejectedValue(new Error('engine offline'));
+    const loadAppearance = jest.fn();
+    const sendEvent = jest.fn();
+    const onAppearanceResolved = jest.fn();
+
+    const reseeded = await dispatchStageEventWithStanceReseed(event, {
+      profileId: 'prof-1',
+      appearanceId: 'avap-1',
+      mountedLookId: 'avli-1',
+      currentStance: '',
+      fetchDocument,
+      loadAppearance,
+      sendEvent,
+      onAppearanceResolved,
+    });
+
+    expect(reseeded).toBe(false);
+    expect(loadAppearance).not.toHaveBeenCalled();
+    expect(sendEvent).toHaveBeenCalledWith(event);
+    expect(onAppearanceResolved).not.toHaveBeenCalled();
   });
 });

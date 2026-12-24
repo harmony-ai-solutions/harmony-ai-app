@@ -1844,7 +1844,7 @@ function maybeJsonObject(value) {
   }
   return isRecord3(value) ? value : null;
 }
-function validateManifest(raw, variant) {
+function validateManifestShape(raw) {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     throw new StageError("manifest_invalid", "manifest must be a JSON object");
   }
@@ -1856,6 +1856,11 @@ function validateManifest(raw, variant) {
   if (manifestVariant === "") {
     throw new StageError("manifest_invalid", "manifest.variant is required");
   }
+  return manifest;
+}
+function validateManifest(raw, variant) {
+  const manifest = validateManifestShape(raw);
+  const manifestVariant = manifest.variant;
   if (manifestVariant.trim().toLowerCase() !== variant.trim().toLowerCase()) {
     throw new StageError(
       "manifest_variant_mismatch",
@@ -1863,6 +1868,9 @@ function validateManifest(raw, variant) {
     );
   }
   return manifest;
+}
+function sameVariant(a, b) {
+  return a.trim().toLowerCase() === b.trim().toLowerCase();
 }
 function looksLikeDocument(raw) {
   const record = maybeJsonObject(raw);
@@ -1921,7 +1929,32 @@ function validateAppearanceInput(raw, requestedVariant) {
     anchors: manifest.anchors
   };
 }
-async function fetchManifest(url, variant, fetchImpl) {
+function validateInputForStage(raw) {
+  const document = parseAppearanceDocument(raw);
+  if (document) {
+    const variant = documentVariantOf(document);
+    if (variant === "") {
+      throw new StageError("manifest_invalid", "appearance document look has no variant");
+    }
+    const refusal = documentRenderRefusal(document, variant);
+    if (refusal !== null) {
+      throw new StageError("document_unsupported", refusal);
+    }
+    return validatedDocument(document, raw, variant);
+  }
+  if (looksLikeDocument(raw)) {
+    throw new StageError("manifest_invalid", "appearance document is invalid");
+  }
+  const manifest = validateManifestShape(raw);
+  return {
+    input: manifest,
+    variant: manifest.variant.trim(),
+    lookId: legacyLookId(manifest),
+    views: manifest.views,
+    anchors: manifest.anchors
+  };
+}
+async function fetchJson(url, fetchImpl) {
   const fetchFn = fetchImpl ?? globalThis.fetch;
   if (typeof fetchFn !== "function") {
     throw new StageError(
@@ -1941,13 +1974,17 @@ async function fetchManifest(url, variant, fetchImpl) {
       `manifest request failed with status ${response?.status ?? "unknown"}`
     );
   }
-  let body;
   try {
-    body = await response.json();
+    return await response.json();
   } catch (cause) {
     throw new StageError("manifest_invalid", "manifest body is not valid JSON", { cause });
   }
-  return validateAppearanceInput(body, variant);
+}
+async function fetchManifest(url, variant, fetchImpl) {
+  return validateAppearanceInput(await fetchJson(url, fetchImpl), variant);
+}
+async function fetchAppearance(url, fetchImpl) {
+  return validateInputForStage(await fetchJson(url, fetchImpl));
 }
 async function createStage(options) {
   const requestedVariant = options.variant?.trim() ?? "";
@@ -1989,8 +2026,16 @@ async function createStage(options) {
   let viewActivityAt = null;
   let trackedSpeaking = state.speaking.active;
   let trackedExpressionKey = state.expression.key;
-  const adapter = factory({
+  let currentVariant = variant;
+  let adapter = factory({
     target: options.canvas,
+    transitionMs,
+    now: clock,
+    options: options.adapterOptions
+  });
+  let mountTarget = options.canvas;
+  const createAdapter = (nextFactory) => nextFactory({
+    target: mountTarget,
     transitionMs,
     now: clock,
     options: options.adapterOptions
@@ -2009,31 +2054,7 @@ async function createStage(options) {
       if (warning) options.onWarning(warning);
     }
   };
-  const confirmInput = (next) => {
-    const document = parseAppearanceDocument(next);
-    if (document) {
-      const refusal = documentRenderRefusal(document, variant);
-      if (refusal !== null) {
-        throw new StageError("document_unsupported", refusal);
-      }
-      return validatedDocument(document, next, variant);
-    }
-    if (looksLikeDocument(next)) {
-      throw new StageError("manifest_invalid", "appearance document is invalid");
-    }
-    const validated = validateManifest(next, variant);
-    return {
-      input: validated,
-      variant,
-      lookId: legacyLookId(validated),
-      views: validated.views,
-      anchors: validated.anchors
-    };
-  };
-  const loadAppearance = async (next) => {
-    if (destroyed) throw new StageError("destroyed", "stage was destroyed");
-    const validated = confirmInput(next);
-    await adapter.loadAppearance(validated.input);
+  const applyLoaded = (validated) => {
     manifest = validated.input;
     mountedLookId = validated.lookId;
     viewPresets = resolveViewPresets(validated.views, validated.anchors);
@@ -2056,13 +2077,68 @@ async function createStage(options) {
       });
       viewTransition = null;
       adapterViewTarget = cloneViewPreset(state.view.target);
-      adapter.setView(cloneViewPreset(state.view.target), { durationMs: 0 });
+      adapter?.setView(cloneViewPreset(state.view.target), { durationMs: 0 });
     }
+  };
+  const swapAdapter = async (nextFactory, validated) => {
+    const previous = adapter;
+    adapter = null;
+    if (previous) {
+      try {
+        previous.destroy();
+      } catch {
+      }
+    }
+    currentVariant = validated.variant;
+    let nextAdapter = null;
+    try {
+      nextAdapter = createAdapter(nextFactory);
+      await nextAdapter.loadAppearance(validated.input);
+      if (mountTarget !== void 0) {
+        try {
+          await nextAdapter.mount(mountTarget, state);
+        } catch (cause) {
+          throw new StageError("mount_failed", "adapter failed to mount", { cause });
+        }
+      }
+    } catch (error) {
+      if (nextAdapter) {
+        try {
+          nextAdapter.destroy();
+        } catch {
+        }
+      }
+      adapter = null;
+      manifest = null;
+      mountedLookId = null;
+      viewPresets = resolveViewPresets();
+      throw error;
+    }
+    adapter = nextAdapter;
+  };
+  const loadAppearance = async (next) => {
+    if (destroyed) throw new StageError("destroyed", "stage was destroyed");
+    const validated = validateInputForStage(next);
+    const nextVariant = validated.variant;
+    if (adapter && sameVariant(nextVariant, currentVariant)) {
+      await adapter.loadAppearance(validated.input);
+      applyLoaded(validated);
+      return;
+    }
+    const nextFactory = getAdapterFactory(nextVariant);
+    if (!nextFactory) {
+      throw new StageError(
+        "adapter_not_registered",
+        `no adapter registered for variant "${nextVariant}"`
+      );
+    }
+    await swapAdapter(nextFactory, validated);
+    applyLoaded(validated);
   };
   if (initial) {
     await loadAppearance(initial.input);
   }
-  if (options.canvas) {
+  if (options.canvas && adapter) {
     try {
       await adapter.mount(options.canvas, state);
     } catch (cause) {
@@ -2158,7 +2234,7 @@ async function createStage(options) {
     if (!viewsEqual(state.view.target, adapterViewTarget)) {
       const durationMs = Math.max(0, viewDuration);
       try {
-        adapter.setView(cloneViewPreset(state.view.target), { durationMs });
+        adapter?.setView(cloneViewPreset(state.view.target), { durationMs });
       } catch {
       }
       adapterViewTarget = cloneViewPreset(state.view.target);
@@ -2182,21 +2258,23 @@ async function createStage(options) {
       const poseChanged = appearanceChanged || state.expression.key !== previous.expression.key || state.stance !== previous.stance;
       if (poseChanged) {
         const reason = appearanceChanged ? "appearance" : "expression";
-        adapter.transition(state, { crossfadeMs: transitionMs, reason });
+        adapter?.transition(state, { crossfadeMs: transitionMs, reason });
       }
       options.onState?.(state, previous);
       rendered = state;
     }
-    try {
-      adapter.update(state, dt);
-      const speaking = state.speaking;
-      adapter.setSpeaking(
-        speaking.active ? speaking.viseme : null,
-        speaking.active ? speaking.amplitude : 0
-      );
-    } catch (cause) {
-      if (options.onError) options.onError(cause);
-      stop();
+    if (adapter) {
+      try {
+        adapter.update(state, dt);
+        const speaking = state.speaking;
+        adapter.setSpeaking(
+          speaking.active ? speaking.viseme : null,
+          speaking.active ? speaking.amplitude : 0
+        );
+      } catch (cause) {
+        if (options.onError) options.onError(cause);
+        stop();
+      }
     }
   };
   const scheduleNext = () => {
@@ -2228,8 +2306,12 @@ async function createStage(options) {
     }
   };
   const stage = {
-    variant,
-    adapter,
+    get variant() {
+      return currentVariant;
+    },
+    get adapter() {
+      return adapter;
+    },
     transitionMs,
     getState: () => state,
     snapshot: () => state,
@@ -2246,6 +2328,13 @@ async function createStage(options) {
     isRunning: () => running,
     mount: async (target) => {
       if (destroyed) throw new StageError("destroyed", "stage was destroyed");
+      mountTarget = target;
+      if (!adapter) {
+        throw new StageError(
+          "adapter_not_registered",
+          "no adapter is loaded; load an appearance first"
+        );
+      }
       try {
         await adapter.mount(target, state);
       } catch (cause) {
@@ -2264,7 +2353,7 @@ async function createStage(options) {
     },
     loadAppearance,
     loadAppearanceUrl: async (url) => {
-      const fetched = await fetchManifest(url, variant, options.fetchImpl);
+      const fetched = await fetchAppearance(url, options.fetchImpl);
       await loadAppearance(fetched.input);
       return fetched.input;
     },
@@ -2294,7 +2383,12 @@ async function createStage(options) {
       if (destroyed) return;
       destroyed = true;
       stop();
-      adapter.destroy();
+      const current = adapter;
+      adapter = null;
+      try {
+        current?.destroy();
+      } catch {
+      }
       queue = [];
       viewTransition = null;
     }

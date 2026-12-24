@@ -680,7 +680,7 @@ var VrmRuntimeLoadError = class extends Error {
     this.name = "VrmRuntimeLoadError";
   }
 };
-async function loadVrmModel(url, format) {
+async function loadVrmModel(url, format, options = {}) {
   let THREE;
   let GLTFLoader;
   try {
@@ -706,10 +706,36 @@ async function loadVrmModel(url, format) {
     loader.register((parser) => new VRMLoaderPlugin(parser));
   }
   let gltf;
-  try {
-    gltf = await loader.loadAsync(url);
-  } catch (cause) {
-    throw new VrmRuntimeLoadError(`failed to load the model: ${url}`, { cause });
+  const fetchBytes = options.fetchBytes;
+  if (typeof fetchBytes === "function") {
+    let response;
+    try {
+      response = await fetchBytes(url);
+    } catch (cause) {
+      throw new VrmRuntimeLoadError(`failed to load the model: ${url}`, { cause });
+    }
+    if (!response || response.ok !== true) {
+      throw new VrmRuntimeLoadError(
+        `failed to load the model: ${url} (status ${response?.status ?? "unknown"})`
+      );
+    }
+    let buffer;
+    try {
+      buffer = await response.arrayBuffer();
+    } catch (cause) {
+      throw new VrmRuntimeLoadError(`failed to load the model: ${url}`, { cause });
+    }
+    try {
+      gltf = await loader.parseAsync(buffer, "");
+    } catch (cause) {
+      throw new VrmRuntimeLoadError(`failed to load the model: ${url}`, { cause });
+    }
+  } else {
+    try {
+      gltf = await loader.loadAsync(url);
+    } catch (cause) {
+      throw new VrmRuntimeLoadError(`failed to load the model: ${url}`, { cause });
+    }
   }
   const vrm = gltf.userData?.vrm ?? null;
   const root = vrm?.scene ?? gltf.scene;
@@ -729,33 +755,84 @@ async function loadVrmModel(url, format) {
   };
 }
 var defaultVrmModelLoader = (url, format) => loadVrmModel(url, format);
+function positiveNumber(value) {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
+}
+function removeOwnedCanvas(canvas) {
+  const parent = canvas.parentNode;
+  if (parent && typeof parent.removeChild === "function") {
+    try {
+      parent.removeChild(canvas);
+    } catch {
+    }
+  }
+}
 function defaultVrmViewportFactory(target) {
-  const canvas = target;
-  if (!canvas || typeof canvas.getContext !== "function") return null;
+  if (!target) return null;
+  const candidate = target;
+  let canvas;
+  let ownedCanvas = null;
+  if (typeof candidate.getContext === "function") {
+    canvas = candidate;
+  } else {
+    const doc = candidate.ownerDocument;
+    if (typeof candidate.appendChild !== "function" || !doc || typeof doc.createElement !== "function") {
+      return null;
+    }
+    let created = null;
+    try {
+      created = doc.createElement("canvas");
+    } catch {
+      created = null;
+    }
+    const createdCanvas = created;
+    if (!createdCanvas || typeof createdCanvas.getContext !== "function") return null;
+    try {
+      candidate.appendChild(created);
+    } catch {
+      return null;
+    }
+    canvas = createdCanvas;
+    ownedCanvas = createdCanvas;
+    const dpr = positiveNumber(doc.defaultView?.devicePixelRatio) ?? 1;
+    const width = Math.max(1, Math.round((positiveNumber(candidate.clientWidth) ?? 512) * dpr));
+    const height = Math.max(1, Math.round((positiveNumber(candidate.clientHeight) ?? 512) * dpr));
+    canvas.width = width;
+    canvas.height = height;
+  }
   let context = null;
   try {
     context = canvas.getContext("webgl2");
   } catch {
     context = null;
   }
-  if (!context) return null;
+  if (!context) {
+    if (ownedCanvas) removeOwnedCanvas(ownedCanvas);
+    return null;
+  }
   let disposed = false;
   let pending = null;
+  let threeModule = null;
   let renderer = null;
   let scene = null;
   let camera = null;
   let attached = null;
+  let lastWidth = 0;
+  let lastHeight = 0;
   const ensure = () => {
     if (!pending) {
       pending = (async () => {
         const THREE = await import('three');
+        threeModule = THREE;
         const created = new THREE.WebGLRenderer({
           canvas,
           context
         });
-        const width = typeof canvas.width === "number" && canvas.width > 0 ? canvas.width : 512;
-        const height = typeof canvas.height === "number" && canvas.height > 0 ? canvas.height : 512;
+        const width = positiveNumber(canvas.width) ?? 512;
+        const height = positiveNumber(canvas.height) ?? 512;
         created.setSize(width, height, false);
+        lastWidth = width;
+        lastHeight = height;
         const nextScene = new THREE.Scene();
         const nextCamera = new THREE.PerspectiveCamera(30, width / height, 0.1, 100);
         nextCamera.position.set(0, 1, 3.2);
@@ -775,18 +852,75 @@ function defaultVrmViewportFactory(target) {
     }
     return pending;
   };
+  const syncCanvasSize = () => {
+    const width = positiveNumber(canvas.width);
+    const height = positiveNumber(canvas.height);
+    if (width === null || height === null) return;
+    if (width === lastWidth && height === lastHeight) return;
+    lastWidth = width;
+    lastHeight = height;
+    try {
+      renderer?.setSize(width, height, false);
+    } catch {
+    }
+    if (camera) {
+      try {
+        camera.aspect = width / height;
+        camera.updateProjectionMatrix?.();
+      } catch {
+      }
+    }
+  };
+  const frameRoot = (root) => {
+    const three = threeModule;
+    if (!three || !camera) return;
+    if (typeof three.Box3 !== "function" || typeof three.Vector3 !== "function") return;
+    let box = null;
+    try {
+      box = new three.Box3().setFromObject(root);
+    } catch {
+      box = null;
+    }
+    if (!box || typeof box.isEmpty !== "function" || box.isEmpty()) return;
+    const size = box.getSize?.(new three.Vector3());
+    const height = size?.y;
+    if (typeof height !== "number" || !Number.isFinite(height) || height <= 0) return;
+    const center = box.getCenter?.(new three.Vector3());
+    const cx = center?.x;
+    const cy = center?.y;
+    const cz = center?.z;
+    if (typeof cx !== "number" || typeof cy !== "number" || typeof cz !== "number" || !Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(cz)) {
+      return;
+    }
+    const fovDeg = typeof camera.fov === "number" && camera.fov > 0 ? camera.fov : 30;
+    const halfFovRad = fovDeg * Math.PI / 360;
+    const distance = height / 2 * 1.1 / Math.tan(halfFovRad);
+    if (!Number.isFinite(distance) || distance <= 0) return;
+    camera.position?.set?.(cx, cy, cz + distance);
+    camera.lookAt?.(cx, cy, cz);
+  };
   return {
     render(root) {
-      if (disposed || !root) return;
+      if (disposed) return;
       if (!renderer) {
-        void ensure().catch(() => {
+        if (root) void ensure().catch(() => {
         });
+        return;
+      }
+      syncCanvasSize();
+      if (!root) {
+        if (attached) {
+          scene?.remove(attached);
+          attached = null;
+        }
+        renderer.render(scene, camera);
         return;
       }
       if (attached !== root) {
         if (attached) scene?.remove(attached);
         scene?.add(root);
         attached = root;
+        frameRoot(root);
       }
       renderer.render(scene, camera);
     },
@@ -795,10 +929,17 @@ function defaultVrmViewportFactory(target) {
       disposed = true;
       if (attached) scene?.remove(attached);
       attached = null;
-      renderer?.dispose();
+      try {
+        renderer?.dispose();
+      } catch {
+      }
       renderer = null;
       scene = null;
       camera = null;
+      if (ownedCanvas) {
+        removeOwnedCanvas(ownedCanvas);
+        ownedCanvas = null;
+      }
     }
   };
 }
@@ -825,6 +966,8 @@ function readVrmOptions(raw) {
   const options = {};
   const loadModel = raw.loadModel;
   if (typeof loadModel === "function") options.loadModel = loadModel;
+  const fetchBytes = raw.fetchBytes;
+  if (typeof fetchBytes === "function") options.fetchBytes = fetchBytes;
   const createViewport = raw.createViewport;
   if (typeof createViewport === "function") {
     options.createViewport = createViewport;
@@ -870,7 +1013,8 @@ var VrmAdapter = class {
   logged = /* @__PURE__ */ new Set();
   constructor(createOptions, options = {}) {
     this.log = options.log ?? defaultLog();
-    this.loadModel = options.loadModel ?? defaultVrmModelLoader;
+    const fetchBytes = options.fetchBytes;
+    this.loadModel = options.loadModel ?? (typeof fetchBytes === "function" ? (url, format) => loadVrmModel(url, format, { fetchBytes }) : defaultVrmModelLoader);
     this.viewportFactory = options.createViewport ?? defaultVrmViewportFactory;
   }
   // -------------------------------------------------------------------------
@@ -878,15 +1022,26 @@ var VrmAdapter = class {
   // -------------------------------------------------------------------------
   async mount(target, _state) {
     this.assertAlive();
-    this.mounted = true;
+    let viewport;
     try {
-      this.viewport = this.viewportFactory(target);
+      viewport = this.viewportFactory(target);
     } catch (cause) {
       this.viewport = null;
+      this.mounted = false;
       throw new VrmAdapterError("mount_failed", "the VRM renderer failed to initialize", {
         cause
       });
     }
+    if (!viewport) {
+      this.viewport = null;
+      this.mounted = false;
+      throw new VrmAdapterError(
+        "mount_failed",
+        "no WebGL2 canvas: the VRM renderer needs a WebGL2 canvas on the mount target, or a container element it can append a canvas to"
+      );
+    }
+    this.viewport = viewport;
+    this.mounted = true;
     this.render(0);
   }
   update(_state, dtMs) {
@@ -920,6 +1075,7 @@ var VrmAdapter = class {
       if (token === this.loadToken && !this.destroyed) {
         this.clearSession();
         this.status = "failed";
+        this.render(0);
       }
       if (error instanceof VrmAdapterError) throw error;
       throw new VrmAdapterError("model_load_failed", errorMessage(error), { cause: error });

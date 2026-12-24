@@ -6,6 +6,8 @@ import com.facebook.react.ReactApplication
 import com.facebook.react.ReactHost
 import com.facebook.react.ReactNativeApplicationEntryPoint.loadReactNative
 import com.facebook.react.defaults.DefaultReactHost.getDefaultReactHost
+import com.facebook.react.modules.network.OkHttpClientProvider
+import ai.soulbits.chat.network.UploadBodyInterceptor
 import ai.soulbits.chat.engine.EngineSidecarPackage
 import ai.soulbits.chat.backup.BackupPackage
 import ai.soulbits.chat.updates.ApkInstallPackage
@@ -48,6 +50,11 @@ class MainApplication : Application(), ReactApplication {
 
   override fun onCreate() {
     super.onCreate()
+    OkHttpClientProvider.setOkHttpClientFactory {
+      OkHttpClientProvider.createClientBuilder(applicationContext)
+        .addNetworkInterceptor(UploadBodyInterceptor())
+        .build()
+    }
     loadReactNative(this)
   }
 }

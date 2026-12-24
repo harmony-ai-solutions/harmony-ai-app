@@ -68,6 +68,14 @@ interface LoadedVrmModel {
 }
 /** Loads one model URL. Injected in tests; defaults to three + three-vrm. */
 type VrmModelLoader = (url: string, format: VrmModelFormat) => Promise<LoadedVrmModel>;
+/**
+ * An authenticated bytes fetch for model URLs (the shape the Rive adapter's
+ * `fetchBytes` takes): returns the `fetch` `Response` for the URL. A host whose
+ * asset route needs a token (e.g. the app's loopback token) passes this so the
+ * default loader reads the bytes here and parses them with `parseAsync`
+ * instead of letting `GLTFLoader` request the URL itself.
+ */
+type VrmBytesFetch = (url: string) => Promise<Response>;
 /** The minimal renderer shell: draws the current root. */
 interface VrmViewport {
     /** Draw one frame of `root` (a no-op when there is nothing to draw). */
@@ -90,15 +98,40 @@ declare class VrmRuntimeLoadError extends Error {
  * A `.vrm` registers three-vrm's `VRMLoaderPlugin` on the loader and yields
  * the `VRM` instance (`gltf.userData.vrm`); its `scene` is the root. A garment
  * `.glb` is plain glTF (no VRM plugin) and its `gltf.scene` is the root.
+ *
+ * When `options.fetchBytes` is given, the model bytes are fetched through it
+ * and parsed with `loader.parseAsync(buffer, "")` (asset routes that need an
+ * authenticated fetch); a non-ok response throws `VrmRuntimeLoadError` naming
+ * the URL and the status. Without it, `loader.loadAsync(url)` is used.
  */
-declare function loadVrmModel(url: string, format: VrmModelFormat): Promise<LoadedVrmModel>;
+declare function loadVrmModel(url: string, format: VrmModelFormat, options?: {
+    fetchBytes?: VrmBytesFetch;
+}): Promise<LoadedVrmModel>;
 /** The default model loader (three + three-vrm, lazily imported). */
 declare const defaultVrmModelLoader: VrmModelLoader;
 /**
- * The default renderer shell: a three `WebGLRenderer` when the mount target
- * exposes a WebGL2 context, `null` otherwise (no GL in CI, or a host that
- * renders the scene itself). The renderer is created lazily on the first
- * frame; the full camera/lighting/preset work is phase 7-1/7-2.
+ * The default renderer shell: a three `WebGLRenderer` when a WebGL2 canvas is
+ * available, `null` otherwise (no GL in CI, or a host that renders the scene
+ * itself). The mount target may be a canvas (an `HTMLCanvasElement` /
+ * `OffscreenCanvas`, used as-is) or a container element: a canvas is created
+ * through `target.ownerDocument.createElement("canvas")`, appended to the
+ * target and owned by the viewport (sized from the target's `clientWidth`/
+ * `clientHeight` × `devicePixelRatio`, fallback 512 × 1), and removed from its
+ * parent on `dispose()`. A passed-in canvas is left alone on `dispose()`.
+ *
+ * The renderer is created lazily on the first non-null root; once it exists,
+ * `render(null)` detaches the previous root and draws the empty scene, so a
+ * failed or cleared load never leaves a stale frame on the canvas. `render()`
+ * follows the canvas's backing-store size: when the canvas's `width`/`height`
+ * change, the renderer is re-sized (`setSize(width, height, false)`) and the
+ * camera aspect updated, so a host that keeps the backing store in sync with
+ * the layout gets a correctly sized picture without a remount.
+ *
+ * When a root is attached (or the attached root changes), the camera is framed
+ * from the root's bounds (`Box3().setFromObject(root)`): the box's full height
+ * with a 10 % margin above and below, camera at the box centre's x/y on the
+ * +Z side (the models face +Z). An empty box (or one with no height) keeps the
+ * current camera. The full camera/lighting/preset work is phase 7-1/7-2.
  */
 declare function defaultVrmViewportFactory(target: StageMountTarget): VrmViewport | null;
 
@@ -319,6 +352,14 @@ declare class VrmAdapterError extends Error {
 interface VrmAdapterOptions {
     /** Override the lazy three/three-vrm model loader (tests, or a host that preloads). */
     loadModel?: VrmModelLoader;
+    /**
+     * Authenticated bytes fetch for model URLs (the same shape as the Rive
+     * adapter's `fetchBytes`). When given and `loadModel` is not, the default
+     * loader fetches each model's bytes through it and parses them with
+     * `parseAsync` instead of letting `GLTFLoader` request the URL (for asset
+     * routes that need a token).
+     */
+    fetchBytes?: VrmBytesFetch;
     /** Override the renderer shell (tests, or a host that renders the scene itself). */
     createViewport?: VrmViewportFactory;
     /** Debug/warning sink. Defaults to `console.warn` when available, else silence. */
@@ -512,4 +553,4 @@ declare function attachGarment(bodyRoot: VrmNodeLike, garmentRoot: VrmNodeLike, 
 /** Detach a garment root from the body root (used when a garment is removed). */
 declare function detachGarment(bodyRoot: VrmNodeLike, garmentRoot: VrmNodeLike): boolean;
 
-export { ARMATURE_HEIGHT_TOLERANCE_M, ARMATURE_SCALE_TOLERANCE, type ArmatureComparison, type ArmatureSignature, type GarmentAttachResult, type HidesResult, type LoadedVrmModel, type OutfitState, type ParseVrmManifestOptions, type ParsedVrmAppearance, VRM_VARIANT, type VisibilityResult, VrmAdapter, type VrmAdapterDiagnostics, VrmAdapterError, type VrmAdapterErrorCode, type VrmAdapterOptions, type VrmAdapterStatus, type VrmBoneLike, type VrmLike, type VrmLog, type VrmManifest, type VrmManifestIssue, type VrmManifestIssueCode, type VrmModelFormat, type VrmModelLoader, type VrmModelSource, type VrmNodeLike, VrmRuntimeLoadError, type VrmSkeletonLike, type VrmViewport, type VrmViewportFactory, applyHides, applyOutfitState, attachGarment, compareArmatures, createVrmAdapter, defaultVrmModelLoader, defaultVrmViewportFactory, detachGarment, findSkeleton, fitsBodyArmature, loadVrmModel, parseArmatureSignature, parseVrmAppearance, parseVrmAppearanceManifest, parseVrmManifest, registerVrmAdapter, vrmAppearanceRefusal, walkNodes };
+export { ARMATURE_HEIGHT_TOLERANCE_M, ARMATURE_SCALE_TOLERANCE, type ArmatureComparison, type ArmatureSignature, type GarmentAttachResult, type HidesResult, type LoadedVrmModel, type OutfitState, type ParseVrmManifestOptions, type ParsedVrmAppearance, VRM_VARIANT, type VisibilityResult, VrmAdapter, type VrmAdapterDiagnostics, VrmAdapterError, type VrmAdapterErrorCode, type VrmAdapterOptions, type VrmAdapterStatus, type VrmBoneLike, type VrmBytesFetch, type VrmLike, type VrmLog, type VrmManifest, type VrmManifestIssue, type VrmManifestIssueCode, type VrmModelFormat, type VrmModelLoader, type VrmModelSource, type VrmNodeLike, VrmRuntimeLoadError, type VrmSkeletonLike, type VrmViewport, type VrmViewportFactory, applyHides, applyOutfitState, attachGarment, compareArmatures, createVrmAdapter, defaultVrmModelLoader, defaultVrmViewportFactory, detachGarment, findSkeleton, fitsBodyArmature, loadVrmModel, parseArmatureSignature, parseVrmAppearance, parseVrmAppearanceManifest, parseVrmManifest, registerVrmAdapter, vrmAppearanceRefusal, walkNodes };

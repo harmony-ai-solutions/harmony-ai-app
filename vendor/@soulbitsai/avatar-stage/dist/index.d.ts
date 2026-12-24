@@ -639,8 +639,13 @@ interface StageViewOptions {
 }
 /** The stage handle returned by `createStage`. */
 interface Stage {
+    /** The current adapter's variant; follows a cross-variant `loadAppearance`. */
     readonly variant: string;
-    readonly adapter: StageAdapter;
+    /**
+     * The current adapter, or `null` after a failed cross-variant swap (a later
+     * `loadAppearance` creates an adapter again).
+     */
+    readonly adapter: StageAdapter | null;
     /** Crossfade budget resolved at creation. */
     readonly transitionMs: number;
     /** Current state (immutable; reducer returns new objects). */
@@ -674,7 +679,11 @@ interface Stage {
     /**
      * Swap appearance through the adapter (and remember the input). Accepts the
      * legacy stage manifest or an appearance-level document; a document whose
-     * look id differs from the mounted one re-seeds the look.
+     * look id differs from the mounted one re-seeds the look. When the input's
+     * variant differs from the current adapter's variant (a document's own
+     * `look.variant`/`body.variant`, or a legacy manifest's `variant`), the
+     * current adapter is destroyed and a new one is created through the registry,
+     * loaded and mounted on the current mount target.
      */
     loadAppearance(manifest: StageAppearanceInput): Promise<void>;
     /** Fetch a manifest or appearance document, then `loadAppearance`. */

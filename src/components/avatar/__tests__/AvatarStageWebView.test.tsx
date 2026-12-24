@@ -14,6 +14,7 @@
  *   6. the bundled asset URI is the platform contract.
  */
 
+import { runInNewContext } from 'node:vm';
 import React from 'react';
 import { AppState, NativeModules } from 'react-native';
 import { render, fireEvent, act } from '@testing-library/react-native';
@@ -55,6 +56,7 @@ import {
   MOUNT_RETRY_BACKOFF_MS,
   MOUNT_TIMEOUT_MS,
   buildStageInitScript,
+  buildStageLoadAppearanceScript,
   mountRetryDelayMs,
   stageAssetUri,
 } from '../AvatarStageWebView';
@@ -197,6 +199,95 @@ describe('init payload', () => {
     expect(script).not.toContain('</script>');
     expect(script).toContain('\\u003c');
   });
+
+  it('installs the reseed-failed and reseed-succeeded hooks for this entity', () => {
+    const postMessage = jest.fn();
+    const win: {
+      ReactNativeWebView: { postMessage: jest.Mock };
+      __avatarStageReseedFailed?: (message: string) => void;
+      __avatarStageReseedSucceeded?: () => void;
+    } = { ReactNativeWebView: { postMessage } };
+    const script = buildStageInitScript(seed('ent-42'));
+    runInNewContext(script, { window: win });
+    expect(typeof win.__avatarStageReseedFailed).toBe('function');
+    expect(typeof win.__avatarStageReseedSucceeded).toBe('function');
+    win.__avatarStageReseedFailed?.('garment failed');
+    expect(postMessage).toHaveBeenCalledWith(
+      JSON.stringify({
+        type: 'avatar-stage/reseed-failed',
+        entityId: 'ent-42',
+        message: 'garment failed',
+      }),
+    );
+    win.__avatarStageReseedSucceeded?.();
+    expect(postMessage).toHaveBeenLastCalledWith(
+      JSON.stringify({
+        type: 'avatar-stage/reseed-ok',
+        entityId: 'ent-42',
+      }),
+    );
+  });
+});
+
+describe('load appearance script', () => {
+  it('reports rejected and synchronously thrown failures with the message', async () => {
+    const document = seed('ent-1').document!;
+    const script = buildStageLoadAppearanceScript(document);
+
+    const asyncHook = jest.fn();
+    const asyncSuccessHook = jest.fn();
+    const asyncWin = {
+      __avatarStageReseedFailed: asyncHook,
+      __avatarStageReseedSucceeded: asyncSuccessHook,
+      __avatarStageLoadAppearance: jest.fn(() =>
+        Promise.reject(new Error('garment 404')),
+      ),
+    };
+    expect(runInNewContext(script, { window: asyncWin })).toBe(true);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(asyncHook).toHaveBeenCalledWith('garment 404');
+    expect(asyncSuccessHook).not.toHaveBeenCalled();
+
+    const syncHook = jest.fn();
+    const syncSuccessHook = jest.fn();
+    const syncWin = {
+      __avatarStageReseedFailed: syncHook,
+      __avatarStageReseedSucceeded: syncSuccessHook,
+      __avatarStageLoadAppearance: jest.fn(() => {
+        throw new Error('sync boom');
+      }),
+    };
+    expect(runInNewContext(script, { window: syncWin })).toBe(true);
+    expect(syncHook).toHaveBeenCalledWith('sync boom');
+    expect(syncSuccessHook).not.toHaveBeenCalled();
+  });
+
+  it('calls the success hook and not the failure hook on success', async () => {
+    const document = seed('ent-1').document!;
+    const script = buildStageLoadAppearanceScript(document);
+    const successHook = jest.fn();
+    const failureHook = jest.fn();
+    const win = {
+      __avatarStageReseedSucceeded: successHook,
+      __avatarStageReseedFailed: failureHook,
+      __avatarStageLoadAppearance: jest.fn(async () => ({})),
+    };
+    expect(runInNewContext(script, { window: win })).toBe(true);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(successHook).toHaveBeenCalledTimes(1);
+    expect(failureHook).not.toHaveBeenCalled();
+
+    const syncSuccessHook = jest.fn();
+    const syncFailureHook = jest.fn();
+    const syncWin = {
+      __avatarStageReseedSucceeded: syncSuccessHook,
+      __avatarStageReseedFailed: syncFailureHook,
+      __avatarStageLoadAppearance: jest.fn(() => ({})),
+    };
+    expect(runInNewContext(script, { window: syncWin })).toBe(true);
+    expect(syncSuccessHook).toHaveBeenCalledTimes(1);
+    expect(syncFailureHook).not.toHaveBeenCalled();
+  });
 });
 
 // ── Lazy lifecycle ──────────────────────────────────────────────────────────
@@ -331,6 +422,177 @@ describe('stage ready + handle registration', () => {
       });
     });
     expect(avatarStageActions.hasStageHandle('ent-1')).toBe(false);
+  });
+
+  it('a reseed-failed frame for this entity puts the stage into the unavailable state', async () => {
+    withAppearances('ent-1');
+    const view = await render(
+      <AvatarStageWebView entityId="ent-1" mode="side-by-side" posterUrl="https://p/x.png" />,
+    );
+    await act(async () => {});
+    await act(async () => {
+      fireEvent(view.getByTestId('avatar-stage-webview-webview'), 'message', {
+        nativeEvent: {
+          data: JSON.stringify({
+            v: 1,
+            type: 'stage/ready',
+            variant: 'sheet',
+            manifestId: null,
+            transitionMs: 0,
+          }),
+        },
+      });
+    });
+    expect(avatarStageActions.getState().stageStatus).toBe(STAGE_STATUS.READY);
+
+    await act(async () => {
+      fireEvent(view.getByTestId('avatar-stage-webview-webview'), 'message', {
+        nativeEvent: {
+          data: JSON.stringify({
+            type: 'avatar-stage/reseed-failed',
+            entityId: 'ent-1',
+            message: 'garment 404',
+          }),
+        },
+      });
+    });
+
+    expect(avatarStageActions.getState().stageStatus).toBe(STAGE_STATUS.ERROR);
+    expect(avatarStageActions.getState().stageError).toBe('garment 404');
+    expect(view.getByTestId('avatar-stage-webview-unavailable')).toBeTruthy();
+    expect(mockLoadSeed).toHaveBeenCalledTimes(1);
+  });
+
+  it('a reseed-ok frame clears a re-seed failure state', async () => {
+    withAppearances('ent-1');
+    const view = await render(
+      <AvatarStageWebView entityId="ent-1" mode="side-by-side" posterUrl="https://p/x.png" />,
+    );
+    await act(async () => {});
+    await act(async () => {
+      fireEvent(view.getByTestId('avatar-stage-webview-webview'), 'message', {
+        nativeEvent: {
+          data: JSON.stringify({
+            v: 1,
+            type: 'stage/ready',
+            variant: 'sheet',
+            manifestId: null,
+            transitionMs: 0,
+          }),
+        },
+      });
+    });
+    await act(async () => {
+      fireEvent(view.getByTestId('avatar-stage-webview-webview'), 'message', {
+        nativeEvent: {
+          data: JSON.stringify({
+            type: 'avatar-stage/reseed-failed',
+            entityId: 'ent-1',
+            message: 'garment 404',
+          }),
+        },
+      });
+    });
+    expect(avatarStageActions.getState().stageStatus).toBe(STAGE_STATUS.ERROR);
+    expect(view.getByTestId('avatar-stage-webview-unavailable')).toBeTruthy();
+
+    await act(async () => {
+      fireEvent(view.getByTestId('avatar-stage-webview-webview'), 'message', {
+        nativeEvent: {
+          data: JSON.stringify({
+            type: 'avatar-stage/reseed-ok',
+            entityId: 'ent-1',
+          }),
+        },
+      });
+    });
+
+    expect(avatarStageActions.getState().stageStatus).toBe(STAGE_STATUS.READY);
+    expect(avatarStageActions.getState().stageError).toBeNull();
+    expect(view.queryByTestId('avatar-stage-webview-unavailable')).toBeNull();
+    expect(view.queryByTestId('avatar-stage-webview-poster')).toBeNull();
+  });
+
+  it('ignores a reseed-ok frame for another entity during a re-seed failure', async () => {
+    withAppearances('ent-1');
+    const view = await render(
+      <AvatarStageWebView entityId="ent-1" mode="side-by-side" posterUrl="https://p/x.png" />,
+    );
+    await act(async () => {});
+    await act(async () => {
+      fireEvent(view.getByTestId('avatar-stage-webview-webview'), 'message', {
+        nativeEvent: {
+          data: JSON.stringify({
+            v: 1,
+            type: 'stage/ready',
+            variant: 'sheet',
+            manifestId: null,
+            transitionMs: 0,
+          }),
+        },
+      });
+    });
+    await act(async () => {
+      fireEvent(view.getByTestId('avatar-stage-webview-webview'), 'message', {
+        nativeEvent: {
+          data: JSON.stringify({
+            type: 'avatar-stage/reseed-failed',
+            entityId: 'ent-1',
+            message: 'garment 404',
+          }),
+        },
+      });
+    });
+
+    await act(async () => {
+      fireEvent(view.getByTestId('avatar-stage-webview-webview'), 'message', {
+        nativeEvent: {
+          data: JSON.stringify({
+            type: 'avatar-stage/reseed-ok',
+            entityId: 'ent-2',
+          }),
+        },
+      });
+    });
+
+    expect(avatarStageActions.getState().stageStatus).toBe(STAGE_STATUS.ERROR);
+    expect(view.getByTestId('avatar-stage-webview-unavailable')).toBeTruthy();
+  });
+
+  it('ignores a reseed-failed frame for another entity', async () => {
+    withAppearances('ent-1');
+    const view = await render(
+      <AvatarStageWebView entityId="ent-1" mode="side-by-side" posterUrl="https://p/x.png" />,
+    );
+    await act(async () => {});
+    await act(async () => {
+      fireEvent(view.getByTestId('avatar-stage-webview-webview'), 'message', {
+        nativeEvent: {
+          data: JSON.stringify({
+            v: 1,
+            type: 'stage/ready',
+            variant: 'sheet',
+            manifestId: null,
+            transitionMs: 0,
+          }),
+        },
+      });
+    });
+
+    await act(async () => {
+      fireEvent(view.getByTestId('avatar-stage-webview-webview'), 'message', {
+        nativeEvent: {
+          data: JSON.stringify({
+            type: 'avatar-stage/reseed-failed',
+            entityId: 'ent-2',
+            message: 'garment 404',
+          }),
+        },
+      });
+    });
+
+    expect(avatarStageActions.getState().stageStatus).toBe(STAGE_STATUS.READY);
+    expect(view.queryByTestId('avatar-stage-webview-unavailable')).toBeNull();
   });
 
   it('unmounting tears the stage down and unregisters the handle', async () => {
@@ -497,6 +759,40 @@ describe('mount reliability (fake timers)', () => {
     await advance(MOUNT_TIMEOUT_MS * 4 + MOUNT_RETRY_BACKOFF_MS * 16);
     expect(avatarStageActions.getState().stageStatus).toBe(STAGE_STATUS.ERROR);
     expect(avatarStageActions.hasStageHandle('ent-1')).toBe(false);
+    await act(async () => {
+      view.unmount();
+    });
+  });
+
+  it('a reseed-ok frame does not clear a mount failure state', async () => {
+    withAppearances('ent-1');
+    const view = await render(
+      <AvatarStageWebView entityId="ent-1" mode="side-by-side" posterUrl="https://p/x.png" />,
+    );
+    await flushMicrotasks();
+    for (let attempt = 0; attempt < MAX_MOUNT_ATTEMPTS; attempt += 1) {
+      await advance(MOUNT_TIMEOUT_MS);
+      if (attempt < MAX_MOUNT_ATTEMPTS - 1) {
+        await advance(mountRetryDelayMs(attempt));
+        await flushMicrotasks();
+      }
+    }
+    expect(avatarStageActions.getState().stageStatus).toBe(STAGE_STATUS.ERROR);
+    expect(avatarStageActions.getState().stageError).not.toBeNull();
+
+    await act(async () => {
+      fireEvent(view.getByTestId('avatar-stage-webview-webview'), 'message', {
+        nativeEvent: {
+          data: JSON.stringify({
+            type: 'avatar-stage/reseed-ok',
+            entityId: 'ent-1',
+          }),
+        },
+      });
+    });
+
+    expect(avatarStageActions.getState().stageStatus).toBe(STAGE_STATUS.ERROR);
+    expect(view.getByTestId('avatar-stage-webview-unavailable')).toBeTruthy();
     await act(async () => {
       view.unmount();
     });

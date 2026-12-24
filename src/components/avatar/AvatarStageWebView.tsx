@@ -137,16 +137,26 @@ export function buildStageInitScript(seed: AvatarStageSeed, transitionMs = 200):
     transitionMs,
   };
   const json = JSON.stringify(init).replace(/</g, '\\u003c');
+  const entityJson = JSON.stringify(seed.entityId).replace(/</g, '\\u003c');
   // Assign the payload and notify the page: before content load this is a
   // plain assignment (stage.js has not run yet); when the same script runs as
   // the post-load fallback (a warm WebView can load the local page before the
   // Android pre-load injection is evaluated), `__avatarStageAcceptInit` starts
-  // the boot idempotently.
+  // the boot idempotently. The reseed-failed hook surfaces a failed live
+  // re-seed (0.3.3 clears the picture on failure) so the host can show the
+  // unavailable state instead of an empty stage.
   return (
     `window.__AVATAR_STAGE_INIT__ = ${json};` +
     `if (typeof window.__avatarStageAcceptInit === 'function') {` +
     `try { window.__avatarStageAcceptInit(window.__AVATAR_STAGE_INIT__); } catch (e) {}` +
-    `}true;`
+    `}` +
+    `window.__avatarStageReseedFailed = function (message) {` +
+    `window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'avatar-stage/reseed-failed', entityId: ${entityJson}, message: String(message) }));` +
+    `};` +
+    `window.__avatarStageReseedSucceeded = function () {` +
+    `window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'avatar-stage/reseed-ok', entityId: ${entityJson} }));` +
+    `};` +
+    `true;`
   );
 }
 
@@ -155,7 +165,28 @@ export function buildStageLoadAppearanceScript(document: AppearanceDocument): st
   const json = JSON.stringify(document).replace(/</g, '\\u003c');
   return (
     `if (typeof window.__avatarStageLoadAppearance === 'function') {` +
-    `try { window.__avatarStageLoadAppearance(${json}); } catch (e) {}` +
+    `var __avatarStageReportReseedError = function (error) {` +
+    `var message = error && error.message ? error.message : String(error);` +
+    `if (typeof window.__avatarStageReseedFailed === 'function') {` +
+    `window.__avatarStageReseedFailed(String(message));` +
+    `}` +
+    `};` +
+    `var __avatarStageReportReseedSuccess = function () {` +
+    `if (typeof window.__avatarStageReseedSucceeded === 'function') {` +
+    `window.__avatarStageReseedSucceeded();` +
+    `}` +
+    `};` +
+    `try {` +
+    `var __avatarStageReseedResult = window.__avatarStageLoadAppearance(${json});` +
+    `if (__avatarStageReseedResult && typeof __avatarStageReseedResult.then === 'function') {` +
+    `__avatarStageReseedResult.then(` +
+    `__avatarStageReportReseedSuccess,` +
+    `__avatarStageReportReseedError` +
+    `);` +
+    `} else {` +
+    `__avatarStageReportReseedSuccess();` +
+    `}` +
+    `} catch (error) { __avatarStageReportReseedError(error); }` +
     `}true;`
   );
 }
@@ -230,7 +261,10 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
   const [seed, setSeed] = React.useState<AvatarStageSeed | null>(null);
   const [mountedLookId, setMountedLookId] = React.useState<string | null>(null);
   const mountedLookIdRef = React.useRef<string | null>(null);
+  const mountedAppearanceIdRef = React.useRef<string | null>(null);
   const mountedStanceRef = React.useRef<string>('');
+  /** True when the current ERROR state came from a failed live re-seed. */
+  const reseedFailureRef = React.useRef(false);
   const dispatchChainRef = React.useRef<Promise<void>>(Promise.resolve());
   const [status, setStatus] = React.useState<StageStatus>(STAGE_STATUS.IDLE);
   const [seedError, setSeedError] = React.useState<string | null>(null);
@@ -308,6 +342,8 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
   // ── Bridge + handle registry + teardown ────────────────────────────────
   React.useEffect(() => {
     if (!seed) return undefined;
+    mountedAppearanceIdRef.current = seed.appearanceId;
+    reseedFailureRef.current = false;
 
     let cancelled = false;
     let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
@@ -359,6 +395,7 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
         'keeping the poster and showing the unavailable state';
       log.warn(failMessage);
       if (stageConsoleEnabled()) logStageConsole('error', failMessage);
+      reseedFailureRef.current = false;
       setMountError(reason);
       setStatus(STAGE_STATUS.ERROR);
       avatarStageActions.setStageStatus(STAGE_STATUS.ERROR, reason);
@@ -374,6 +411,7 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
         clearMountTimers();
         failAttemptRef.current = null;
         if (stageConsoleEnabled()) logStageConsole('info', `stage ready for ${entityId}`);
+        reseedFailureRef.current = false;
         setMountError(null);
         setStatus(STAGE_STATUS.READY);
         avatarStageActions.setStageStatus(STAGE_STATUS.READY, null);
@@ -384,7 +422,7 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
                 if (cancelled) return;
                 await dispatchStageEventWithStanceReseed(event, {
                   profileId: seed.profileId,
-                  appearanceId: seed.appearanceId,
+                  appearanceId: mountedAppearanceIdRef.current,
                   mountedLookId: mountedLookIdRef.current,
                   currentStance: mountedStanceRef.current,
                   fetchDocument: fetchStageStanceDocument,
@@ -405,6 +443,15 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
                           `look ${plan.lookId}`,
                       );
                     }
+                  },
+                  onAppearanceResolved: plan => {
+                    mountedAppearanceIdRef.current = plan.appearanceId;
+                    mountedLookIdRef.current = plan.lookId;
+                    setMountedLookId(plan.lookId);
+                    mountedStanceRef.current = plan.document.stance ?? '';
+                    log.info(
+                      `stage re-seed for ${entityId}: appearance ${plan.appearanceId} look ${plan.lookId}`,
+                    );
                   },
                 });
               })
@@ -454,6 +501,7 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
 
     return () => {
       cancelled = true;
+      reseedFailureRef.current = false;
       if (failAttemptRef.current === scheduleRetryOrFail) failAttemptRef.current = null;
       clearMountTimers();
       if (lipSyncUnregisterRef.current) {
@@ -474,11 +522,57 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
 
   const handleMessage = React.useCallback((event: WebViewMessageEvent) => {
     const raw = event?.nativeEvent?.data;
+    // Live re-seed outcomes come from the page hooks: a failure surfaces the
+    // unavailable state directly (retrying would re-create the stage from the
+    // old seed), and a later success clears only that re-seed failure state.
+    if (
+      typeof raw === 'string' &&
+      (raw.indexOf('avatar-stage/reseed-failed') !== -1 ||
+        raw.indexOf('avatar-stage/reseed-ok') !== -1)
+    ) {
+      try {
+        const frame = JSON.parse(raw) as {
+          type?: unknown;
+          entityId?: unknown;
+          message?: unknown;
+        };
+        if (frame && frame.type === 'avatar-stage/reseed-failed') {
+          if (frame.entityId !== entityId) return;
+          const message =
+            frame.message === undefined || frame.message === null
+              ? ''
+              : String(frame.message);
+          log.warn(`stage re-seed failed for ${entityId}: ${message}`);
+          reseedFailureRef.current = true;
+          setMountError(message);
+          setStatus(STAGE_STATUS.ERROR);
+          avatarStageActions.setStageStatus(STAGE_STATUS.ERROR, message);
+          return;
+        }
+        if (frame && frame.type === 'avatar-stage/reseed-ok') {
+          if (frame.entityId !== entityId) return;
+          if (
+            status === STAGE_STATUS.ERROR &&
+            mountError !== null &&
+            reseedFailureRef.current
+          ) {
+            reseedFailureRef.current = false;
+            setMountError(null);
+            setStatus(STAGE_STATUS.READY);
+            avatarStageActions.setStageStatus(STAGE_STATUS.READY, null);
+            log.info(`stage re-seed recovered for ${entityId}`);
+          }
+          return;
+        }
+      } catch {
+        // Not a JSON frame; fall through to the console/bridge handling.
+      }
+    }
     // Dev-only stage console frames travel outside the bridge codec; consume
     // them before the bridge sees them (release builds swallow + drop).
     if (forwardStageConsoleFrame(raw)) return;
     bridgeRef.current?.handleMessage(raw);
-  }, []);
+  }, [entityId, mountError, status]);
 
   const handleLoadError = React.useCallback((reason: string) => {
     log.warn(`stage load error: ${reason}`);

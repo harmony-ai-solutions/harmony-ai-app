@@ -243,6 +243,13 @@ export interface StageStanceReseedPlan {
   reseed: boolean;
 }
 
+/** What one APPEARANCE_UPDATE binding resolution found. */
+export interface StageAppearanceReseedPlan {
+  appearanceId: string;
+  document: AppearanceDocument;
+  lookId: string | null;
+}
+
 /**
  * The stance key an `AI_EXPRESSION_UPDATE` event carries: `null` for any other
  * event type, otherwise the trimmed `payload.stance_key` (`''` when absent).
@@ -255,6 +262,23 @@ export function stageEventStanceKey(event: StageEvent | null | undefined): strin
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return '';
   const stance = (payload as Record<string, unknown>).stance_key;
   return typeof stance === 'string' ? stance.trim() : '';
+}
+
+/**
+ * The appearance binding id an `APPEARANCE_UPDATE` event carries: `null` for
+ * any other event type, otherwise the trimmed `payload.binding_id` (`''` when
+ * absent).
+ */
+export function stageEventAppearanceBindingId(
+  event: StageEvent | null | undefined,
+): string | null {
+  if (!event || typeof event !== 'object' || event.type !== 'APPEARANCE_UPDATE') {
+    return null;
+  }
+  const payload = (event as unknown as { payload?: unknown }).payload;
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return '';
+  const bindingId = (payload as Record<string, unknown>).binding_id;
+  return typeof bindingId === 'string' ? bindingId.trim() : '';
 }
 
 /**
@@ -294,6 +318,33 @@ export async function planStageStanceReseed(
   };
 }
 
+/**
+ * Resolve the document for an `APPEARANCE_UPDATE` naming another binding.
+ * Returns `null` for other event types, the same binding, a missing binding id
+ * or when no profile is mounted. A fetch failure rejects — the caller decides
+ * (fail-open) whether to dispatch the event unchanged.
+ */
+export async function planStageAppearanceReseed(
+  event: StageEvent,
+  context: StageStanceReseedContext,
+): Promise<StageAppearanceReseedPlan | null> {
+  const bindingId = stageEventAppearanceBindingId(event);
+  if (!bindingId) return null;
+  if (!context.profileId) return null;
+  if (bindingId === context.appearanceId) return null;
+  const fetchDocument = context.fetchDocument ?? fetchAppearanceDocument;
+  const document = await fetchDocument(
+    context.profileId,
+    bindingId,
+    context.currentStance ?? '',
+  );
+  return {
+    appearanceId: bindingId,
+    document,
+    lookId: documentLookId(document),
+  };
+}
+
 /** Side-effect seams for {@link dispatchStageEventWithStanceReseed}. */
 export interface StageStanceReseedDispatchOptions extends StageStanceReseedContext {
   /** Queue the engine event into the stage bridge. */
@@ -302,13 +353,16 @@ export interface StageStanceReseedDispatchOptions extends StageStanceReseedConte
   loadAppearance: (document: AppearanceDocument) => void;
   /** Called whenever a stance document resolved (whether or not it re-seeded). */
   onResolved?: (plan: StageStanceReseedPlan) => void;
+  /** Called when an APPEARANCE_UPDATE resolved to another binding's document. */
+  onAppearanceResolved?: (plan: StageAppearanceReseedPlan) => void;
 }
 
 /**
  * Dispatch one stage event, re-seeding the stage from the stance's document
  * BEFORE the event is dispatched when the document names another look (§11).
- * The fetch is fail-open: a transport error logs and dispatches unchanged.
- * Returns whether a re-seed was injected.
+ * An `APPEARANCE_UPDATE` naming another binding re-seeds from that binding's
+ * document BEFORE dispatch (D277). The fetches are fail-open: a transport error
+ * logs and dispatches unchanged. Returns whether a re-seed was injected.
  */
 export async function dispatchStageEventWithStanceReseed(
   event: StageEvent,
@@ -320,6 +374,16 @@ export async function dispatchStageEventWithStanceReseed(
   } catch (error) {
     log.warn(`stance document fetch failed; dispatching without re-seed: ${String(error)}`);
   }
+  let appearancePlan: StageAppearanceReseedPlan | null = null;
+  if (!plan) {
+    try {
+      appearancePlan = await planStageAppearanceReseed(event, options);
+    } catch (error) {
+      log.warn(
+        `appearance document fetch failed; dispatching without re-seed: ${String(error)}`,
+      );
+    }
+  }
   if (plan?.reseed) {
     try {
       options.loadAppearance(plan.document);
@@ -327,7 +391,15 @@ export async function dispatchStageEventWithStanceReseed(
       log.warn(`stage re-seed injection failed: ${String(error)}`);
     }
   }
+  if (appearancePlan) {
+    try {
+      options.loadAppearance(appearancePlan.document);
+    } catch (error) {
+      log.warn(`stage re-seed injection failed: ${String(error)}`);
+    }
+  }
   options.sendEvent(event);
   if (plan) options.onResolved?.(plan);
-  return Boolean(plan?.reseed);
+  else if (appearancePlan) options.onAppearanceResolved?.(appearancePlan);
+  return Boolean(plan?.reseed || appearancePlan);
 }
