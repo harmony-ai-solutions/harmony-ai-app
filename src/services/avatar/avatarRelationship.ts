@@ -18,6 +18,8 @@ export interface AvatarRelationship {
   partnerId: string;
   hasHistory: boolean;
   unlocks: string[];
+  /** Designs the partner may wear (additive engine field, optional until shipped). */
+  available_designs?: string[];
   /** `''` when no level is satisfied; lowercase engine preset name otherwise. */
   tierBadge: string;
 }
@@ -51,11 +53,19 @@ export function normalizeAvatarRelationship(
   fallbackPartnerId = '',
 ): AvatarRelationship {
   const record = asRecord(raw);
+  const availableDesigns =
+    Array.isArray(record.available_designs) &&
+    record.available_designs.every(entry => typeof entry === 'string')
+      ? [...(record.available_designs as string[])]
+      : undefined;
   return {
     entityId: nonEmptyString(record.entity_id) ?? fallbackEntityId,
     partnerId: nonEmptyString(record.partner_id) ?? fallbackPartnerId,
     hasHistory: record.has_history === true,
     unlocks: stringList(record.unlocks),
+    ...(availableDesigns !== undefined
+      ? { available_designs: availableDesigns }
+      : {}),
     tierBadge: nonEmptyString(record.tier_badge)?.toLowerCase() ?? '',
   };
 }

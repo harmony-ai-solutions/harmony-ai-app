@@ -335,17 +335,17 @@ function sendReady() {
  * injects `__avatarStageLoadAppearance(document)` BEFORE the stance event, so
  * the re-seed is guaranteed to land before the event is dispatched (§11).
  */
-function handleStageEvent(event) {
-  if (!stage || !event || typeof event.type !== 'string') return;
+function handleStageEvent(stageEvent) {
+  if (!stage || !stageEvent || typeof stageEvent.type !== 'string') return;
   appearanceChain = appearanceChain
     .then(() => {
       if (!stage) return;
-      if (event.type === STAGE_LOCAL_EVENT_TYPE.SNAPSHOT) {
+      if (stageEvent.type === STAGE_LOCAL_EVENT_TYPE.SNAPSHOT) {
         // Defensive: the init path already applied the snapshot.
-        stage.applySnapshot(event.payload);
+        stage.applySnapshot(stageEvent.payload);
         return;
       }
-      stage.dispatch(event);
+      stage.dispatch(stageEvent);
     })
     .catch(error => {
       console.warn('[avatar-stage] dispatch failed', error);
@@ -362,9 +362,9 @@ window.__avatarStageLoadAppearance = nextDocument => {
   const init = window.__AVATAR_STAGE_INIT__ || {};
   const base =
     typeof init.baseUrl === 'string' ? init.baseUrl.replace(/\/+$/, '') : '';
-  const document = absolutizeDocument(nextDocument, base);
+  const appearanceDocument = absolutizeDocument(nextDocument, base);
   appearanceChain = appearanceChain
-    .then(() => stage && stage.loadAppearance(document))
+    .then(() => stage && stage.loadAppearance(appearanceDocument))
     .catch(error => {
       console.error('[avatar-stage] re-seed failed', error);
     });
@@ -393,8 +393,8 @@ function receive(raw) {
 /** The single bridge entry point the RN host calls from `injectJavaScript`. */
 window.__avatarStageReceive = receive;
 
-window.addEventListener('message', event => {
-  const data = event && event.data;
+window.addEventListener('message', messageEvent => {
+  const data = messageEvent && messageEvent.data;
   if (typeof data === 'string' && data.indexOf('"v"') !== -1) receive(data);
 });
 
@@ -425,7 +425,7 @@ async function boot() {
   });
 
   const useDocument = Boolean(init.document && typeof init.document === 'object');
-  const document = useDocument
+  const appearanceDocument = useDocument
     ? absolutizeDocument(init.document, init.baseUrl)
     : null;
   const manifest = useDocument
@@ -433,7 +433,7 @@ async function boot() {
     : absolutizeManifest(init.manifest, init.baseUrl);
   const variant =
     init.variant ||
-    documentVariant(document) ||
+    documentVariant(appearanceDocument) ||
     (manifest && manifest.variant) ||
     'sheet';
 
@@ -442,8 +442,8 @@ async function boot() {
   // `adapterOptions`. Sheet sessions never resolve any of this.
   let adapterOptions = null;
   if (variant === RIVE_VARIANT) {
-    const riveManifest = document
-      ? document.look || document.body || null
+    const riveManifest = appearanceDocument
+      ? appearanceDocument.look || appearanceDocument.body || null
       : manifest;
     adapterOptions = await prepareRiveAdapter(riveManifest);
   }
@@ -451,7 +451,7 @@ async function boot() {
   try {
     const created = await createStage({
       variant,
-      manifest: useDocument ? document : manifest,
+      manifest: useDocument ? appearanceDocument : manifest,
       canvas: root,
       transitionBudget: 'phone',
       transitionMs:

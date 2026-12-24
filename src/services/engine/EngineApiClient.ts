@@ -1617,6 +1617,8 @@ export interface AvatarRelationshipDto {
   has_history: boolean;
   /** Permanently unlocked design (library item) ids for THIS partner only. */
   unlocks: string[];
+  /** Designs the partner may wear; additive and omitted until the engine ships it. */
+  available_designs?: string[];
   /** Highest satisfied tier preset, or "" when none; recomputed on read. */
   tier_badge: string;
   meters: AvatarRelationshipMetersDto;

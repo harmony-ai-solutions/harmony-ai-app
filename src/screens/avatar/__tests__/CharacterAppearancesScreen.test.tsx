@@ -27,8 +27,10 @@ import { CharacterAppearancesScreen } from '../CharacterAppearancesScreen';
 import {
   createAppearance,
   deleteAppearance,
+  getSet,
   listAppearances,
   listLibrary,
+  listSets,
   loadExpressionSetSource,
   updateAppearance,
 } from '../../../services/avatar/avatarClient';
@@ -281,6 +283,8 @@ jest.mock('../../../components/avatar/AvatarChip', () => {
 jest.mock('../../../services/avatar/avatarClient', () => ({
   listAppearances: jest.fn(),
   listLibrary: jest.fn(),
+  listSets: jest.fn(async () => []),
+  getSet: jest.fn(),
   loadExpressionSetSource: jest.fn(),
   createAppearance: jest.fn(),
   updateAppearance: jest.fn(),
@@ -289,10 +293,17 @@ jest.mock('../../../services/avatar/avatarClient', () => ({
 
 const mockedListAppearances = listAppearances as jest.Mock;
 const mockedListLibrary = listLibrary as jest.Mock;
+const mockedListSets = listSets as jest.Mock;
+const mockedGetSet = getSet as jest.Mock;
 const mockedLoadSource = loadExpressionSetSource as jest.Mock;
 const mockedCreate = createAppearance as jest.Mock;
 const mockedUpdate = updateAppearance as jest.Mock;
 const mockedDelete = deleteAppearance as jest.Mock;
+
+beforeEach(() => {
+  mockedListSets.mockResolvedValue([]);
+  mockedGetSet.mockResolvedValue(null);
+});
 
 const appearance = (overrides: Record<string, unknown> = {}) => ({
   id: 'avap-1',
@@ -346,6 +357,69 @@ function primeLoads(
     unlocks,
     tierBadge: 'close',
   });
+}
+
+function outfitRow(id: string, lookItemId: string, label: string) {
+  return {
+    id,
+    outfitId: id,
+    label,
+    form: 'r',
+    lookItemId,
+    bodyItemId: null,
+    garmentItemIds: [],
+  };
+}
+
+function primeOutfits(relationship: Record<string, unknown>) {
+  primeLoads([
+    appearance({
+      id: 'avap-1',
+      outfitRowId: 'avout-1',
+      libraryItemId: 'avli-1',
+    }),
+    appearance({
+      id: 'avap-2',
+      outfitRowId: 'avout-2',
+      libraryItemId: 'avli-2',
+      label: 'Bramble',
+      isActive: false,
+      sortOrder: 1,
+    }),
+  ]);
+  mockGetEntityRelationship.mockResolvedValue({
+    entityId: 'ent-1',
+    partnerId: 'user',
+    hasHistory: true,
+    tierBadge: 'close',
+    ...relationship,
+  });
+  mockedListSets.mockResolvedValue([
+    { id: 'avset-1', name: 'Draconia', outfitIds: [] },
+  ]);
+  mockedGetSet.mockResolvedValue({
+    id: 'avset-1',
+    name: 'Draconia',
+    looks: [],
+    outfits: [
+      outfitRow('avout-1', 'avli-1', 'Default outfit'),
+      outfitRow('avout-2', 'avli-2', 'Bramble outfit'),
+    ],
+  });
+}
+
+async function openOutfitPicker() {
+  const screen = await render(<CharacterAppearancesScreen />);
+  await waitFor(() =>
+    expect(screen.getByTestId('appearances-add')).toBeTruthy(),
+  );
+  await act(async () => {
+    fireEvent.press(screen.getByTestId('appearances-add'));
+  });
+  await waitFor(() =>
+    expect(screen.getByTestId('avatar-outfit-avout-1')).toBeTruthy(),
+  );
+  return screen;
 }
 
 describe('CharacterAppearancesScreen', () => {
@@ -487,6 +561,73 @@ describe('CharacterAppearancesScreen', () => {
     );
     expect(screen.queryByTestId('appearance-avap-1')).toBeNull();
     expect(screen.queryByText(/unlock/i)).toBeNull();
+  });
+
+  it('uses available_designs when it is an array of strings even if unlocks is empty', async () => {
+    primeOutfits({
+      unlocks: [],
+      available_designs: ['avout-1'],
+    });
+
+    const screen = await openOutfitPicker();
+
+    expect(screen.getByTestId('appearance-avap-1')).toBeTruthy();
+    expect(screen.queryByTestId('appearance-avap-2')).toBeNull();
+    expect(screen.getByTestId('avatar-outfit-avout-1')).toBeTruthy();
+    expect(screen.queryByTestId('avatar-outfit-avout-2')).toBeNull();
+  });
+
+  it('behaves as before when available_designs is absent', async () => {
+    primeOutfits({ unlocks: ['avout-1'] });
+
+    const screen = await openOutfitPicker();
+
+    expect(screen.getByTestId('appearance-avap-1')).toBeTruthy();
+    expect(screen.queryByTestId('appearance-avap-2')).toBeNull();
+    expect(screen.getByTestId('avatar-outfit-avout-1')).toBeTruthy();
+    expect(screen.queryByTestId('avatar-outfit-avout-2')).toBeNull();
+  });
+
+  it('does not show an outfit in neither available_designs nor unlocks', async () => {
+    primeOutfits({
+      unlocks: ['avout-1'],
+      available_designs: ['avout-1'],
+    });
+
+    const screen = await openOutfitPicker();
+
+    expect(screen.getByTestId('appearance-avap-1')).toBeTruthy();
+    expect(screen.queryByTestId('appearance-avap-2')).toBeNull();
+    expect(screen.getByTestId('avatar-outfit-avout-1')).toBeTruthy();
+    expect(screen.queryByTestId('avatar-outfit-avout-2')).toBeNull();
+  });
+
+  it('falls back to unlocks when available_designs is not an array of strings', async () => {
+    primeOutfits({
+      unlocks: ['avout-1'],
+      available_designs: ['avout-2', 7],
+    });
+
+    const screen = await openOutfitPicker();
+
+    expect(screen.getByTestId('appearance-avap-1')).toBeTruthy();
+    expect(screen.queryByTestId('appearance-avap-2')).toBeNull();
+    expect(screen.getByTestId('avatar-outfit-avout-1')).toBeTruthy();
+    expect(screen.queryByTestId('avatar-outfit-avout-2')).toBeNull();
+  });
+
+  it('falls back to unlocks when available_designs is not an array', async () => {
+    primeOutfits({
+      unlocks: ['avout-1'],
+      available_designs: 'avout-2',
+    });
+
+    const screen = await openOutfitPicker();
+
+    expect(screen.getByTestId('appearance-avap-1')).toBeTruthy();
+    expect(screen.queryByTestId('appearance-avap-2')).toBeNull();
+    expect(screen.getByTestId('avatar-outfit-avout-1')).toBeTruthy();
+    expect(screen.queryByTestId('avatar-outfit-avout-2')).toBeNull();
   });
 
   it('creates the binding with the chosen library item', async () => {

@@ -17,4 +17,19 @@ module.exports = {
     'scripts/sync-avatar-stage.mjs',
     'scripts/sync-avatar-profile-client.mjs',
   ],
+  overrides: [
+    {
+      // Stage WebView source runs in a browser globals environment. Guard
+      // against locals (e.g. `const document`) shadowing globals and causing
+      // temporal-dead-zone boot crashes in the bundled script.
+      files: ['stage-web/**/*.js'],
+      rules: {
+        'no-shadow': ['error', { builtinGlobals: true }],
+        'no-use-before-define': [
+          'error',
+          { functions: false, classes: false, variables: true },
+        ],
+      },
+    },
+  ],
 };

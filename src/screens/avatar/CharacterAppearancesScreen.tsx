@@ -706,7 +706,12 @@ export const CharacterAppearancesScreen: React.FC = () => {
           const partnerId = await resolvePersonaId(storedPersona);
           if (partnerId && partnerId !== entityId) {
             const relationship = await getEntityRelationship(entityId, partnerId);
-            unlocks = relationship.unlocks;
+            const availableDesigns = relationship.available_designs;
+            unlocks =
+              Array.isArray(availableDesigns) &&
+              availableDesigns.every(entry => typeof entry === 'string')
+                ? availableDesigns
+                : relationship.unlocks;
           }
         } catch (relErr) {
           log.warn('failed to read unlocked outfits:', String(relErr));
