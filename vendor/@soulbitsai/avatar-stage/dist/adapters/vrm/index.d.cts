@@ -1,6 +1,6 @@
 import { c as StageMountTarget, A as AppearanceManifest, S as StageAdapter, b as AdapterCreateOptions, a as AppearanceDocument, T as TransitionOptions, R as RegisterAdapterOptions } from '../../adapter-BkiWQFc-.cjs';
 export { D as DuplicateAdapterError } from '../../adapter-BkiWQFc-.cjs';
-import { A as AvatarStageState, V as Viseme, b as ViewTarget, c as ViewApplyOptions, d as ViewApplyResult } from '../../reducer-DmikwxcO.cjs';
+import { V as Viseme, A as AvatarStageState, b as ViewTarget, c as ViewApplyOptions, d as ViewApplyResult } from '../../reducer-DmikwxcO.cjs';
 
 /**
  * The VRM runtime seam: three.js + `@pixiv/three-vrm` loading and the minimal
@@ -49,9 +49,27 @@ interface VrmBoneLike {
 interface VrmSkeletonLike {
     bones: VrmBoneLike[];
 }
-/** Minimal three-vrm `VRM` surface (the parts this phase touches). */
+/** Minimal bone node surface (three-vrm's normalized humanoid bone node). */
+interface VrmBoneNodeLike {
+    name?: string;
+    quaternion?: {
+        set?(x: number, y: number, z: number, w: number): void;
+    };
+}
+/** Minimal three-vrm humanoid surface (normalized bones). */
+interface VrmHumanoidLike {
+    getNormalizedBoneNode?(name: string): VrmBoneNodeLike | null | undefined;
+}
+/** Minimal three-vrm expression manager surface. */
+interface VrmExpressionManagerLike {
+    getExpression?(name: string): unknown;
+    setValue?(name: string, weight: number): void;
+}
+/** Minimal three-vrm `VRM` surface (the parts this adapter touches). */
 interface VrmLike {
     scene?: VrmNodeLike;
+    humanoid?: VrmHumanoidLike | null;
+    expressionManager?: VrmExpressionManagerLike | null;
     update?(deltaSeconds: number): void;
     dispose?(): void;
 }
@@ -290,6 +308,192 @@ declare function parseVrmAppearance(source: unknown): ParsedVrmAppearance | null
 declare function parseVrmAppearanceManifest(manifest: AppearanceManifest): VrmManifest;
 
 /**
+ * The VRM motion rig (phase 7-1, first slice): relaxed standing rest pose,
+ * additive idle motion, blinking, expression presets and lip-sync visemes.
+ *
+ * The rig is written against the small structural surfaces in `runtime.ts`
+ * (`VrmHumanoidLike`, `VrmExpressionManagerLike`, `VrmBoneNodeLike`) and never
+ * imports `three` or `@pixiv/three-vrm`: the adapter passes the loaded VRM's
+ * `humanoid` / `expressionManager` and tests pass recording fakes.
+ *
+ * ## Channels
+ *
+ *   - **Rest pose + idle** — written to the normalized bones every `update()`.
+ *     Rotations are relative to the normalized bind pose (identity); the model
+ *     faces +Z and its left is +X. Per bone the final rotation is
+ *     `rest × idle1 × idle2 × …` (idle applied after rest). `idle: false`
+ *     disables the idle layer (rest pose only).
+ *   - **Expression (pose channel)** — only the five emotion presets
+ *     (`happy`, `angry`, `sad`, `relaxed`, `surprised`) and a manifest
+ *     `expression_map` target are ever written. The engine's core names
+ *     (`joy`, `sadness`, …) resolve through `VRM_EMOTION_ALIASES` after
+ *     `expression_map` and before the plain preset name. Written in `update()`,
+ *     scaled by the mouth-wins factor.
+ *   - **Blink** — `setValue('blink', w)`, written in `update()`; skipped when
+ *     the model has no `blink` expression.
+ *   - **Mouth (viseme channel)** — only the five VRM 1.0 viseme presets
+ *     (`aa`, `ih`, `ou`, `ee`, `oh`) and a manifest `viseme_map` target are
+ *     ever written. `sil` with no manifest mapping is silence (all viseme
+ *     weights → 0), whatever the amplitude. Written in `setSpeaking()`, which
+ *     never writes an emotion or blink preset; `update()` never writes a
+ *     viseme preset.
+ *
+ * ## Mouth wins
+ *
+ * Where the rig sums morph weights, an open mouth would add to the emotion
+ * weight. The emotion weight actually applied is therefore scaled by
+ * `1 - 0.5 × mouthWeight`, where `mouthWeight` is the largest viseme weight
+ * currently applied (from the previous `setSpeaking()`).
+ */
+
+/** Rotation axes used by the pose tables. */
+type VrmRotationAxis = "x" | "y" | "z";
+/** One rest-pose rotation: a bone, an axis and degrees relative to the bind pose. */
+interface VrmRestPoseEntry {
+    /** Normalized humanoid bone name (camelCase, e.g. `leftUpperArm`). */
+    bone: string;
+    axis: VrmRotationAxis;
+    degrees: number;
+}
+/** One idle-motion oscillation: peak amplitude in degrees around an axis. */
+interface VrmIdleMotionEntry {
+    /**
+     * Candidate bone names; the first one the model has is used. Lets breathing
+     * target `upperChest` with `chest` / `spine` fallbacks.
+     */
+    bones: readonly string[];
+    axis: VrmRotationAxis;
+    /** Peak amplitude in degrees. */
+    amplitudeDeg: number;
+    frequencyHz: number;
+    /** `-1` puts the oscillation in opposite phase (default `+1`). */
+    sign?: 1 | -1;
+}
+/** Options for `VrmMotionRig` (the adapter forwards `VrmAdapterOptions.motion`). */
+interface VrmMotionOptions {
+    /** Idle layer enabled (default `true`); `false` writes the rest pose only. */
+    idle?: boolean;
+    /** Random source for blink scheduling (default `Math.random`). */
+    random?: () => number;
+    /** Expression key -> variant-native expression name from the loaded manifest. */
+    expressionMap?: Record<string, string>;
+    /** Canonical viseme -> variant-native expression name from the loaded manifest. */
+    visemeMap?: Record<string, string>;
+}
+/** Motion diagnostics reported by `VrmAdapter.getDiagnostics().motion`. */
+interface VrmMotionDiagnostics {
+    /** At least one rest-pose bone was bound and is being posed. */
+    restPose: boolean;
+    /** Active expression preset, or `"neutral"` when none is active. */
+    expression: string;
+    /** The model has a `blink` expression and is being blinked. */
+    blink: boolean;
+}
+/** The five VRM 1.0 emotion presets this channel may write. */
+declare const VRM_EMOTION_PRESETS: readonly ["happy", "angry", "sad", "relaxed", "surprised"];
+/**
+ * Default aliases from the engine's core expression vocabulary (Ekman8 plus
+ * neutral) to the VRM 1.0 emotion presets. `disgust` -> `angry` and
+ * `fear` -> `surprised` are approximations; `anticipation` and `neutral` have
+ * no preset (`null`). A manifest `expression_map` entry always wins, and an
+ * alias resolves only when its target expression exists on the model.
+ */
+declare const VRM_EMOTION_ALIASES: Readonly<Record<string, (typeof VRM_EMOTION_PRESETS)[number] | null>>;
+/**
+ * The relaxed standing rest pose (degrees around the given axis, relative to
+ * the normalized bind pose). The model faces +Z and its left is +X:
+ *   - upper arms about Z by -66 (left) / +66 (right) bring them down beside
+ *     the hips;
+ *   - lower arms about Y by -14 (left) / +14 (right) bend the elbows forward;
+ *   - shoulders about Z by -3 / +3;
+ *   - finger proximal bones about Z by -14 / +14 and intermediate bones by
+ *     -18 / +18; thumbs are left untouched.
+ * A bone the model does not have is skipped silently.
+ */
+declare const VRM_REST_POSE: readonly VrmRestPoseEntry[];
+/**
+ * Additive idle motion (degrees / Hz). Applied after the rest pose; the same
+ * elapsed time always gives the same quaternions.
+ */
+declare const VRM_IDLE_MOTION: readonly VrmIdleMotionEntry[];
+/**
+ * A model's motion rig: owns the rest pose, idle layer, blink timer, emotion
+ * channel and viseme channel for one loaded VRM.
+ */
+declare class VrmMotionRig {
+    private readonly expressionManager;
+    private readonly expressionMap;
+    private readonly visemeMap;
+    private readonly random;
+    private readonly tracks;
+    private readonly hasRestPose;
+    private readonly emotionNames;
+    private readonly emotionAvailable;
+    private readonly emotionCurrent;
+    private readonly emotionTarget;
+    private readonly emotionIndex;
+    private readonly visemeNames;
+    private readonly visemeAvailable;
+    private readonly visemeCurrent;
+    private readonly visemeIndex;
+    private readonly hasBlink;
+    private readonly envelopeOptions;
+    private elapsedSeconds;
+    private lastDtMs;
+    private mouthWeight;
+    private expressionKey;
+    private activeExpressionPreset;
+    private expressionCrossfadeMs;
+    private blinkStartAt;
+    private nextBlinkAt;
+    private blinkWeight;
+    constructor(vrm: VrmLike | null | undefined, options?: VrmMotionOptions);
+    /**
+     * Advance the rig by `dtMs`: write the rest + idle pose to the normalized
+     * bones, smooth and apply the expression weights (scaled by mouth weight),
+     * and advance/write the blink weight. Never writes a viseme preset.
+     */
+    update(dtMs: number): void;
+    /**
+     * Pose channel: blend toward the preset for `key` within `crossfadeMs`
+     * (`<= 0` snaps). The preset is `expression_map[key]` when it names an
+     * existing expression, else the alias in `VRM_EMOTION_ALIASES[key]` when it
+     * exists on the model, else `key` itself when it is one of the five emotion
+     * presets; `neutral` and every other key mean no preset (all weights → 0).
+     */
+    setExpression(key: string, crossfadeMs: number): void;
+    /**
+     * Mouth channel: drive `viseme` at `amplitude` (clamped 0..1) with ~40 ms
+     * attack / ~120 ms release smoothing; `viseme === null` closes every viseme.
+     * The preset is `viseme_map[viseme]` when it names an existing expression,
+     * else the core's `toVrm1Preset(viseme)`. `sil` with no manifest mapping is
+     * silence (every viseme weight → 0) regardless of amplitude. Never writes an
+     * emotion preset.
+     */
+    setSpeaking(viseme: Viseme | null, amplitude: number): void;
+    /** Elapsed rig time in seconds (accumulated from `update()`'s `dtMs`). */
+    getElapsedSeconds(): number;
+    /** The last requested expression key (`"neutral"` initially). */
+    getExpressionKey(): string;
+    /** The active expression preset, or `null` when no emotion preset applies. */
+    getExpressionPreset(): string | null;
+    /** The largest viseme weight currently applied (0..1). */
+    getMouthWeight(): number;
+    /** The current blink weight (0..1). */
+    getBlinkWeight(): number;
+    /** Motion diagnostics for the adapter's `getDiagnostics().motion`. */
+    getDiagnostics(): VrmMotionDiagnostics;
+    private hasExpression;
+    private findEmotionIndex;
+    private findVisemeIndex;
+    private resolveExpressionTarget;
+    private resolveVisemeTarget;
+    private updateBlink;
+    private sampleBlinkDelay;
+    private applyExpressionAndBlink;
+}
+
+/**
  * `@soulbitsai/avatar-stage/adapters/vrm` — the VRM `StageAdapter`, bundle-facing
  * parts (AvatarBundleSpec.md §10, phase 4-1).
  *
@@ -364,6 +568,11 @@ interface VrmAdapterOptions {
     createViewport?: VrmViewportFactory;
     /** Debug/warning sink. Defaults to `console.warn` when available, else silence. */
     log?: VrmLog;
+    /**
+     * Motion rig options: idle layer on/off (default on) and the random source
+     * used for blink scheduling (default `Math.random`).
+     */
+    motion?: VrmMotionOptions;
 }
 /** Adapter lifecycle status reported by `getDiagnostics()`. */
 type VrmAdapterStatus = "idle" | "loading" | "ready" | "failed" | "destroyed";
@@ -388,6 +597,8 @@ interface VrmAdapterDiagnostics {
     modelLoads: number;
     /** Structured manifest issues of the last load. */
     issues: VrmManifestIssue[];
+    /** Motion rig diagnostics (rest pose, active expression, blink). */
+    motion: VrmMotionDiagnostics;
 }
 /** The `vrm` adapter. Exported so tests can construct it without the registry. */
 declare class VrmAdapter implements StageAdapter {
@@ -395,6 +606,11 @@ declare class VrmAdapter implements StageAdapter {
     private readonly log;
     private readonly loadModel;
     private readonly viewportFactory;
+    private readonly motion;
+    /** The stage's transition budget (ms): the crossfade used when no transition was requested. */
+    private readonly transitionMs;
+    /** The last crossfade budget passed to `transition()` (initially the stage budget). */
+    private lastCrossfadeMs;
     private session;
     private viewport;
     private mounted;
@@ -407,12 +623,12 @@ declare class VrmAdapter implements StageAdapter {
     private readonly logged;
     constructor(createOptions: AdapterCreateOptions, options?: VrmAdapterOptions);
     mount(target: StageMountTarget, _state: AvatarStageState): Promise<void>;
-    update(_state: AvatarStageState, dtMs: number): void;
-    /** Expressions and visemes are phase 7-1: the mouth channel is a no-op here. */
-    setSpeaking(_viseme: Viseme | null, _amplitude: number): void;
+    update(state: AvatarStageState, dtMs: number): void;
+    /** Mouth (viseme) channel: applied by the rig; never writes an emotion preset. */
+    setSpeaking(viseme: Viseme | null, amplitude: number): void;
     loadAppearance(manifest: AppearanceManifest | AppearanceDocument): Promise<void>;
-    /** Stances and expression poses are phase 7-1; the state is kept for `update`. */
-    transition(_state: AvatarStageState, _options: TransitionOptions): void;
+    /** Pose channel: blend the rig toward the state's expression key. */
+    transition(state: AvatarStageState, options: TransitionOptions): void;
     /**
      * The view transform belongs to the VRM renderer work (phase 7-1): the
      * adapter reports `unsupported` instead of throwing, like the sheet adapter.
@@ -438,6 +654,12 @@ declare class VrmAdapter implements StageAdapter {
     private applyGarmentHides;
     private replaceSession;
     private clearSession;
+    /**
+     * Create the motion rig when the primary model has a humanoid or an
+     * expression manager; the loaded look's (or body's) channel maps feed it.
+     * A plain glTF / garment has neither and gets no rig.
+     */
+    private createRig;
     private render;
     private recordIssues;
     private warn;
@@ -553,4 +775,4 @@ declare function attachGarment(bodyRoot: VrmNodeLike, garmentRoot: VrmNodeLike, 
 /** Detach a garment root from the body root (used when a garment is removed). */
 declare function detachGarment(bodyRoot: VrmNodeLike, garmentRoot: VrmNodeLike): boolean;
 
-export { ARMATURE_HEIGHT_TOLERANCE_M, ARMATURE_SCALE_TOLERANCE, type ArmatureComparison, type ArmatureSignature, type GarmentAttachResult, type HidesResult, type LoadedVrmModel, type OutfitState, type ParseVrmManifestOptions, type ParsedVrmAppearance, VRM_VARIANT, type VisibilityResult, VrmAdapter, type VrmAdapterDiagnostics, VrmAdapterError, type VrmAdapterErrorCode, type VrmAdapterOptions, type VrmAdapterStatus, type VrmBoneLike, type VrmBytesFetch, type VrmLike, type VrmLog, type VrmManifest, type VrmManifestIssue, type VrmManifestIssueCode, type VrmModelFormat, type VrmModelLoader, type VrmModelSource, type VrmNodeLike, VrmRuntimeLoadError, type VrmSkeletonLike, type VrmViewport, type VrmViewportFactory, applyHides, applyOutfitState, attachGarment, compareArmatures, createVrmAdapter, defaultVrmModelLoader, defaultVrmViewportFactory, detachGarment, findSkeleton, fitsBodyArmature, loadVrmModel, parseArmatureSignature, parseVrmAppearance, parseVrmAppearanceManifest, parseVrmManifest, registerVrmAdapter, vrmAppearanceRefusal, walkNodes };
+export { ARMATURE_HEIGHT_TOLERANCE_M, ARMATURE_SCALE_TOLERANCE, type ArmatureComparison, type ArmatureSignature, type GarmentAttachResult, type HidesResult, type LoadedVrmModel, type OutfitState, type ParseVrmManifestOptions, type ParsedVrmAppearance, VRM_EMOTION_ALIASES, VRM_EMOTION_PRESETS, VRM_IDLE_MOTION, VRM_REST_POSE, VRM_VARIANT, type VisibilityResult, VrmAdapter, type VrmAdapterDiagnostics, VrmAdapterError, type VrmAdapterErrorCode, type VrmAdapterOptions, type VrmAdapterStatus, type VrmBoneLike, type VrmBoneNodeLike, type VrmBytesFetch, type VrmExpressionManagerLike, type VrmHumanoidLike, type VrmIdleMotionEntry, type VrmLike, type VrmLog, type VrmManifest, type VrmManifestIssue, type VrmManifestIssueCode, type VrmModelFormat, type VrmModelLoader, type VrmModelSource, type VrmMotionDiagnostics, type VrmMotionOptions, VrmMotionRig, type VrmNodeLike, type VrmRestPoseEntry, type VrmRotationAxis, VrmRuntimeLoadError, type VrmSkeletonLike, type VrmViewport, type VrmViewportFactory, applyHides, applyOutfitState, attachGarment, compareArmatures, createVrmAdapter, defaultVrmModelLoader, defaultVrmViewportFactory, detachGarment, findSkeleton, fitsBodyArmature, loadVrmModel, parseArmatureSignature, parseVrmAppearance, parseVrmAppearanceManifest, parseVrmManifest, registerVrmAdapter, vrmAppearanceRefusal, walkNodes };

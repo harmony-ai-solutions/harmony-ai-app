@@ -43,6 +43,7 @@ import {
 // `three` and `@pixiv/three-vrm` stay behind the adapter's lazy imports.
 import '@soulbitsai/avatar-stage/adapters/sheet';
 import '@soulbitsai/avatar-stage/adapters/vrm';
+import { loadRiveAdapterModule } from './rive-adapter-loader.js';
 
 /** @typedef {import('@soulbitsai/avatar-stage').Stage} Stage */
 
@@ -221,18 +222,57 @@ function stageBytesFetch(url) {
 }
 
 /**
+ * Lazy Rive adapter import: evaluated once per page (importing it registers the
+ * `rive` variant as a side effect). A rejected import is not cached so a later
+ * mount can retry.
+ */
+let riveModulePromise = null;
+function loadRiveModule() {
+  if (!riveModulePromise) {
+    riveModulePromise = loadRiveAdapterModule().catch(error => {
+      riveModulePromise = null;
+      throw error;
+    });
+  }
+  return riveModulePromise;
+}
+
+/** Whether the Rive adapter has been imported (and therefore registered). */
+let riveAdapterRegistered = false;
+
+/**
+ * Adapter options for mounts that may render Rive. The VRM adapter reads only
+ * `fetchBytes`; the Rive adapter reads its own WASM location and device pixel
+ * ratio. Every such mount receives the full set so a cross-variant re-seed
+ * (VRM → Rive) still hands the Rive adapter what it needs.
+ */
+function buildAdapterOptions() {
+  return {
+    fetchBytes: stageBytesFetch,
+    locateFile: () => stageAssetUrl(riveWasmFile()),
+    devicePixelRatio:
+      typeof window.devicePixelRatio === 'number' && window.devicePixelRatio > 0
+        ? window.devicePixelRatio
+        : 1,
+  };
+}
+
+/**
  * Prepare the rive variant: register the adapter (lazy import — a sheet-only
  * session never evaluates it), surface the manifest's structured issues as
  * stage warnings, and hand the adapter its WASM location + authenticated
- * `.riv` bytes fetch.
+ * `.riv` bytes fetch. A failed import rejects: a Rive boot fails to mount and
+ * a live re-seed rejects so the host shows the unavailable state.
  */
 async function prepareRiveAdapter(manifest) {
   let riveModule = null;
   try {
-    riveModule = await import('@soulbitsai/avatar-stage/adapters/rive');
+    riveModule = await loadRiveModule();
   } catch (error) {
     console.warn('[avatar-stage] rive adapter unavailable', error);
+    throw error;
   }
+  riveAdapterRegistered = true;
   if (riveModule && typeof riveModule.validateRiveManifest === 'function') {
     try {
       const validation = riveModule.validateRiveManifest(manifest);
@@ -246,14 +286,21 @@ async function prepareRiveAdapter(manifest) {
       console.warn('[avatar-stage] rive manifest validation failed', error);
     }
   }
-  return {
-    locateFile: () => stageAssetUrl(riveWasmFile()),
-    fetchBytes: stageBytesFetch,
-    devicePixelRatio:
-      typeof window.devicePixelRatio === 'number' && window.devicePixelRatio > 0
-        ? window.devicePixelRatio
-        : 1,
-  };
+  return buildAdapterOptions();
+}
+
+/**
+ * A live re-seed may target a variant whose adapter was never registered: a
+ * stage booted with a VRM (or sheet) outfit never evaluated the lazy Rive
+ * import. Register it before `loadAppearance`; a failed import rejects the
+ * re-seed.
+ */
+async function ensureDocumentAdapter(appearanceDocument) {
+  if (documentVariant(appearanceDocument) !== RIVE_VARIANT) return;
+  if (riveAdapterRegistered) return;
+  await prepareRiveAdapter(
+    appearanceDocument.look || appearanceDocument.body || null,
+  );
 }
 
 function hidePoster() {
@@ -367,6 +414,7 @@ window.__avatarStageLoadAppearance = nextDocument => {
   const load = appearanceChain.then(async () => {
     if (!stage) throw new Error('avatar stage is not mounted');
     try {
+      await ensureDocumentAdapter(appearanceDocument);
       return await stage.loadAppearance(appearanceDocument);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -449,7 +497,9 @@ async function boot() {
 
   // Rive (6-2): the adapter is registered by a lazy import BEFORE createStage,
   // and the runtime's WASM location + `.riv` byte fetch ride along as
-  // `adapterOptions`. Sheet sessions never resolve any of this.
+  // `adapterOptions`. Sheet sessions never resolve any of this. A VRM mount
+  // receives the same options so a later cross-variant re-seed to Rive has
+  // them (the Rive adapter itself is imported on that re-seed).
   let adapterOptions = null;
   if (variant === RIVE_VARIANT) {
     const riveManifest = appearanceDocument
@@ -457,10 +507,7 @@ async function boot() {
       : manifest;
     adapterOptions = await prepareRiveAdapter(riveManifest);
   } else if (variant === 'vrm') {
-    // VRM (stage 0.3.1): model bytes load through the authenticated loopback
-    // fetch, the same function the Rive adapter receives. Re-seeds through
-    // `stage.loadAppearance` keep the adapter and these options.
-    adapterOptions = { fetchBytes: stageBytesFetch };
+    adapterOptions = buildAdapterOptions();
   }
 
   try {
@@ -527,13 +574,15 @@ window.__avatarStageAcceptInit = nextInit => {
   if (!nextInit || typeof nextInit !== 'object') return;
   window.__AVATAR_STAGE_INIT__ = nextInit;
   if (stage) {
-    const base =
-      typeof nextInit.baseUrl === 'string' ? nextInit.baseUrl.replace(/\/+$/, '') : '';
     if (nextInit.document && typeof nextInit.document === 'object') {
-      const absolute = absolutizeDocument(nextInit.document, base);
-      appearanceChain = appearanceChain
-        .then(() => stage && stage.loadAppearance(absolute))
-        .catch(error => console.error('[avatar-stage] init re-seed failed', error));
+      // Same re-seed path as a live appearance swap: absolutizes the document,
+      // registers a missing adapter, reports failure to the host and rejects.
+      const load = window.__avatarStageLoadAppearance(nextInit.document);
+      if (load && typeof load.catch === 'function') {
+        load.catch(error =>
+          console.error('[avatar-stage] init re-seed failed', error),
+        );
+      }
     }
     return;
   }

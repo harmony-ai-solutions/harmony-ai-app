@@ -29,7 +29,7 @@ const mockStage = {
   applySnapshot: jest.fn(),
   start: jest.fn(),
   dispatch: jest.fn(),
-  loadAppearance: jest.fn(async () => {}),
+  loadAppearance: jest.fn(async (_document: Record<string, any>) => {}),
   getManifest: jest.fn(() => null),
 };
 
@@ -55,8 +55,26 @@ jest.mock('@soulbitsai/avatar-stage', () => ({
   toWireState: (state: unknown) => state,
 }));
 
+const mockRiveModuleState = {
+  failWith: null as Error | null,
+  issues: [] as Array<{ code: string; message: string; path?: string }>,
+  imports: 0,
+};
+const mockValidateRiveManifest = jest.fn((_manifest: unknown) => ({
+  issues: mockRiveModuleState.issues,
+}));
+const mockLoadRiveAdapterModule = jest.fn(async () => {
+  if (mockRiveModuleState.failWith) {
+    throw mockRiveModuleState.failWith;
+  }
+  mockRiveModuleState.imports += 1;
+  return { validateRiveManifest: mockValidateRiveManifest };
+});
+
 jest.mock('@soulbitsai/avatar-stage/adapters/sheet', () => ({}));
-jest.mock('@soulbitsai/avatar-stage/adapters/rive', () => ({}));
+jest.mock('../../../stage-web/rive-adapter-loader.js', () => ({
+  loadRiveAdapterModule: mockLoadRiveAdapterModule,
+}));
 jest.mock('@soulbitsai/avatar-stage/adapters/vrm', () => ({}));
 
 function initWithVariant(variant: string) {
@@ -128,6 +146,9 @@ async function withBoot<T>(
 describe('stage-web bootstrap', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockRiveModuleState.failWith = null;
+    mockRiveModuleState.issues = [];
+    mockRiveModuleState.imports = 0;
     mockWindowListeners.length = 0;
   });
 
@@ -145,11 +166,13 @@ describe('stage-web bootstrap', () => {
     });
   });
 
-  it('gives the VRM adapter the authenticated bytes fetch', async () => {
+  it('gives the VRM adapter the authenticated bytes fetch and the Rive extras', async () => {
     await withBoot(initWithVariant('vrm'), avatarStage => {
       const options = avatarStage.createStage.mock.calls[0][0];
       expect(options.variant).toBe('vrm');
       expect(typeof options.adapterOptions.fetchBytes).toBe('function');
+      expect(typeof options.adapterOptions.locateFile).toBe('function');
+      expect(options.adapterOptions.devicePixelRatio).toBe(1);
     });
   });
 
@@ -194,5 +217,77 @@ describe('stage-web bootstrap', () => {
       await expect(win.__avatarStageLoadAppearance(document)).resolves.toBeUndefined();
       expect(hook).not.toHaveBeenCalled();
     });
+  });
+
+  it('imports the Rive adapter when a VRM boot re-seeds to a Rive outfit', async () => {
+    await withBoot(initWithVariant('vrm'), async (_avatarStage, win) => {
+      const riveDocument = initWithVariant('rive').document;
+      await expect(win.__avatarStageLoadAppearance(riveDocument)).resolves.toBeUndefined();
+      expect(mockLoadRiveAdapterModule).toHaveBeenCalledTimes(1);
+      expect(mockRiveModuleState.imports).toBe(1);
+      expect(mockValidateRiveManifest).toHaveBeenCalledTimes(1);
+      expect(mockStage.loadAppearance).toHaveBeenCalledTimes(1);
+      const loaded = mockStage.loadAppearance.mock.calls[0][0];
+      expect(loaded.look.variant).toBe('rive');
+      expect(loaded.look.assets[0].url).toBe(
+        'http://127.0.0.1:28081/api/avatar/assets/avat-1',
+      );
+    });
+  });
+
+  it('does not import the Rive adapter again on a second Rive re-seed', async () => {
+    await withBoot(initWithVariant('vrm'), async (_avatarStage, win) => {
+      await win.__avatarStageLoadAppearance(initWithVariant('rive').document);
+      await win.__avatarStageLoadAppearance(initWithVariant('rive').document);
+      expect(mockLoadRiveAdapterModule).toHaveBeenCalledTimes(1);
+      expect(mockRiveModuleState.imports).toBe(1);
+      expect(mockValidateRiveManifest).toHaveBeenCalledTimes(1);
+      expect(mockStage.loadAppearance).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('rejects the live re-seed when the Rive import fails', async () => {
+    await withBoot(initWithVariant('vrm'), async (_avatarStage, win) => {
+      mockRiveModuleState.failWith = new Error('rive chunk failed');
+      const hook = jest.fn();
+      win.__avatarStageReseedFailed = hook;
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        await expect(
+          win.__avatarStageLoadAppearance(initWithVariant('rive').document),
+        ).rejects.toThrow('rive chunk failed');
+        expect(hook).toHaveBeenCalledWith('rive chunk failed');
+        expect(mockStage.loadAppearance).not.toHaveBeenCalled();
+        expect(errorSpy).toHaveBeenCalledWith(
+          '[avatar-stage] re-seed failed rive chunk failed',
+        );
+      } finally {
+        warnSpy.mockRestore();
+        errorSpy.mockRestore();
+      }
+    });
+  });
+
+  it('still validates the manifest and logs its issues on a Rive boot', async () => {
+    mockRiveModuleState.issues = [
+      { code: 'missing_asset', message: 'asset missing', path: 'assets[0]' },
+    ];
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await withBoot(initWithVariant('rive'), async avatarStage => {
+        expect(mockLoadRiveAdapterModule).toHaveBeenCalledTimes(1);
+        expect(mockValidateRiveManifest).toHaveBeenCalledTimes(1);
+        expect(warnSpy).toHaveBeenCalledWith(
+          '[avatar-stage] rive_manifest_missing_asset',
+          'assets[0]: asset missing',
+        );
+        const options = avatarStage.createStage.mock.calls[0][0];
+        expect(options.variant).toBe('rive');
+        expect(typeof options.adapterOptions.fetchBytes).toBe('function');
+      });
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });

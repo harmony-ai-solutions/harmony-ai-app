@@ -1,4 +1,5 @@
 import { parseAppearanceDocument, documentRenderRefusal, documentForm } from '../../chunk-VC5MP2ZC.js';
+import { VRM1_VISEME_PRESETS, envelopeStep, toVrm1Preset } from '../../chunk-VYEDY5FL.js';
 import { hasAdapter, registerAdapter, DuplicateAdapterError } from '../../chunk-2GMQCIJ2.js';
 export { DuplicateAdapterError } from '../../chunk-2GMQCIJ2.js';
 
@@ -559,6 +560,464 @@ function parseVrmAppearanceManifest(manifest) {
   return parseVrmManifest(manifest, { formatHint: "vrm" });
 }
 
+// src/adapters/vrm/motion.ts
+var VRM_EMOTION_PRESETS = [
+  "happy",
+  "angry",
+  "sad",
+  "relaxed",
+  "surprised"
+];
+var VRM_EMOTION_ALIASES = {
+  joy: "happy",
+  sadness: "sad",
+  trust: "relaxed",
+  disgust: "angry",
+  fear: "surprised",
+  anger: "angry",
+  surprise: "surprised",
+  anticipation: null,
+  neutral: null
+};
+var VRM_REST_POSE = [
+  { bone: "leftUpperArm", axis: "z", degrees: -66 },
+  { bone: "rightUpperArm", axis: "z", degrees: 66 },
+  { bone: "leftLowerArm", axis: "y", degrees: -14 },
+  { bone: "rightLowerArm", axis: "y", degrees: 14 },
+  { bone: "leftShoulder", axis: "z", degrees: -3 },
+  { bone: "rightShoulder", axis: "z", degrees: 3 },
+  { bone: "leftIndexProximal", axis: "z", degrees: -14 },
+  { bone: "leftIndexIntermediate", axis: "z", degrees: -18 },
+  { bone: "leftMiddleProximal", axis: "z", degrees: -14 },
+  { bone: "leftMiddleIntermediate", axis: "z", degrees: -18 },
+  { bone: "leftRingProximal", axis: "z", degrees: -14 },
+  { bone: "leftRingIntermediate", axis: "z", degrees: -18 },
+  { bone: "leftLittleProximal", axis: "z", degrees: -14 },
+  { bone: "leftLittleIntermediate", axis: "z", degrees: -18 },
+  { bone: "rightIndexProximal", axis: "z", degrees: 14 },
+  { bone: "rightIndexIntermediate", axis: "z", degrees: 18 },
+  { bone: "rightMiddleProximal", axis: "z", degrees: 14 },
+  { bone: "rightMiddleIntermediate", axis: "z", degrees: 18 },
+  { bone: "rightRingProximal", axis: "z", degrees: 14 },
+  { bone: "rightRingIntermediate", axis: "z", degrees: 18 },
+  { bone: "rightLittleProximal", axis: "z", degrees: 14 },
+  { bone: "rightLittleIntermediate", axis: "z", degrees: 18 }
+];
+var VRM_IDLE_MOTION = [
+  // Breathing: upperChest (fallback chest, fallback spine) about X, shoulders
+  // about Z in the same phase.
+  { bones: ["upperChest", "chest", "spine"], axis: "x", amplitudeDeg: 0.9, frequencyHz: 0.26 },
+  { bones: ["leftShoulder"], axis: "z", amplitudeDeg: 0.6, frequencyHz: 0.26 },
+  { bones: ["rightShoulder"], axis: "z", amplitudeDeg: 0.6, frequencyHz: 0.26 },
+  // Sway.
+  { bones: ["hips"], axis: "z", amplitudeDeg: 0.7, frequencyHz: 0.07 },
+  { bones: ["hips"], axis: "y", amplitudeDeg: 1, frequencyHz: 0.11 },
+  { bones: ["spine"], axis: "z", amplitudeDeg: 0.4, frequencyHz: 0.07, sign: -1 },
+  { bones: ["head"], axis: "y", amplitudeDeg: 1.6, frequencyHz: 0.05 },
+  { bones: ["head"], axis: "x", amplitudeDeg: 0.9, frequencyHz: 0.09 },
+  // Arms.
+  { bones: ["leftUpperArm"], axis: "z", amplitudeDeg: 0.9, frequencyHz: 0.09 },
+  { bones: ["rightUpperArm"], axis: "z", amplitudeDeg: 0.9, frequencyHz: 0.09 },
+  { bones: ["leftLowerArm"], axis: "y", amplitudeDeg: 1, frequencyHz: 0.13 },
+  { bones: ["rightLowerArm"], axis: "y", amplitudeDeg: 1, frequencyHz: 0.13 }
+];
+var DEG_TO_RAD = Math.PI / 180;
+var TWO_PI = Math.PI * 2;
+var BLINK_CLOSE_MS = 70;
+var BLINK_HOLD_MS = 40;
+var BLINK_OPEN_MS = 110;
+var BLINK_MIN_DELAY_S = 2;
+var BLINK_MAX_DELAY_S = 6;
+var MOUTH_ENVELOPE = { attackMs: 40, releaseMs: 120 };
+function multiplyQuaternion(a, b) {
+  return {
+    x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+    y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+    z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+    w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z
+  };
+}
+function axisAngleQuaternion(axis, radians) {
+  const half = radians / 2;
+  const s = Math.sin(half);
+  return {
+    x: axis === "x" ? s : 0,
+    y: axis === "y" ? s : 0,
+    z: axis === "z" ? s : 0,
+    w: Math.cos(half)
+  };
+}
+function clamp01(value) {
+  if (!Number.isFinite(value)) return 0;
+  if (value < 0) return 0;
+  if (value > 1) return 1;
+  return value;
+}
+var VrmMotionRig = class {
+  expressionManager;
+  expressionMap;
+  visemeMap;
+  random;
+  tracks;
+  hasRestPose;
+  emotionNames;
+  emotionAvailable;
+  emotionCurrent;
+  emotionTarget;
+  emotionIndex = /* @__PURE__ */ new Map();
+  visemeNames;
+  visemeAvailable;
+  visemeCurrent;
+  visemeIndex = /* @__PURE__ */ new Map();
+  hasBlink;
+  envelopeOptions = { attackMs: 0, releaseMs: 0 };
+  elapsedSeconds = 0;
+  lastDtMs = 0;
+  mouthWeight = 0;
+  expressionKey = "neutral";
+  activeExpressionPreset = null;
+  expressionCrossfadeMs = 0;
+  blinkStartAt = null;
+  nextBlinkAt = Number.POSITIVE_INFINITY;
+  blinkWeight = 0;
+  constructor(vrm, options = {}) {
+    const humanoid = vrm?.humanoid ?? null;
+    this.expressionManager = vrm?.expressionManager ?? null;
+    this.expressionMap = options.expressionMap ?? {};
+    this.visemeMap = options.visemeMap ?? {};
+    this.random = typeof options.random === "function" ? options.random : Math.random;
+    const nodeCache = /* @__PURE__ */ new Map();
+    const getNode = (bone) => {
+      if (!humanoid || typeof humanoid.getNormalizedBoneNode !== "function") return null;
+      if (nodeCache.has(bone)) return nodeCache.get(bone) ?? null;
+      let node = null;
+      try {
+        node = humanoid.getNormalizedBoneNode(bone);
+      } catch {
+        node = null;
+      }
+      const usable = node && node.quaternion && typeof node.quaternion.set === "function" ? node : null;
+      nodeCache.set(bone, usable);
+      return usable;
+    };
+    const tracks = /* @__PURE__ */ new Map();
+    const trackFor = (bone) => {
+      const existing = tracks.get(bone);
+      if (existing) return existing;
+      const node = getNode(bone);
+      if (!node) return null;
+      const created = {
+        node,
+        rest: { x: 0, y: 0, z: 0, w: 1 },
+        idles: []
+      };
+      tracks.set(bone, created);
+      return created;
+    };
+    let restBound = false;
+    for (const entry of VRM_REST_POSE) {
+      const track = trackFor(entry.bone);
+      if (!track) continue;
+      const q = axisAngleQuaternion(entry.axis, entry.degrees * DEG_TO_RAD);
+      track.rest = multiplyQuaternion(track.rest, q);
+      restBound = true;
+    }
+    if (options.idle !== false) {
+      for (const entry of VRM_IDLE_MOTION) {
+        let track = null;
+        for (const bone of entry.bones) {
+          track = trackFor(bone);
+          if (track) break;
+        }
+        if (!track) continue;
+        track.idles.push({
+          axis: entry.axis,
+          amplitudeRad: entry.amplitudeDeg * DEG_TO_RAD,
+          frequencyHz: entry.frequencyHz,
+          sign: entry.sign ?? 1
+        });
+      }
+    }
+    this.tracks = Array.from(tracks.values());
+    this.hasRestPose = restBound;
+    const emotionNames = [];
+    const addUnique = (list, name) => {
+      if (typeof name !== "string") return;
+      const trimmed = name.trim();
+      if (trimmed === "" || list.includes(trimmed)) return;
+      list.push(trimmed);
+    };
+    for (const preset of VRM_EMOTION_PRESETS) addUnique(emotionNames, preset);
+    for (const key of Object.keys(this.expressionMap)) {
+      addUnique(emotionNames, this.expressionMap[key]);
+    }
+    this.emotionNames = emotionNames;
+    this.emotionAvailable = emotionNames.map((name) => this.hasExpression(name));
+    this.emotionCurrent = emotionNames.map(() => 0);
+    this.emotionTarget = emotionNames.map(() => 0);
+    emotionNames.forEach((name, index) => this.emotionIndex.set(name, index));
+    const visemeNames = [];
+    for (const preset of VRM1_VISEME_PRESETS) addUnique(visemeNames, preset);
+    for (const key of Object.keys(this.visemeMap)) {
+      addUnique(visemeNames, this.visemeMap[key]);
+    }
+    this.visemeNames = visemeNames;
+    this.visemeAvailable = visemeNames.map((name) => this.hasExpression(name));
+    this.visemeCurrent = visemeNames.map(() => 0);
+    visemeNames.forEach((name, index) => this.visemeIndex.set(name, index));
+    this.hasBlink = this.expressionManager !== null && typeof this.expressionManager.setValue === "function" && this.hasExpression("blink");
+    if (this.hasBlink) this.nextBlinkAt = this.sampleBlinkDelay();
+  }
+  /**
+   * Advance the rig by `dtMs`: write the rest + idle pose to the normalized
+   * bones, smooth and apply the expression weights (scaled by mouth weight),
+   * and advance/write the blink weight. Never writes a viseme preset.
+   */
+  update(dtMs) {
+    const dt = typeof dtMs === "number" && Number.isFinite(dtMs) ? Math.max(0, dtMs) : 0;
+    this.lastDtMs = dt;
+    this.elapsedSeconds += dt / 1e3;
+    const t = this.elapsedSeconds;
+    for (const track of this.tracks) {
+      const rest = track.rest;
+      let qx = rest.x;
+      let qy = rest.y;
+      let qz = rest.z;
+      let qw = rest.w;
+      for (const idle of track.idles) {
+        const angle = idle.amplitudeRad * idle.sign * Math.sin(TWO_PI * idle.frequencyHz * t);
+        const half = angle / 2;
+        const s = Math.sin(half);
+        const bx = idle.axis === "x" ? s : 0;
+        const by = idle.axis === "y" ? s : 0;
+        const bz = idle.axis === "z" ? s : 0;
+        const bw = Math.cos(half);
+        const nx = qw * bx + qx * bw + qy * bz - qz * by;
+        const ny = qw * by - qx * bz + qy * bw + qz * bx;
+        const nz = qw * bz + qx * by - qy * bx + qz * bw;
+        const nw = qw * bw - qx * bx - qy * by - qz * bz;
+        qx = nx;
+        qy = ny;
+        qz = nz;
+        qw = nw;
+      }
+      track.node.quaternion?.set?.(qx, qy, qz, qw);
+    }
+    const budget = this.expressionCrossfadeMs;
+    this.envelopeOptions.attackMs = budget;
+    this.envelopeOptions.releaseMs = budget;
+    for (let i = 0; i < this.emotionNames.length; i += 1) {
+      const current = this.emotionCurrent[i] ?? 0;
+      const target = this.emotionTarget[i] ?? 0;
+      let next = envelopeStep(current, target, dt, this.envelopeOptions);
+      if (Math.abs(next - target) < 1e-4) next = target;
+      this.emotionCurrent[i] = next;
+    }
+    this.updateBlink();
+    this.applyExpressionAndBlink();
+  }
+  /**
+   * Pose channel: blend toward the preset for `key` within `crossfadeMs`
+   * (`<= 0` snaps). The preset is `expression_map[key]` when it names an
+   * existing expression, else the alias in `VRM_EMOTION_ALIASES[key]` when it
+   * exists on the model, else `key` itself when it is one of the five emotion
+   * presets; `neutral` and every other key mean no preset (all weights → 0).
+   */
+  setExpression(key, crossfadeMs) {
+    const requested = typeof key === "string" && key.trim() !== "" ? key : "neutral";
+    this.expressionKey = requested;
+    const targetIndex = this.resolveExpressionTarget(requested);
+    this.activeExpressionPreset = targetIndex >= 0 ? this.emotionNames[targetIndex] ?? null : null;
+    this.expressionCrossfadeMs = typeof crossfadeMs === "number" && Number.isFinite(crossfadeMs) ? Math.max(0, crossfadeMs) : 0;
+    for (let i = 0; i < this.emotionNames.length; i += 1) {
+      const target = i === targetIndex ? 1 : 0;
+      this.emotionTarget[i] = target;
+      if (this.expressionCrossfadeMs <= 0) this.emotionCurrent[i] = target;
+    }
+  }
+  /**
+   * Mouth channel: drive `viseme` at `amplitude` (clamped 0..1) with ~40 ms
+   * attack / ~120 ms release smoothing; `viseme === null` closes every viseme.
+   * The preset is `viseme_map[viseme]` when it names an existing expression,
+   * else the core's `toVrm1Preset(viseme)`. `sil` with no manifest mapping is
+   * silence (every viseme weight → 0) regardless of amplitude. Never writes an
+   * emotion preset.
+   */
+  setSpeaking(viseme, amplitude) {
+    let targetIndex = -1;
+    let weight = 0;
+    if (viseme !== null && viseme !== void 0) {
+      targetIndex = this.resolveVisemeTarget(viseme);
+      if (targetIndex >= 0) {
+        weight = typeof amplitude === "number" && Number.isFinite(amplitude) ? Math.min(1, Math.max(0, amplitude)) : 0;
+      }
+    }
+    const dt = this.lastDtMs;
+    let mouthWeight = 0;
+    for (let i = 0; i < this.visemeNames.length; i += 1) {
+      const target = i === targetIndex ? weight : 0;
+      const current = this.visemeCurrent[i] ?? 0;
+      let next = envelopeStep(current, target, dt, MOUTH_ENVELOPE);
+      if (Math.abs(next - target) < 1e-4) next = target;
+      else if (next < 1e-4 && target === 0) next = 0;
+      this.visemeCurrent[i] = next;
+      if (next > mouthWeight) mouthWeight = next;
+    }
+    this.mouthWeight = mouthWeight;
+    const manager = this.expressionManager;
+    if (!manager || typeof manager.setValue !== "function") return;
+    for (let i = 0; i < this.visemeNames.length; i += 1) {
+      if (this.visemeAvailable[i] !== true) continue;
+      const name = this.visemeNames[i];
+      if (!name) continue;
+      const applied = clamp01(this.visemeCurrent[i] ?? 0);
+      try {
+        manager.setValue(name, applied);
+      } catch {
+      }
+    }
+  }
+  /** Elapsed rig time in seconds (accumulated from `update()`'s `dtMs`). */
+  getElapsedSeconds() {
+    return this.elapsedSeconds;
+  }
+  /** The last requested expression key (`"neutral"` initially). */
+  getExpressionKey() {
+    return this.expressionKey;
+  }
+  /** The active expression preset, or `null` when no emotion preset applies. */
+  getExpressionPreset() {
+    return this.activeExpressionPreset;
+  }
+  /** The largest viseme weight currently applied (0..1). */
+  getMouthWeight() {
+    return this.mouthWeight;
+  }
+  /** The current blink weight (0..1). */
+  getBlinkWeight() {
+    return this.blinkWeight;
+  }
+  /** Motion diagnostics for the adapter's `getDiagnostics().motion`. */
+  getDiagnostics() {
+    return {
+      restPose: this.hasRestPose,
+      expression: this.activeExpressionPreset ?? "neutral",
+      blink: this.hasBlink
+    };
+  }
+  hasExpression(name) {
+    const manager = this.expressionManager;
+    if (!manager || typeof manager.setValue !== "function") return false;
+    if (typeof manager.getExpression === "function") {
+      try {
+        const expression = manager.getExpression(name);
+        return expression !== null && expression !== void 0 && expression !== false;
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  }
+  findEmotionIndex(name) {
+    const index = this.emotionIndex.get(name);
+    if (index === void 0) return -1;
+    return this.emotionAvailable[index] === true ? index : -1;
+  }
+  findVisemeIndex(name) {
+    const index = this.visemeIndex.get(name);
+    if (index === void 0) return -1;
+    return this.visemeAvailable[index] === true ? index : -1;
+  }
+  resolveExpressionTarget(key) {
+    const mapped = this.expressionMap[key];
+    if (typeof mapped === "string" && mapped.trim() !== "") {
+      const mappedIndex = this.findEmotionIndex(mapped.trim());
+      if (mappedIndex >= 0) return mappedIndex;
+    }
+    if (Object.prototype.hasOwnProperty.call(VRM_EMOTION_ALIASES, key)) {
+      const alias = VRM_EMOTION_ALIASES[key];
+      if (alias === null || alias === void 0) return -1;
+      return this.findEmotionIndex(alias);
+    }
+    if (VRM_EMOTION_PRESETS.includes(key)) {
+      return this.findEmotionIndex(key);
+    }
+    return -1;
+  }
+  resolveVisemeTarget(viseme) {
+    if (typeof viseme !== "string") return -1;
+    if (Object.prototype.hasOwnProperty.call(this.visemeMap, viseme)) {
+      const mapped = this.visemeMap[viseme];
+      if (typeof mapped === "string" && mapped.trim() !== "") {
+        const mappedIndex = this.findVisemeIndex(mapped.trim());
+        if (mappedIndex >= 0) return mappedIndex;
+      }
+    }
+    if (viseme === "sil") return -1;
+    return this.findVisemeIndex(toVrm1Preset(viseme));
+  }
+  updateBlink() {
+    if (!this.hasBlink) {
+      this.blinkWeight = 0;
+      return;
+    }
+    if (this.blinkStartAt === null && this.elapsedSeconds >= this.nextBlinkAt) {
+      this.blinkStartAt = this.nextBlinkAt;
+    }
+    if (this.blinkStartAt === null) {
+      this.blinkWeight = 0;
+      return;
+    }
+    const ms = (this.elapsedSeconds - this.blinkStartAt) * 1e3;
+    let weight = 0;
+    if (ms < BLINK_CLOSE_MS) {
+      weight = ms / BLINK_CLOSE_MS;
+    } else if (ms < BLINK_CLOSE_MS + BLINK_HOLD_MS) {
+      weight = 1;
+    } else if (ms < BLINK_CLOSE_MS + BLINK_HOLD_MS + BLINK_OPEN_MS) {
+      weight = 1 - (ms - BLINK_CLOSE_MS - BLINK_HOLD_MS) / BLINK_OPEN_MS;
+    } else {
+      weight = 0;
+      this.blinkStartAt = null;
+      this.nextBlinkAt = this.elapsedSeconds + this.sampleBlinkDelay();
+    }
+    this.blinkWeight = clamp01(weight);
+  }
+  sampleBlinkDelay() {
+    let sample = 0;
+    try {
+      sample = this.random();
+    } catch {
+      sample = 0;
+    }
+    if (typeof sample !== "number" || !Number.isFinite(sample)) sample = 0;
+    if (sample < 0) sample = 0;
+    else if (sample > 1) sample = 1;
+    return BLINK_MIN_DELAY_S + sample * (BLINK_MAX_DELAY_S - BLINK_MIN_DELAY_S);
+  }
+  applyExpressionAndBlink() {
+    const manager = this.expressionManager;
+    if (!manager || typeof manager.setValue !== "function") return;
+    const scale = 1 - 0.5 * this.mouthWeight;
+    for (let i = 0; i < this.emotionNames.length; i += 1) {
+      if (this.emotionAvailable[i] !== true) continue;
+      const name = this.emotionNames[i];
+      if (!name) continue;
+      const applied = clamp01((this.emotionCurrent[i] ?? 0) * scale);
+      try {
+        manager.setValue(name, applied);
+      } catch {
+      }
+    }
+    if (this.hasBlink) {
+      try {
+        manager.setValue("blink", clamp01(this.blinkWeight));
+      } catch {
+      }
+    }
+  }
+};
+
 // src/adapters/vrm/runtime.ts
 var VrmRuntimeLoadError = class extends Error {
   constructor(message, options) {
@@ -860,7 +1319,54 @@ function readVrmOptions(raw) {
   }
   const log = raw.log;
   if (typeof log === "function") options.log = log;
+  const motionRaw = raw.motion;
+  if (motionRaw && typeof motionRaw === "object" && !Array.isArray(motionRaw)) {
+    const source = motionRaw;
+    const motion = {};
+    if (typeof source.idle === "boolean") motion.idle = source.idle;
+    if (typeof source.random === "function") motion.random = source.random;
+    if (motion.idle !== void 0 || motion.random !== void 0) options.motion = motion;
+  }
   return options;
+}
+function maybeRecord(value) {
+  if (typeof value === "string") {
+    const text = value.trim();
+    if (text === "" || text[0] !== "{") return null;
+    try {
+      const parsed = JSON.parse(text);
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  return value;
+}
+function asStringMap(value) {
+  const out = {};
+  if (!value || typeof value !== "object" || Array.isArray(value)) return out;
+  for (const [rawKey, rawValue] of Object.entries(value)) {
+    const key = rawKey.trim();
+    if (key === "" || typeof rawValue !== "string") continue;
+    const mapped = rawValue.trim();
+    if (mapped === "") continue;
+    out[key] = mapped;
+  }
+  return out;
+}
+function readChannelMaps(source) {
+  const expressionMap = {};
+  const visemeMap = {};
+  const root = maybeRecord(source);
+  if (!root) return { expressionMap, visemeMap };
+  const authored = maybeRecord(root.manifest);
+  for (const layer of [authored, root]) {
+    if (!layer) continue;
+    Object.assign(expressionMap, asStringMap(layer.expression_map ?? layer.expressionMap));
+    Object.assign(visemeMap, asStringMap(layer.viseme_map ?? layer.visemeMap));
+  }
+  return { expressionMap, visemeMap };
 }
 function snapshotVisibility(root) {
   const map = /* @__PURE__ */ new Map();
@@ -887,6 +1393,11 @@ var VrmAdapter = class {
   log;
   loadModel;
   viewportFactory;
+  motion;
+  /** The stage's transition budget (ms): the crossfade used when no transition was requested. */
+  transitionMs;
+  /** The last crossfade budget passed to `transition()` (initially the stage budget). */
+  lastCrossfadeMs;
   session = null;
   viewport = null;
   mounted = false;
@@ -902,6 +1413,10 @@ var VrmAdapter = class {
     const fetchBytes = options.fetchBytes;
     this.loadModel = options.loadModel ?? (typeof fetchBytes === "function" ? (url, format) => loadVrmModel(url, format, { fetchBytes }) : defaultVrmModelLoader);
     this.viewportFactory = options.createViewport ?? defaultVrmViewportFactory;
+    this.motion = options.motion ?? {};
+    const budget = createOptions.transitionMs;
+    this.transitionMs = typeof budget === "number" && Number.isFinite(budget) && budget >= 0 ? budget : 0;
+    this.lastCrossfadeMs = this.transitionMs;
   }
   // -------------------------------------------------------------------------
   // StageAdapter
@@ -930,10 +1445,27 @@ var VrmAdapter = class {
     this.mounted = true;
     this.render(0);
   }
-  update(_state, dtMs) {
+  update(state, dtMs) {
     if (this.destroyed) return;
     const dtSeconds = Math.max(0, dtMs) / 1e3;
-    const vrm = this.session?.primary.vrm ?? null;
+    const session = this.session;
+    const vrm = session?.primary.vrm ?? null;
+    const rig = session?.rig ?? null;
+    if (rig) {
+      const key = state.expression.key;
+      if (typeof key === "string" && key !== "" && key !== rig.getExpressionKey()) {
+        try {
+          rig.setExpression(key, this.lastCrossfadeMs);
+        } catch (cause) {
+          this.warn(`vrm: expression update failed: ${errorMessage(cause)}`);
+        }
+      }
+      try {
+        rig.update(dtMs);
+      } catch (cause) {
+        this.warn(`vrm: motion update failed: ${errorMessage(cause)}`);
+      }
+    }
     if (vrm && typeof vrm.update === "function") {
       try {
         vrm.update(dtSeconds);
@@ -943,8 +1475,12 @@ var VrmAdapter = class {
     }
     this.render(dtSeconds);
   }
-  /** Expressions and visemes are phase 7-1: the mouth channel is a no-op here. */
-  setSpeaking(_viseme, _amplitude) {
+  /** Mouth (viseme) channel: applied by the rig; never writes an emotion preset. */
+  setSpeaking(viseme, amplitude) {
+    if (this.destroyed) return;
+    const rig = this.session?.rig ?? null;
+    if (!rig) return;
+    rig.setSpeaking(viseme, amplitude);
   }
   async loadAppearance(manifest) {
     if (this.destroyed) return;
@@ -967,8 +1503,13 @@ var VrmAdapter = class {
       throw new VrmAdapterError("model_load_failed", errorMessage(error), { cause: error });
     }
   }
-  /** Stances and expression poses are phase 7-1; the state is kept for `update`. */
-  transition(_state, _options) {
+  /** Pose channel: blend the rig toward the state's expression key. */
+  transition(state, options) {
+    if (this.destroyed) return;
+    this.lastCrossfadeMs = options.crossfadeMs;
+    const rig = this.session?.rig ?? null;
+    if (!rig) return;
+    rig.setExpression(state.expression.key, options.crossfadeMs);
   }
   /**
    * The view transform belongs to the VRM renderer work (phase 7-1): the
@@ -1038,7 +1579,12 @@ var VrmAdapter = class {
       hiddenNodes: this.session ? [...this.session.hiddenNodes] : [],
       warnings: [...this.warnings],
       modelLoads: this.modelLoads,
-      issues: [...this.issues]
+      issues: [...this.issues],
+      motion: this.session?.rig?.getDiagnostics() ?? {
+        restPose: false,
+        expression: "neutral",
+        blink: false
+      }
     };
   }
   // -------------------------------------------------------------------------
@@ -1103,7 +1649,8 @@ var VrmAdapter = class {
       libraryItemId: look.libraryItemId,
       state: target.state,
       hiddenNodes: hidden,
-      authoredVisibility
+      authoredVisibility,
+      rig: null
     });
     this.status = "ready";
     this.render(0);
@@ -1186,7 +1733,8 @@ var VrmAdapter = class {
       libraryItemId: body.libraryItemId,
       state: null,
       hiddenNodes: [],
-      authoredVisibility: snapshotVisibility(bodyModel.root)
+      authoredVisibility: snapshotVisibility(bodyModel.root),
+      rig: null
     };
     this.applyGarmentHides(session);
     this.replaceSession(session);
@@ -1253,14 +1801,33 @@ var VrmAdapter = class {
   // -------------------------------------------------------------------------
   replaceSession(next) {
     this.clearSession();
+    next.rig = this.createRig(next.primary, next.manifest);
     this.session = next;
   }
   clearSession() {
     const session = this.session;
     if (!session) return;
     this.session = null;
+    session.rig = null;
     for (const garment of session.garments) safeDispose(garment.model);
     safeDispose(session.primary);
+  }
+  /**
+   * Create the motion rig when the primary model has a humanoid or an
+   * expression manager; the loaded look's (or body's) channel maps feed it.
+   * A plain glTF / garment has neither and gets no rig.
+   */
+  createRig(model, manifest) {
+    const vrm = model.vrm ?? null;
+    if (!vrm) return null;
+    if (vrm.humanoid == null && vrm.expressionManager == null) return null;
+    const maps = readChannelMaps(manifest?.raw);
+    return new VrmMotionRig(vrm, {
+      idle: this.motion.idle,
+      random: this.motion.random,
+      expressionMap: maps.expressionMap,
+      visemeMap: maps.visemeMap
+    });
   }
   render(dtSeconds) {
     if (!this.viewport) return;
@@ -1305,6 +1872,6 @@ if (!hasAdapter(VRM_VARIANT)) {
   registerAdapter(VRM_VARIANT, createVrmAdapter);
 }
 
-export { ARMATURE_HEIGHT_TOLERANCE_M, ARMATURE_SCALE_TOLERANCE, VRM_VARIANT, VrmAdapter, VrmAdapterError, VrmRuntimeLoadError, applyHides, applyOutfitState, attachGarment, compareArmatures, createVrmAdapter, defaultVrmModelLoader, defaultVrmViewportFactory, detachGarment, findSkeleton, fitsBodyArmature, loadVrmModel, parseArmatureSignature, parseVrmAppearance, parseVrmAppearanceManifest, parseVrmManifest, registerVrmAdapter, vrmAppearanceRefusal, walkNodes };
+export { ARMATURE_HEIGHT_TOLERANCE_M, ARMATURE_SCALE_TOLERANCE, VRM_EMOTION_ALIASES, VRM_EMOTION_PRESETS, VRM_IDLE_MOTION, VRM_REST_POSE, VRM_VARIANT, VrmAdapter, VrmAdapterError, VrmMotionRig, VrmRuntimeLoadError, applyHides, applyOutfitState, attachGarment, compareArmatures, createVrmAdapter, defaultVrmModelLoader, defaultVrmViewportFactory, detachGarment, findSkeleton, fitsBodyArmature, loadVrmModel, parseArmatureSignature, parseVrmAppearance, parseVrmAppearanceManifest, parseVrmManifest, registerVrmAdapter, vrmAppearanceRefusal, walkNodes };
 //# sourceMappingURL=index.js.map
 //# sourceMappingURL=index.js.map
