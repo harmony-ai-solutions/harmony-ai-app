@@ -1,4 +1,4 @@
-import { A as AvatarStageState, V as Viseme, f as ViewPreset, b as ViewTarget, c as ViewApplyOptions, d as ViewApplyResult, e as ViewMetrics } from './reducer-DmikwxcO.js';
+import { A as AvatarStageState, V as Viseme, f as ViewPreset, g as SetGarmentsPayload, S as SetBlinkPayload, b as ViewTarget, c as ViewApplyOptions, d as ViewApplyResult, e as ViewMetrics } from './reducer-DHVT-vRF.cjs';
 
 /**
  * The appearance-level document the stage receives (AvatarBundleSpec.md §10).
@@ -13,7 +13,7 @@ import { A as AvatarStageState, V as Viseme, f as ViewPreset, b as ViewTarget, c
  *   "appearance_id": "<id>", "set_id": "soulbits.draconia.default", "outfit_id": "default", "stance": "seated",
  *   "nsfw": false, "disabled": false,
  *   "look": { "library_item_id": "<id>", "name": "…", "variant": "rive", "manifest": { }, "provenance": { }, "assets": [ ] },
- *   "body": null, "garments": [ ], "state": null
+ *   "body": null, "garments": [ ], "garments_off": [ ], "state": null
  * }
  * ```
  *
@@ -24,11 +24,13 @@ import { A as AvatarStageState, V as Viseme, f as ViewPreset, b as ViewTarget, c
  *   - **S** — `look` is a `vrm` look holding several body meshes and `state`
  *     names the outfit's state inside `manifest.outfit_states`; `state` null
  *     means the adapter's default state.
- *   - **B** — `look` is null, `body` is the base body's resolved look and
- *     `garments` the resolved garment looks in order (empty for the undressed
- *     outfit); `state` null.
+ *   - **B** — `look` is null, `body` is the base body's resolved look,
+ *     `garments` the resolved garment looks that are on and `garments_off` the
+ *     resolved garment looks that are off, each in outfit order (both empty
+ *     for the undressed outfit); `state` null.
  *
- * The Rive and sheet adapters ignore `body`, `garments` and `state`; a
+ * The Rive and sheet adapters ignore `body`, `garments`, `garments_off` and
+ * `state`; a
  * document with `look` null and `body` set is refused by adapters that cannot
  * render it (`documentRenderRefusal`). This module is renderer-free: it only
  * imports types from `./adapter.js`.
@@ -84,8 +86,10 @@ interface AppearanceDocument {
     look: ResolvedLook | null;
     /** The base body's resolved look in form B; null in forms R and S. */
     body: ResolvedLook | null;
-    /** The resolved garment looks in form B, in order (empty for undressed). */
+    /** The resolved garment looks that are on in form B, in outfit order (empty for undressed). */
     garments: ResolvedLook[];
+    /** The resolved garment looks that are off in form B, in outfit order (empty otherwise). */
+    garments_off: ResolvedLook[];
     /** The outfit's state in form S; null means the adapter's default state. */
     state: string | null;
     /** Forward compatibility for fields a newer engine adds. */
@@ -100,12 +104,13 @@ declare function isResolvedLook(value: unknown): value is ResolvedLook;
 /**
  * Parse an appearance-level document. Tolerant of a JSON-string input and of
  * absent optional fields (`set_id`, `outfit_id`, `stance`, `nsfw`, `disabled`,
- * `garments`, `state`), strict about the shape that makes it renderable:
+ * `garments`, `garments_off`, `state`), strict about the shape that makes it
+ * renderable:
  *
  *   - `appearance_id` is a non-empty string;
  *   - `look` is a resolved look or null, `body` is a resolved look or null, and
  *     at least one of them is set;
- *   - `garments` (when present) is an array of resolved looks;
+ *   - `garments` and `garments_off` (when present) are arrays of resolved looks;
  *   - `state` (when present) is a string or null.
  *
  * Returns `null` for anything else (including today's resolved look document,
@@ -294,6 +299,20 @@ interface StageAdapter {
     loadAppearance(manifest: AppearanceManifest | AppearanceDocument): void | Promise<void>;
     /** Blend toward `state` over `options.crossfadeMs` (0 = snap). */
     transition(state: AvatarStageState, options: TransitionOptions): void;
+    /**
+     * Switch garments of the mounted form B outfit without a remount (0.5.0):
+     * a loaded garment shows or hides at once, a garment not yet loaded is
+     * loaded and attached, and hidden body nodes follow the garments that are on.
+     * Adapters without garment switches (an outfit without garments, forms R/S)
+     * ignore it.
+     */
+    setGarments?(action: SetGarmentsPayload): void;
+    /**
+     * Turn the adapter's blink scheduler on or off (0.6.0): `{ enabled: boolean }`,
+     * default enabled. Disabled stops it at once and leaves the face as it is;
+     * expression, visemes, stance and idle are untouched.
+     */
+    setBlink?(action: SetBlinkPayload): void;
     /**
      * Apply the view transform (0.2.0): a named manifest view (`"face"`,
      * `"body"`, any declared `views` key) or explicit geometry, eased over

@@ -26,7 +26,11 @@ var STAGE_LOCAL_EVENT_TYPE = {
   /** Host audio playback lifecycle (playback start/end of the TTS utterance). */
   HOST_PLAYBACK: "host/playback",
   /** Stage-local view selection: named preset / explicit geometry / gesture (0.2.0). */
-  VIEW_CHANGE: "view_change"
+  VIEW_CHANGE: "view_change",
+  /** Host garment switch on the mounted form B outfit, without a remount (0.5.0). */
+  SET_GARMENTS: "setGarments",
+  /** Host blink switch: enables or disables the stage blink scheduler (0.6.0). */
+  SET_BLINK: "setBlink"
 };
 var STAGE_EVENT_TYPES = [
   ENGINE_EVENT_TYPE.AI_EXPRESSION_UPDATE,
@@ -46,8 +50,44 @@ var STAGE_EVENT_TYPES = [
   STAGE_LOCAL_EVENT_TYPE.SNAPSHOT,
   STAGE_LOCAL_EVENT_TYPE.HOST_VISEME,
   STAGE_LOCAL_EVENT_TYPE.HOST_PLAYBACK,
-  STAGE_LOCAL_EVENT_TYPE.VIEW_CHANGE
+  STAGE_LOCAL_EVENT_TYPE.VIEW_CHANGE,
+  STAGE_LOCAL_EVENT_TYPE.SET_GARMENTS,
+  STAGE_LOCAL_EVENT_TYPE.SET_BLINK
 ];
+function parseSetBlinkPayload(value) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const record = value;
+  if (typeof record.enabled !== "boolean") return null;
+  return { enabled: record.enabled };
+}
+function parseSetGarmentsPayload(value) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const record = value;
+  if (typeof record.appearance_id !== "string" || record.appearance_id.trim() === "") return null;
+  const readIds = (raw) => {
+    if (raw === void 0) return [];
+    if (!Array.isArray(raw)) return null;
+    const ids = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const item of raw) {
+      if (typeof item !== "string") return null;
+      const id = item.trim();
+      if (id === "" || seen.has(id)) continue;
+      seen.add(id);
+      ids.push(id);
+    }
+    return ids;
+  };
+  const garments = readIds(record.garments);
+  if (garments === null) return null;
+  const garmentsOff = readIds(record.garments_off);
+  if (garmentsOff === null) return null;
+  return {
+    appearance_id: record.appearance_id.trim(),
+    garments,
+    garments_off: garmentsOff
+  };
+}
 function isStageEventType(value) {
   return typeof value === "string" && STAGE_EVENT_TYPES.includes(value);
 }
@@ -72,6 +112,128 @@ function fromEngineEvent(type, payload, t) {
   }
   return event;
 }
+
+// src/blink.ts
+var BLINK_CLOSE_MS = 80;
+var BLINK_HOLD_MS = 70;
+var BLINK_OPEN_MS = 170;
+var BLINK_DURATION_MS = BLINK_CLOSE_MS + BLINK_HOLD_MS + BLINK_OPEN_MS;
+var BLINK_FIRST_MIN_MS = 1500;
+var BLINK_FIRST_MAX_MS = 4e3;
+var BLINK_INTERVAL_MIN_MS = 2500;
+var BLINK_INTERVAL_MAX_MS = 6e3;
+var BLINK_DOUBLE_PROBABILITY = 0.12;
+var BLINK_DOUBLE_GAP_MIN_MS = 280;
+var BLINK_DOUBLE_GAP_MAX_MS = 420;
+var BlinkScheduler = class {
+  random;
+  enabled;
+  /** Scheduler time in ms (advanced only by `update` while active). */
+  nowMs = 0;
+  /** Next scheduled blink start (ms), or null while disabled. */
+  nextBlinkAtMs = null;
+  /** Start of the blink currently being rendered, or null. */
+  activeStartMs = null;
+  /** The next scheduled blink is the second blink of a double blink. */
+  secondOfDouble = false;
+  constructor(options = {}) {
+    this.random = typeof options.random === "function" ? options.random : () => Math.random();
+    this.enabled = options.enabled !== false;
+    if (this.enabled) this.nextBlinkAtMs = this.sampleFirstDelay();
+  }
+  /**
+   * Advance by `dtMs`. Returns the blink weight at the end of the step and
+   * whether a blink starts in this step. While disabled, paused or hidden no
+   * time advances and nothing fires.
+   */
+  update(dtMs, options = {}) {
+    if (!this.enabled || options.paused === true || options.hidden === true) {
+      return { weight: 0, trigger: false, triggerAt: null };
+    }
+    const dt = typeof dtMs === "number" && Number.isFinite(dtMs) ? Math.max(0, dtMs) : 0;
+    this.nowMs += dt;
+    let trigger = false;
+    let triggerAt = null;
+    if (this.nextBlinkAtMs !== null && this.nowMs >= this.nextBlinkAtMs) {
+      let startAt = this.nextBlinkAtMs;
+      if (this.nowMs - startAt > BLINK_INTERVAL_MAX_MS) {
+        startAt = this.nowMs;
+      }
+      this.activeStartMs = startAt;
+      trigger = true;
+      triggerAt = startAt;
+      if (this.secondOfDouble) {
+        this.secondOfDouble = false;
+        this.nextBlinkAtMs = startAt + this.sampleInterval();
+      } else if (this.random01() < BLINK_DOUBLE_PROBABILITY) {
+        this.secondOfDouble = true;
+        this.nextBlinkAtMs = startAt + this.sampleDoubleGap();
+      } else {
+        this.nextBlinkAtMs = startAt + this.sampleInterval();
+      }
+    }
+    return { weight: this.weightAt(this.nowMs), trigger, triggerAt };
+  }
+  /** Turn the scheduler on or off. Disabling stops it at once (no blink). */
+  setEnabled(enabled) {
+    const next = enabled === true;
+    if (next === this.enabled) return;
+    this.enabled = next;
+    this.activeStartMs = null;
+    this.secondOfDouble = false;
+    if (next) {
+      this.nextBlinkAtMs = this.nowMs + this.sampleInterval();
+    } else {
+      this.nextBlinkAtMs = null;
+    }
+  }
+  /** Is the scheduler enabled? */
+  isEnabled() {
+    return this.enabled;
+  }
+  /** Scheduler time in ms (for diagnostics/tests). */
+  getTimeMs() {
+    return this.nowMs;
+  }
+  /** Weight at the current scheduler time (0 when no blink is running). */
+  getWeight() {
+    return this.weightAt(this.nowMs);
+  }
+  weightAt(timeMs) {
+    if (this.activeStartMs === null) return 0;
+    const elapsed = timeMs - this.activeStartMs;
+    if (elapsed >= BLINK_DURATION_MS) {
+      this.activeStartMs = null;
+      return 0;
+    }
+    if (elapsed < 0) return 0;
+    if (elapsed < BLINK_CLOSE_MS) return elapsed / BLINK_CLOSE_MS;
+    if (elapsed < BLINK_CLOSE_MS + BLINK_HOLD_MS) return 1;
+    const open = elapsed - (BLINK_CLOSE_MS + BLINK_HOLD_MS);
+    return Math.max(0, 1 - open / BLINK_OPEN_MS);
+  }
+  random01() {
+    let sample = 0;
+    try {
+      sample = this.random();
+    } catch {
+      sample = 0;
+    }
+    if (typeof sample !== "number" || !Number.isFinite(sample)) sample = 0;
+    if (sample < 0) return 0;
+    if (sample > 1) return 1;
+    return sample;
+  }
+  sampleFirstDelay() {
+    return BLINK_FIRST_MIN_MS + this.random01() * (BLINK_FIRST_MAX_MS - BLINK_FIRST_MIN_MS);
+  }
+  sampleInterval() {
+    return BLINK_INTERVAL_MIN_MS + this.random01() * (BLINK_INTERVAL_MAX_MS - BLINK_INTERVAL_MIN_MS);
+  }
+  sampleDoubleGap() {
+    return BLINK_DOUBLE_GAP_MIN_MS + this.random01() * (BLINK_DOUBLE_GAP_MAX_MS - BLINK_DOUBLE_GAP_MIN_MS);
+  }
+};
 
 // src/document.ts
 function isRecord(value) {
@@ -123,6 +285,14 @@ function parseAppearanceDocument(value) {
       garments.push(garment);
     }
   }
+  const garmentsOff = [];
+  if (decoded.garments_off !== void 0 && decoded.garments_off !== null) {
+    if (!Array.isArray(decoded.garments_off)) return null;
+    for (const garment of decoded.garments_off) {
+      if (!isResolvedLook(garment)) return null;
+      garmentsOff.push(garment);
+    }
+  }
   const stateRaw = decoded.state;
   if (stateRaw !== void 0 && stateRaw !== null && typeof stateRaw !== "string") return null;
   const state = typeof stateRaw === "string" && stateRaw.trim() !== "" ? stateRaw : null;
@@ -137,6 +307,7 @@ function parseAppearanceDocument(value) {
     look,
     body,
     garments,
+    garments_off: garmentsOff,
     state
   };
 }
@@ -964,6 +1135,20 @@ function reduce(state, event) {
     }
     case STAGE_LOCAL_EVENT_TYPE.VIEW_CHANGE:
       return applyViewChange(state, event.payload, at);
+    case STAGE_LOCAL_EVENT_TYPE.SET_GARMENTS: {
+      const action = parseSetGarmentsPayload(event.payload);
+      if (!action) {
+        return warn(state, "unhandled_event", "setGarments without a valid payload", at);
+      }
+      return { ...state, lastEventAt: at };
+    }
+    case STAGE_LOCAL_EVENT_TYPE.SET_BLINK: {
+      const action = parseSetBlinkPayload(event.payload);
+      if (!action) {
+        return warn(state, "unhandled_event", "setBlink without a valid payload", at);
+      }
+      return { ...state, lastEventAt: at };
+    }
     default: {
       return state;
     }
@@ -1646,6 +1831,8 @@ function channelOf(envelope) {
       case STAGE_LOCAL_EVENT_TYPE.HOST_VISEME:
         return BRIDGE_CHANNEL.VISEME;
       case "APPEARANCE_UPDATE":
+      case STAGE_LOCAL_EVENT_TYPE.SET_GARMENTS:
+      case STAGE_LOCAL_EVENT_TYPE.SET_BLINK:
         return BRIDGE_CHANNEL.APPEARANCE;
       case "AI_EXPRESSION_UPDATE":
       case "EXPRESSION_SET":
@@ -2027,6 +2214,7 @@ async function createStage(options) {
   let trackedSpeaking = state.speaking.active;
   let trackedExpressionKey = state.expression.key;
   let currentVariant = variant;
+  let blinkEnabled = true;
   let adapter = factory({
     target: options.canvas,
     transitionMs,
@@ -2034,12 +2222,16 @@ async function createStage(options) {
     options: options.adapterOptions
   });
   let mountTarget = options.canvas;
-  const createAdapter = (nextFactory) => nextFactory({
-    target: mountTarget,
-    transitionMs,
-    now: clock,
-    options: options.adapterOptions
-  });
+  const createAdapter = (nextFactory) => {
+    const created = nextFactory({
+      target: mountTarget,
+      transitionMs,
+      now: clock,
+      options: options.adapterOptions
+    });
+    if (!blinkEnabled) created.setBlink?.({ enabled: false });
+    return created;
+  };
   const scheduler = options.scheduler ?? defaultFrameScheduler();
   const emit = (event) => {
     if (destroyed) {
@@ -2183,6 +2375,17 @@ async function createStage(options) {
           const hint = event.payload?.durationMs;
           lastViewDuration = typeof hint === "number" && Number.isFinite(hint) ? Math.max(0, hint) : void 0;
           next = reduce(next, resolveQueuedViewEvent(event));
+        } else if (event.type === STAGE_LOCAL_EVENT_TYPE.SET_GARMENTS) {
+          const action = parseSetGarmentsPayload(event.payload);
+          next = reduce(next, event);
+          if (action) adapter?.setGarments?.(action);
+        } else if (event.type === STAGE_LOCAL_EVENT_TYPE.SET_BLINK) {
+          const action = parseSetBlinkPayload(event.payload);
+          next = reduce(next, event);
+          if (action) {
+            blinkEnabled = action.enabled;
+            adapter?.setBlink?.(action);
+          }
         } else {
           next = reduce(next, event);
         }
@@ -2379,6 +2582,20 @@ async function createStage(options) {
       }
       return copy;
     },
+    setGarments: (action) => {
+      emit({
+        type: STAGE_LOCAL_EVENT_TYPE.SET_GARMENTS,
+        payload: action,
+        t: clock()
+      });
+    },
+    setBlink: (action) => {
+      emit({
+        type: STAGE_LOCAL_EVENT_TYPE.SET_BLINK,
+        payload: action,
+        t: clock()
+      });
+    },
     destroy: () => {
       if (destroyed) return;
       destroyed = true;
@@ -2482,9 +2699,21 @@ function capabilityFlagsForMode(mode) {
   return CAPABILITY_FLAGS.filter((flag) => flag.modes.includes(mode));
 }
 
+exports.BLINK_CLOSE_MS = BLINK_CLOSE_MS;
+exports.BLINK_DOUBLE_GAP_MAX_MS = BLINK_DOUBLE_GAP_MAX_MS;
+exports.BLINK_DOUBLE_GAP_MIN_MS = BLINK_DOUBLE_GAP_MIN_MS;
+exports.BLINK_DOUBLE_PROBABILITY = BLINK_DOUBLE_PROBABILITY;
+exports.BLINK_DURATION_MS = BLINK_DURATION_MS;
+exports.BLINK_FIRST_MAX_MS = BLINK_FIRST_MAX_MS;
+exports.BLINK_FIRST_MIN_MS = BLINK_FIRST_MIN_MS;
+exports.BLINK_HOLD_MS = BLINK_HOLD_MS;
+exports.BLINK_INTERVAL_MAX_MS = BLINK_INTERVAL_MAX_MS;
+exports.BLINK_INTERVAL_MIN_MS = BLINK_INTERVAL_MIN_MS;
+exports.BLINK_OPEN_MS = BLINK_OPEN_MS;
 exports.BRIDGE_CHANNEL = BRIDGE_CHANNEL;
 exports.BRIDGE_ENVELOPE_VERSION = BRIDGE_ENVELOPE_VERSION;
 exports.BRIDGE_MESSAGE_TYPE = BRIDGE_MESSAGE_TYPE;
+exports.BlinkScheduler = BlinkScheduler;
 exports.CANONICAL_VISEMES = CANONICAL_VISEMES;
 exports.CAPABILITY_FLAGS = CAPABILITY_FLAGS;
 exports.CAPABILITY_FLAG_IDS = CAPABILITY_FLAG_IDS;
@@ -2565,6 +2794,8 @@ exports.panViewBy = panViewBy;
 exports.parseAppearanceDocument = parseAppearanceDocument;
 exports.parseKeyList = parseKeyList;
 exports.parsePluginKey = parsePluginKey;
+exports.parseSetBlinkPayload = parseSetBlinkPayload;
+exports.parseSetGarmentsPayload = parseSetGarmentsPayload;
 exports.parseViewPreset = parseViewPreset;
 exports.parseViewPresets = parseViewPresets;
 exports.pinchView = pinchView;

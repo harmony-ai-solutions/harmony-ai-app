@@ -1,6 +1,6 @@
-import { c as StageMountTarget, A as AppearanceManifest, S as StageAdapter, b as AdapterCreateOptions, a as AppearanceDocument, T as TransitionOptions, R as RegisterAdapterOptions } from '../../adapter-BkiWQFc-.cjs';
-export { D as DuplicateAdapterError } from '../../adapter-BkiWQFc-.cjs';
-import { V as Viseme, A as AvatarStageState, b as ViewTarget, c as ViewApplyOptions, d as ViewApplyResult } from '../../reducer-DmikwxcO.cjs';
+import { c as StageMountTarget, A as AppearanceManifest, S as StageAdapter, b as AdapterCreateOptions, a as AppearanceDocument, T as TransitionOptions, R as RegisterAdapterOptions } from '../../adapter-DxPQH29d.cjs';
+export { D as DuplicateAdapterError } from '../../adapter-DxPQH29d.cjs';
+import { V as Viseme, A as AvatarStageState, S as SetBlinkPayload, b as ViewTarget, c as ViewApplyOptions, d as ViewApplyResult, g as SetGarmentsPayload } from '../../reducer-DHVT-vRF.cjs';
 
 /**
  * The VRM runtime seam: three.js + `@pixiv/three-vrm` loading and the minimal
@@ -266,14 +266,18 @@ interface VrmManifest {
 /** The parsed appearance for the VRM adapter: a document or a single look. */
 interface ParsedVrmAppearance {
     form: "r" | "s" | "b";
+    /** The appearance binding id, when the document carried one. */
+    appearanceId: string | null;
     stance: string;
     state: string | null;
     /** The look (forms R/S); null in form B. */
     look: VrmManifest | null;
     /** The base body (form B); null in forms R/S. */
     body: VrmManifest | null;
-    /** The garments (form B), in document order. */
+    /** The garments that are on (form B), in document order. */
     garments: VrmManifest[];
+    /** The garments that are off (form B), in document order. */
+    garmentsOff: VrmManifest[];
     issues: VrmManifestIssue[];
 }
 /** Options for `parseVrmManifest`. */
@@ -329,8 +333,10 @@ declare function parseVrmAppearanceManifest(manifest: AppearanceManifest): VrmMa
  *     (`joy`, `sadness`, …) resolve through `VRM_EMOTION_ALIASES` after
  *     `expression_map` and before the plain preset name. Written in `update()`,
  *     scaled by the mouth-wins factor.
- *   - **Blink** — `setValue('blink', w)`, written in `update()`; skipped when
- *     the model has no `blink` expression.
+ *   - **Blink** — `setValue('blink', w)`, written in `update()`; the timing
+ *     comes from the shared `BlinkScheduler` (`src/blink.ts`, 0.6.0): close
+ *     80 ms, hold 70 ms, open 170 ms, varied intervals and occasional double
+ *     blinks; skipped when the model has no `blink` expression.
  *   - **Mouth (viseme channel)** — only the five VRM 1.0 viseme presets
  *     (`aa`, `ih`, `ou`, `ee`, `oh`) and a manifest `viseme_map` target are
  *     ever written. `sil` with no manifest mapping is silence (all viseme
@@ -424,7 +430,6 @@ declare class VrmMotionRig {
     private readonly expressionManager;
     private readonly expressionMap;
     private readonly visemeMap;
-    private readonly random;
     private readonly tracks;
     private readonly hasRestPose;
     private readonly emotionNames;
@@ -437,6 +442,7 @@ declare class VrmMotionRig {
     private readonly visemeCurrent;
     private readonly visemeIndex;
     private readonly hasBlink;
+    private readonly blinkScheduler;
     private readonly envelopeOptions;
     private elapsedSeconds;
     private lastDtMs;
@@ -444,8 +450,6 @@ declare class VrmMotionRig {
     private expressionKey;
     private activeExpressionPreset;
     private expressionCrossfadeMs;
-    private blinkStartAt;
-    private nextBlinkAt;
     private blinkWeight;
     constructor(vrm: VrmLike | null | undefined, options?: VrmMotionOptions);
     /**
@@ -454,6 +458,11 @@ declare class VrmMotionRig {
      * and advance/write the blink weight. Never writes a viseme preset.
      */
     update(dtMs: number): void;
+    /**
+     * Turn the shared blink scheduler on or off (0.6.0). Disabling stops the
+     * schedule at once and leaves the face as it is (no blink weight).
+     */
+    setBlinkEnabled(enabled: boolean): void;
     /**
      * Pose channel: blend toward the preset for `key` within `crossfadeMs`
      * (`<= 0` snaps). The preset is `expression_map[key]` when it names an
@@ -489,7 +498,6 @@ declare class VrmMotionRig {
     private resolveExpressionTarget;
     private resolveVisemeTarget;
     private updateBlink;
-    private sampleBlinkDelay;
     private applyExpressionAndBlink;
 }
 
@@ -587,8 +595,12 @@ interface VrmAdapterDiagnostics {
     libraryItemId: string | null;
     /** Form S state applied (null for form R/B or a null state). */
     state: string | null;
-    /** Garment library item ids currently attached (form B), in order. */
+    /** Garment library item ids attached (form B), on and off, in order. */
     garmentIds: string[];
+    /** Garment library item ids currently on (visible) in form B, in order. */
+    garmentsOn: string[];
+    /** Garment library item ids currently off (attached but hidden) in form B, in order. */
+    garmentsOff: string[];
     /** Node names hidden by the current form S state or garment `hides`. */
     hiddenNodes: string[];
     /** Warnings logged since construction (armature mismatch, unknown state, missing node). */
@@ -611,6 +623,8 @@ declare class VrmAdapter implements StageAdapter {
     private readonly transitionMs;
     /** The last crossfade budget passed to `transition()` (initially the stage budget). */
     private lastCrossfadeMs;
+    /** Blink switch (0.6.0): default on; applied to every rig the adapter creates. */
+    private blinkEnabled;
     private session;
     private viewport;
     private mounted;
@@ -630,6 +644,12 @@ declare class VrmAdapter implements StageAdapter {
     /** Pose channel: blend the rig toward the state's expression key. */
     transition(state: AvatarStageState, options: TransitionOptions): void;
     /**
+     * Blink switch (0.6.0): turns the shared blink scheduler on or off. Off stops
+     * the scheduler at once and leaves the face as it is (no blink weight).
+     * Expression, visemes, stance and idle are untouched.
+     */
+    setBlink(action: SetBlinkPayload): void;
+    /**
      * The view transform belongs to the VRM renderer work (phase 7-1): the
      * adapter reports `unsupported` instead of throwing, like the sheet adapter.
      */
@@ -642,6 +662,16 @@ declare class VrmAdapter implements StageAdapter {
      * garment was removed.
      */
     removeGarment(garmentId: string): boolean;
+    /**
+     * Switch garments of the mounted form B outfit without a remount (0.5.0):
+     * a loaded garment becomes visible when its id is in `garments` and hidden
+     * otherwise, the hidden nodes are recomputed from the on garments' `hides`
+     * alone, and the off garments' own meshes are hidden (the off garments stay
+     * attached to the body skeleton). Unknown ids and an action for a different
+     * appearance are ignored with a warning; forms R and S are a no-op.
+     * Expression, visemes, blink and idle motion are never touched.
+     */
+    setGarments(action: SetGarmentsPayload): void;
     /** The root node of the currently loaded model (null before the first load). */
     getSceneRoot(): VrmNodeLike | null;
     /** Diagnostics for tests and host debug panels. */
@@ -751,6 +781,12 @@ interface HidesResult {
  * names. Names that match no node are returned in `missing`.
  */
 declare function applyHides(roots: readonly VrmNodeLike[], hides: Iterable<string>): HidesResult;
+/**
+ * Show or hide a whole garment subtree. Off garments stay attached to the body
+ * skeleton but every node in their subtree is hidden; turning a garment back on
+ * re-evaluates visibility through `applyHides`.
+ */
+declare function setGarmentVisible(garmentRoot: VrmNodeLike, visible: boolean): void;
 /** Result of attaching one garment to the body. */
 interface GarmentAttachResult {
     /** Skinned meshes found in the garment. */
@@ -775,4 +811,4 @@ declare function attachGarment(bodyRoot: VrmNodeLike, garmentRoot: VrmNodeLike, 
 /** Detach a garment root from the body root (used when a garment is removed). */
 declare function detachGarment(bodyRoot: VrmNodeLike, garmentRoot: VrmNodeLike): boolean;
 
-export { ARMATURE_HEIGHT_TOLERANCE_M, ARMATURE_SCALE_TOLERANCE, type ArmatureComparison, type ArmatureSignature, type GarmentAttachResult, type HidesResult, type LoadedVrmModel, type OutfitState, type ParseVrmManifestOptions, type ParsedVrmAppearance, VRM_EMOTION_ALIASES, VRM_EMOTION_PRESETS, VRM_IDLE_MOTION, VRM_REST_POSE, VRM_VARIANT, type VisibilityResult, VrmAdapter, type VrmAdapterDiagnostics, VrmAdapterError, type VrmAdapterErrorCode, type VrmAdapterOptions, type VrmAdapterStatus, type VrmBoneLike, type VrmBoneNodeLike, type VrmBytesFetch, type VrmExpressionManagerLike, type VrmHumanoidLike, type VrmIdleMotionEntry, type VrmLike, type VrmLog, type VrmManifest, type VrmManifestIssue, type VrmManifestIssueCode, type VrmModelFormat, type VrmModelLoader, type VrmModelSource, type VrmMotionDiagnostics, type VrmMotionOptions, VrmMotionRig, type VrmNodeLike, type VrmRestPoseEntry, type VrmRotationAxis, VrmRuntimeLoadError, type VrmSkeletonLike, type VrmViewport, type VrmViewportFactory, applyHides, applyOutfitState, attachGarment, compareArmatures, createVrmAdapter, defaultVrmModelLoader, defaultVrmViewportFactory, detachGarment, findSkeleton, fitsBodyArmature, loadVrmModel, parseArmatureSignature, parseVrmAppearance, parseVrmAppearanceManifest, parseVrmManifest, registerVrmAdapter, vrmAppearanceRefusal, walkNodes };
+export { ARMATURE_HEIGHT_TOLERANCE_M, ARMATURE_SCALE_TOLERANCE, type ArmatureComparison, type ArmatureSignature, type GarmentAttachResult, type HidesResult, type LoadedVrmModel, type OutfitState, type ParseVrmManifestOptions, type ParsedVrmAppearance, VRM_EMOTION_ALIASES, VRM_EMOTION_PRESETS, VRM_IDLE_MOTION, VRM_REST_POSE, VRM_VARIANT, type VisibilityResult, VrmAdapter, type VrmAdapterDiagnostics, VrmAdapterError, type VrmAdapterErrorCode, type VrmAdapterOptions, type VrmAdapterStatus, type VrmBoneLike, type VrmBoneNodeLike, type VrmBytesFetch, type VrmExpressionManagerLike, type VrmHumanoidLike, type VrmIdleMotionEntry, type VrmLike, type VrmLog, type VrmManifest, type VrmManifestIssue, type VrmManifestIssueCode, type VrmModelFormat, type VrmModelLoader, type VrmModelSource, type VrmMotionDiagnostics, type VrmMotionOptions, VrmMotionRig, type VrmNodeLike, type VrmRestPoseEntry, type VrmRotationAxis, VrmRuntimeLoadError, type VrmSkeletonLike, type VrmViewport, type VrmViewportFactory, applyHides, applyOutfitState, attachGarment, compareArmatures, createVrmAdapter, defaultVrmModelLoader, defaultVrmViewportFactory, detachGarment, findSkeleton, fitsBodyArmature, loadVrmModel, parseArmatureSignature, parseVrmAppearance, parseVrmAppearanceManifest, parseVrmManifest, registerVrmAdapter, setGarmentVisible, vrmAppearanceRefusal, walkNodes };

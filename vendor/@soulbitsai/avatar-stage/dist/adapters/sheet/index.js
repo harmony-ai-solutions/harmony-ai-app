@@ -1,5 +1,5 @@
 import { resolveViewPresets, matchAvailableKey, splitCompoundKey } from '../../chunk-QGXB5WR5.js';
-import { hasAdapter, registerAdapter, TRANSITION_BUDGET_RANGE, DuplicateAdapterError } from '../../chunk-2GMQCIJ2.js';
+import { hasAdapter, registerAdapter, TRANSITION_BUDGET_RANGE, DuplicateAdapterError } from '../../chunk-LD55T7LT.js';
 
 // src/adapters/sheet/manifest.ts
 var SHEET_VARIANT = "sheet";

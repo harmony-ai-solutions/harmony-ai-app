@@ -245,13 +245,18 @@ describe('preferences persistence', () => {
   it('round-trips through the storage key', async () => {
     const storage = makeStorage();
     await persistAvatarPreferences(
-      { modeByEntity: { 'ent-1': 'fullscreen', bad: 'nope' as never }, avatarsOff: true },
+      {
+        modeByEntity: { 'ent-1': 'fullscreen', bad: 'nope' as never },
+        avatarsOff: true,
+        blinkEnabled: false,
+      },
       storage,
     );
     expect(storage.map.has(AVATAR_STAGE_STORAGE_KEY)).toBe(true);
     await expect(loadAvatarPreferences(storage)).resolves.toEqual({
       modeByEntity: { 'ent-1': 'fullscreen' },
       avatarsOff: true,
+      blinkEnabled: false,
     });
   });
 
@@ -260,10 +265,11 @@ describe('preferences persistence', () => {
     await expect(loadAvatarPreferences(storage)).resolves.toEqual({
       modeByEntity: {},
       avatarsOff: false,
+      blinkEnabled: true,
     });
   });
 
-  it('hydrates the store once and persists setMode/setAvatarsOff through it', async () => {
+  it('hydrates the store once and persists setMode/setAvatarsOff/setBlinkEnabled through it', async () => {
     const storage = makeStorage({
       [AVATAR_STAGE_STORAGE_KEY]: JSON.stringify({
         modeByEntity: { 'ent-1': 'side-by-side' },
@@ -274,13 +280,43 @@ describe('preferences persistence', () => {
     await hydrateAvatarStageStore();
     expect(store.getState().hydrated).toBe(true);
     expect(store.getState().modeByEntity['ent-1']).toBe('side-by-side');
+    // Older stored preferences without the blink field default to blinking on.
+    expect(store.getState().blinkEnabled).toBe(true);
 
     expect(store.setMode('ent-1', 'fullscreen')).toBe(true);
     expect(store.setMode('ent-1', 'nonsense' as never)).toBe(false);
     store.setAvatarsOff(true);
+    store.setBlinkEnabled(false);
 
     const parsed = JSON.parse(storage.map.get(AVATAR_STAGE_STORAGE_KEY) ?? '{}');
-    expect(parsed).toEqual({ modeByEntity: { 'ent-1': 'fullscreen' }, avatarsOff: true });
+    expect(parsed).toEqual({
+      modeByEntity: { 'ent-1': 'fullscreen' },
+      avatarsOff: true,
+      blinkEnabled: false,
+    });
+  });
+
+  it('broadcasts the blink change to every live stage without re-seeding', () => {
+    const first = fakeHandle();
+    const second = fakeHandle();
+    store.registerStageHandle('ent-1', first);
+    store.registerStageHandle('ent-2', second);
+
+    store.setBlinkEnabled(false);
+    expect(store.getState().blinkEnabled).toBe(false);
+    expect(first.dispatched).toEqual([{ type: 'setBlink', payload: { enabled: false } }]);
+    expect(second.dispatched).toEqual([{ type: 'setBlink', payload: { enabled: false } }]);
+    expect(first.destroyed).toBe(false);
+    expect(second.destroyed).toBe(false);
+
+    // Setting the same value again does not re-send.
+    store.setBlinkEnabled(false);
+    expect(first.dispatched).toHaveLength(1);
+    expect(second.dispatched).toHaveLength(1);
+
+    store.setBlinkEnabled(true);
+    expect(first.dispatched[1]).toEqual({ type: 'setBlink', payload: { enabled: true } });
+    expect(second.dispatched[1]).toEqual({ type: 'setBlink', payload: { enabled: true } });
   });
 
   it('avatarsOff does NOT rewrite the stored per-entity preference', () => {
@@ -434,6 +470,48 @@ describe('stage handle registry + dispatch queue', () => {
     expect(store.getStageHandle('ent-1')).toBe(second);
     store.unregisterStageHandle('ent-1');
     expect(store.hasStageHandle('ent-1')).toBe(false);
+  });
+
+  it('forwards setGarments only when the switched binding is the mounted one', () => {
+    const snapshot = emptySnapshot('ent-1', 1);
+    const active = snapshot.available_appearances[0];
+    store.setEntityAvatarState(
+      'ent-1',
+      normalizeAvatarStateSnapshot(
+        { ...snapshot, active_appearance: active },
+        'ent-1',
+      ),
+    );
+    const handle = fakeHandle();
+    store.registerStageHandle('ent-1', handle);
+    const action = {
+      appearance_id: 'avap-0',
+      garments: ['gar-1'],
+      garments_off: ['gar-2'],
+    };
+
+    expect(store.sendStageGarments('ent-1', action)).toBe(true);
+    expect(handle.dispatched).toEqual([
+      { type: 'setGarments', payload: action },
+    ]);
+
+    expect(
+      store.sendStageGarments('ent-1', {
+        ...action,
+        appearance_id: 'avap-2',
+      }),
+    ).toBe(false);
+    expect(handle.dispatched).toHaveLength(1);
+  });
+
+  it('does not send setGarments when no stage handle is mounted', () => {
+    expect(
+      store.sendStageGarments('ent-1', {
+        appearance_id: 'avap-0',
+        garments: [],
+        garments_off: [],
+      }),
+    ).toBe(false);
   });
 
   it('reset destroys every registered handle', () => {

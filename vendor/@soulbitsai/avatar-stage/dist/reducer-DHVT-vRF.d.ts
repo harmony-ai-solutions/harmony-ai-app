@@ -389,6 +389,10 @@ declare const STAGE_LOCAL_EVENT_TYPE: {
     readonly HOST_PLAYBACK: "host/playback";
     /** Stage-local view selection: named preset / explicit geometry / gesture (0.2.0). */
     readonly VIEW_CHANGE: "view_change";
+    /** Host garment switch on the mounted form B outfit, without a remount (0.5.0). */
+    readonly SET_GARMENTS: "setGarments";
+    /** Host blink switch: enables or disables the stage blink scheduler (0.6.0). */
+    readonly SET_BLINK: "setBlink";
 };
 type StageLocalEventType = (typeof STAGE_LOCAL_EVENT_TYPE)[keyof typeof STAGE_LOCAL_EVENT_TYPE];
 /** `cognition.ActiveDyad` (one active Plutchik dyad). */
@@ -692,11 +696,57 @@ interface ViewChangeEvent extends StageEventBase {
     type: "view_change";
     payload?: ViewChangePayload;
 }
+/**
+ * The host garment switch action (0.5.0): which garments of the mounted form B
+ * outfit are on and which are off, by library item id, for one appearance.
+ *
+ * The stage validates it, warns on a malformed action, and hands it to the
+ * mounted adapter without remounting anything. Forms R and S ignore it. An
+ * `appearance_id` that is not the mounted appearance is ignored with a warning
+ * (the host re-seeds in that case); ids that belong to no loaded garment are
+ * ignored with a warning.
+ */
+interface SetGarmentsPayload {
+    /** Appearance binding id the switch targets. */
+    appearance_id: string;
+    /** Library item ids of the garments that are on. */
+    garments: string[];
+    /** Library item ids of the garments that are off. */
+    garments_off: string[];
+}
+/** `setGarments` (host, stage-local): switch garments without a remount. */
+interface SetGarmentsEvent extends StageEventBase {
+    type: "setGarments";
+    payload: SetGarmentsPayload;
+}
+/**
+ * The host blink switch (0.6.0): `{ enabled: boolean }`, default enabled.
+ * Disabled stops the blink scheduler at once and leaves the face as it is;
+ * expression, visemes, stance and idle are untouched; no remount.
+ */
+interface SetBlinkPayload {
+    enabled: boolean;
+}
+/** `setBlink` (host, stage-local): turn the stage blink scheduler on or off. */
+interface SetBlinkEvent extends StageEventBase {
+    type: "setBlink";
+    payload: SetBlinkPayload;
+}
 /** Every event the stage reducer consumes or the stage emits toward the engine. */
-type StageEvent = AiExpressionUpdateEvent | AppearanceUpdateEvent | ExpressionSetEvent | EntityUtteranceEvent | EntityUtteranceEditEvent | SttSpeechEvent | TypingIndicatorEvent | AvatarRequestCapabilitiesEvent | AvatarRegisterEvent | AvatarPresenceRejectedEvent | SnapshotEvent | HostVisemeEvent | HostPlaybackEvent | ViewChangeEvent;
+type StageEvent = AiExpressionUpdateEvent | AppearanceUpdateEvent | ExpressionSetEvent | EntityUtteranceEvent | EntityUtteranceEditEvent | SttSpeechEvent | TypingIndicatorEvent | AvatarRequestCapabilitiesEvent | AvatarRegisterEvent | AvatarPresenceRejectedEvent | SnapshotEvent | HostVisemeEvent | HostPlaybackEvent | ViewChangeEvent | SetGarmentsEvent | SetBlinkEvent;
 type StageEventType = StageEvent["type"];
 /** All event type strings the stage understands (engine + stage-local). */
 declare const STAGE_EVENT_TYPES: readonly StageEventType[];
+/** Validate a `setBlink` action payload: `{ enabled: boolean }`, else `null`. */
+declare function parseSetBlinkPayload(value: unknown): SetBlinkPayload | null;
+/**
+ * Validate and normalize a `setGarments` action payload. Returns `null` when
+ * the value is not an object, `appearance_id` is not a non-empty string, or
+ * `garments` / `garments_off` is not an array of strings; empty arrays are
+ * allowed. Ids are trimmed, empty ids skipped and duplicates collapsed while
+ * keeping order.
+ */
+declare function parseSetGarmentsPayload(value: unknown): SetGarmentsPayload | null;
 /** Narrowing helper: is this string one of the stage's event types? */
 declare function isStageEventType(value: unknown): value is StageEventType;
 /**
@@ -981,4 +1031,4 @@ declare function reduceAll(state: AvatarStageState, events: readonly StageEvent[
  */
 declare function applySnapshot(state: AvatarStageState, snapshot: AvatarStateSnapshot | undefined | null, at: number | null): AvatarStageState;
 
-export { type SnapshotEvent as $, type AvatarStageState as A, BRIDGE_ENVELOPE_VERSION as B, CANONICAL_VISEMES as C, type EntityUtteranceEditEvent as D, ENGINE_EVENT_TYPE as E, type EntityUtteranceEvent as F, type EnvelopeOptions as G, type ExpressionSetEvent as H, type ExpressionSetPayload as I, type ExpressionSetRef as J, type HostPlaybackEvent as K, type HostVisemeEvent as L, type InitialStateOptions as M, type MouthCompositeHooks as N, type MouthFrame as O, type MouthWriteGuard as P, NEUTRAL_EXPRESSION_KEY as Q, type PresenceRejectedPayload as R, type StageEvent as S, type PresenceSummary as T, type RegisterEntryPayload as U, type Viseme as V, type RegisterPayload as W, type RequestCapabilitiesPayload as X, type RmsOptions as Y, STAGE_EVENT_TYPES as Z, STAGE_LOCAL_EVENT_TYPE as _, type ViewPresets as a, selectAutoView as a$, type StageAppearanceState as a0, type StageEventBase as a1, type StageEventType as a2, type StageExpressionState as a3, type StageLocalEventType as a4, type StageSpeakingState as a5, type StageState as a6, type StageViewState as a7, type StageVocabulary as a8, type StageWarningCode as a9, clampViewPreset as aA, cloneViewPreset as aB, compositeVisemesLast as aC, createInitialState as aD, createMouthWriteGuard as aE, easeInOutCubic as aF, envelopeFromLevels as aG, envelopeStep as aH, fitContentSize as aI, fromEngineEvent as aJ, isStageEvent as aK, isStageEventType as aL, isViseme as aM, lerpViewPreset as aN, normalizeViseme as aO, panViewBy as aP, parseKeyList as aQ, parseViewPreset as aR, parseViewPresets as aS, pinchView as aT, reduce as aU, reduceAll as aV, resolveViewPresets as aW, resolveViewTarget as aX, rmsAmplitude as aY, sampleViewTransition as aZ, screenToViewPoint as a_, type SttSpeechEvent as aa, type TopEmotionEntry as ab, type TypingIndicatorEvent as ac, type TypingIndicatorPayload as ad, type UtterancePayload as ae, VIEW_BODY_NAME as af, VIEW_DEFAULTS as ag, VIEW_FACE_NAME as ah, VIEW_HOLD_MS as ai, VIEW_SCALE_LIMITS as aj, VIEW_TRANSITION_MS as ak, VISEME_ALIASES as al, VRM1_FALLBACK_OF_VISEME as am, VRM1_PRESET_OF_VISEME as an, VRM1_VISEME_PRESETS as ao, type ViewApplyErrorCode as ap, type ViewBox as aq, type ViewChangeEvent as ar, type ViewChangePayload as as, type ViewFitKind as at, type ViewPresetIssue as au, type ViewPresetParseResult as av, type ViewTransition as aw, VisemeOrderError as ax, type Vrm1VisemePreset as ay, applySnapshot as az, type ViewTarget as b, setViewCurrent as b0, startViewTransition as b1, stepViewTransition as b2, toVrm1Preset as b3, viewFitKind as b4, viewFrameForAlign as b5, viewPointToScreen as b6, viewPresetsEqual as b7, viewTransitionProgress as b8, viewsEqual as b9, type ViewApplyOptions as c, type ViewApplyResult as d, type ViewMetrics as e, type ViewPreset as f, type ViewSource as g, type StageWarning as h, type AutoZoomOptions as i, type AvatarStateSnapshot as j, type ActiveDyad as k, type AiExpressionUpdateEvent as l, type AppearancePreview as m, type AppearanceUpdateEvent as n, type AppearanceUpdatePayload as o, type AutoZoomDecision as p, type AutoZoomInput as q, type AutoZoomReason as r, type AvatarPresenceRejectedEvent as s, type AvatarRegisterEvent as t, type AvatarRequestCapabilitiesEvent as u, type CharacterAppearanceSync as v, type CharacterExpressionPayload as w, type EffectiveSet as x, type EffectiveSetEntry as y, type EngineEventType as z };
+export { STAGE_EVENT_TYPES as $, type AvatarStageState as A, BRIDGE_ENVELOPE_VERSION as B, CANONICAL_VISEMES as C, type EffectiveSetEntry as D, ENGINE_EVENT_TYPE as E, type EngineEventType as F, type EntityUtteranceEditEvent as G, type EntityUtteranceEvent as H, type EnvelopeOptions as I, type ExpressionSetEvent as J, type ExpressionSetPayload as K, type ExpressionSetRef as L, type HostPlaybackEvent as M, type HostVisemeEvent as N, type InitialStateOptions as O, type MouthCompositeHooks as P, type MouthFrame as Q, type MouthWriteGuard as R, type SetBlinkPayload as S, NEUTRAL_EXPRESSION_KEY as T, type PresenceRejectedPayload as U, type Viseme as V, type PresenceSummary as W, type RegisterEntryPayload as X, type RegisterPayload as Y, type RequestCapabilitiesPayload as Z, type RmsOptions as _, type ViewPresets as a, reduceAll as a$, STAGE_LOCAL_EVENT_TYPE as a0, type SetBlinkEvent as a1, type SetGarmentsEvent as a2, type SnapshotEvent as a3, type StageAppearanceState as a4, type StageEventBase as a5, type StageEventType as a6, type StageExpressionState as a7, type StageLocalEventType as a8, type StageSpeakingState as a9, type ViewTransition as aA, VisemeOrderError as aB, type Vrm1VisemePreset as aC, applySnapshot as aD, clampViewPreset as aE, cloneViewPreset as aF, compositeVisemesLast as aG, createInitialState as aH, createMouthWriteGuard as aI, easeInOutCubic as aJ, envelopeFromLevels as aK, envelopeStep as aL, fitContentSize as aM, fromEngineEvent as aN, isStageEvent as aO, isStageEventType as aP, isViseme as aQ, lerpViewPreset as aR, normalizeViseme as aS, panViewBy as aT, parseKeyList as aU, parseSetBlinkPayload as aV, parseSetGarmentsPayload as aW, parseViewPreset as aX, parseViewPresets as aY, pinchView as aZ, reduce as a_, type StageState as aa, type StageViewState as ab, type StageVocabulary as ac, type StageWarningCode as ad, type SttSpeechEvent as ae, type TopEmotionEntry as af, type TypingIndicatorEvent as ag, type TypingIndicatorPayload as ah, type UtterancePayload as ai, VIEW_BODY_NAME as aj, VIEW_DEFAULTS as ak, VIEW_FACE_NAME as al, VIEW_HOLD_MS as am, VIEW_SCALE_LIMITS as an, VIEW_TRANSITION_MS as ao, VISEME_ALIASES as ap, VRM1_FALLBACK_OF_VISEME as aq, VRM1_PRESET_OF_VISEME as ar, VRM1_VISEME_PRESETS as as, type ViewApplyErrorCode as at, type ViewBox as au, type ViewChangeEvent as av, type ViewChangePayload as aw, type ViewFitKind as ax, type ViewPresetIssue as ay, type ViewPresetParseResult as az, type ViewTarget as b, resolveViewPresets as b0, resolveViewTarget as b1, rmsAmplitude as b2, sampleViewTransition as b3, screenToViewPoint as b4, selectAutoView as b5, setViewCurrent as b6, startViewTransition as b7, stepViewTransition as b8, toVrm1Preset as b9, viewFitKind as ba, viewFrameForAlign as bb, viewPointToScreen as bc, viewPresetsEqual as bd, viewTransitionProgress as be, viewsEqual as bf, type ViewApplyOptions as c, type ViewApplyResult as d, type ViewMetrics as e, type ViewPreset as f, type SetGarmentsPayload as g, type StageEvent as h, type ViewSource as i, type StageWarning as j, type AutoZoomOptions as k, type AvatarStateSnapshot as l, type ActiveDyad as m, type AiExpressionUpdateEvent as n, type AppearancePreview as o, type AppearanceUpdateEvent as p, type AppearanceUpdatePayload as q, type AutoZoomDecision as r, type AutoZoomInput as s, type AutoZoomReason as t, type AvatarPresenceRejectedEvent as u, type AvatarRegisterEvent as v, type AvatarRequestCapabilitiesEvent as w, type CharacterAppearanceSync as x, type CharacterExpressionPayload as y, type EffectiveSet as z };

@@ -1,7 +1,7 @@
-import { parseAppearanceDocument, documentRenderRefusal, documentForm } from '../../chunk-VC5MP2ZC.js';
-import { VRM1_VISEME_PRESETS, envelopeStep, toVrm1Preset } from '../../chunk-VYEDY5FL.js';
-import { hasAdapter, registerAdapter, DuplicateAdapterError } from '../../chunk-2GMQCIJ2.js';
-export { DuplicateAdapterError } from '../../chunk-2GMQCIJ2.js';
+import { parseAppearanceDocument, documentRenderRefusal, documentForm } from '../../chunk-ULKUB5R4.js';
+import { parseSetBlinkPayload, parseSetGarmentsPayload, VRM1_VISEME_PRESETS, BlinkScheduler, envelopeStep, toVrm1Preset } from '../../chunk-OMMEBL3R.js';
+import { hasAdapter, registerAdapter, DuplicateAdapterError } from '../../chunk-LD55T7LT.js';
+export { DuplicateAdapterError } from '../../chunk-LD55T7LT.js';
 
 // src/adapters/vrm/garment.ts
 var ARMATURE_HEIGHT_TOLERANCE_M = 0.02;
@@ -119,6 +119,11 @@ function applyHides(roots, hides) {
     });
   }
   return { hidden, missing };
+}
+function setGarmentVisible(garmentRoot, visible) {
+  walkNodes(garmentRoot, (node) => {
+    node.visible = visible;
+  });
 }
 function uniqueNames(names) {
   const seen = /* @__PURE__ */ new Set();
@@ -520,24 +525,35 @@ function parseVrmAppearance(source) {
       const garments = document.garments.map(
         (garment) => parseVrmManifest(garment, { formatHint: "glb" })
       );
+      const garmentsOff = document.garments_off.map(
+        (garment) => parseVrmManifest(garment, { formatHint: "glb" })
+      );
       return {
         form,
+        appearanceId: document.appearance_id,
         stance: document.stance,
         state: null,
         look: null,
         body,
         garments,
-        issues: [...body.issues, ...garments.flatMap((garment) => garment.issues)]
+        garmentsOff,
+        issues: [
+          ...body.issues,
+          ...garments.flatMap((garment) => garment.issues),
+          ...garmentsOff.flatMap((garment) => garment.issues)
+        ]
       };
     }
     const look2 = parseVrmManifest(document.look, { formatHint: "vrm" });
     return {
       form,
+      appearanceId: document.appearance_id,
       stance: document.stance,
       state: document.state,
       look: look2,
       body: null,
       garments: [],
+      garmentsOff: [],
       issues: [...look2.issues]
     };
   }
@@ -548,11 +564,13 @@ function parseVrmAppearance(source) {
   const look = parseVrmManifest(source, { formatHint: "vrm" });
   return {
     form: state !== null ? "s" : "r",
+    appearanceId: null,
     stance: "",
     state,
     look,
     body: null,
     garments: [],
+    garmentsOff: [],
     issues: [...look.issues]
   };
 }
@@ -623,11 +641,6 @@ var VRM_IDLE_MOTION = [
 ];
 var DEG_TO_RAD = Math.PI / 180;
 var TWO_PI = Math.PI * 2;
-var BLINK_CLOSE_MS = 70;
-var BLINK_HOLD_MS = 40;
-var BLINK_OPEN_MS = 110;
-var BLINK_MIN_DELAY_S = 2;
-var BLINK_MAX_DELAY_S = 6;
 var MOUTH_ENVELOPE = { attackMs: 40, releaseMs: 120 };
 function multiplyQuaternion(a, b) {
   return {
@@ -657,7 +670,6 @@ var VrmMotionRig = class {
   expressionManager;
   expressionMap;
   visemeMap;
-  random;
   tracks;
   hasRestPose;
   emotionNames;
@@ -670,6 +682,7 @@ var VrmMotionRig = class {
   visemeCurrent;
   visemeIndex = /* @__PURE__ */ new Map();
   hasBlink;
+  blinkScheduler;
   envelopeOptions = { attackMs: 0, releaseMs: 0 };
   elapsedSeconds = 0;
   lastDtMs = 0;
@@ -677,15 +690,12 @@ var VrmMotionRig = class {
   expressionKey = "neutral";
   activeExpressionPreset = null;
   expressionCrossfadeMs = 0;
-  blinkStartAt = null;
-  nextBlinkAt = Number.POSITIVE_INFINITY;
   blinkWeight = 0;
   constructor(vrm, options = {}) {
     const humanoid = vrm?.humanoid ?? null;
     this.expressionManager = vrm?.expressionManager ?? null;
     this.expressionMap = options.expressionMap ?? {};
     this.visemeMap = options.visemeMap ?? {};
-    this.random = typeof options.random === "function" ? options.random : Math.random;
     const nodeCache = /* @__PURE__ */ new Map();
     const getNode = (bone) => {
       if (!humanoid || typeof humanoid.getNormalizedBoneNode !== "function") return null;
@@ -766,7 +776,7 @@ var VrmMotionRig = class {
     this.visemeCurrent = visemeNames.map(() => 0);
     visemeNames.forEach((name, index) => this.visemeIndex.set(name, index));
     this.hasBlink = this.expressionManager !== null && typeof this.expressionManager.setValue === "function" && this.hasExpression("blink");
-    if (this.hasBlink) this.nextBlinkAt = this.sampleBlinkDelay();
+    this.blinkScheduler = this.hasBlink ? new BlinkScheduler({ random: options.random }) : null;
   }
   /**
    * Advance the rig by `dtMs`: write the rest + idle pose to the normalized
@@ -813,8 +823,16 @@ var VrmMotionRig = class {
       if (Math.abs(next - target) < 1e-4) next = target;
       this.emotionCurrent[i] = next;
     }
-    this.updateBlink();
+    this.updateBlink(dt);
     this.applyExpressionAndBlink();
+  }
+  /**
+   * Turn the shared blink scheduler on or off (0.6.0). Disabling stops the
+   * schedule at once and leaves the face as it is (no blink weight).
+   */
+  setBlinkEnabled(enabled) {
+    this.blinkScheduler?.setEnabled(enabled);
+    if (!enabled) this.blinkWeight = 0;
   }
   /**
    * Pose channel: blend toward the preset for `key` within `crossfadeMs`
@@ -956,44 +974,18 @@ var VrmMotionRig = class {
     if (viseme === "sil") return -1;
     return this.findVisemeIndex(toVrm1Preset(viseme));
   }
-  updateBlink() {
-    if (!this.hasBlink) {
+  updateBlink(dtMs) {
+    if (!this.hasBlink || !this.blinkScheduler) {
       this.blinkWeight = 0;
       return;
     }
-    if (this.blinkStartAt === null && this.elapsedSeconds >= this.nextBlinkAt) {
-      this.blinkStartAt = this.nextBlinkAt;
-    }
-    if (this.blinkStartAt === null) {
-      this.blinkWeight = 0;
-      return;
-    }
-    const ms = (this.elapsedSeconds - this.blinkStartAt) * 1e3;
-    let weight = 0;
-    if (ms < BLINK_CLOSE_MS) {
-      weight = ms / BLINK_CLOSE_MS;
-    } else if (ms < BLINK_CLOSE_MS + BLINK_HOLD_MS) {
-      weight = 1;
-    } else if (ms < BLINK_CLOSE_MS + BLINK_HOLD_MS + BLINK_OPEN_MS) {
-      weight = 1 - (ms - BLINK_CLOSE_MS - BLINK_HOLD_MS) / BLINK_OPEN_MS;
-    } else {
-      weight = 0;
-      this.blinkStartAt = null;
-      this.nextBlinkAt = this.elapsedSeconds + this.sampleBlinkDelay();
-    }
-    this.blinkWeight = clamp01(weight);
-  }
-  sampleBlinkDelay() {
-    let sample = 0;
+    const documentLike = globalThis.document;
+    const hidden = documentLike?.hidden === true || documentLike?.visibilityState === "hidden";
     try {
-      sample = this.random();
+      this.blinkWeight = clamp01(this.blinkScheduler.update(dtMs, { hidden }).weight);
     } catch {
-      sample = 0;
+      this.blinkWeight = 0;
     }
-    if (typeof sample !== "number" || !Number.isFinite(sample)) sample = 0;
-    if (sample < 0) sample = 0;
-    else if (sample > 1) sample = 1;
-    return BLINK_MIN_DELAY_S + sample * (BLINK_MAX_DELAY_S - BLINK_MIN_DELAY_S);
   }
   applyExpressionAndBlink() {
     const manager = this.expressionManager;
@@ -1398,6 +1390,8 @@ var VrmAdapter = class {
   transitionMs;
   /** The last crossfade budget passed to `transition()` (initially the stage budget). */
   lastCrossfadeMs;
+  /** Blink switch (0.6.0): default on; applied to every rig the adapter creates. */
+  blinkEnabled = true;
   session = null;
   viewport = null;
   mounted = false;
@@ -1512,6 +1506,18 @@ var VrmAdapter = class {
     rig.setExpression(state.expression.key, options.crossfadeMs);
   }
   /**
+   * Blink switch (0.6.0): turns the shared blink scheduler on or off. Off stops
+   * the scheduler at once and leaves the face as it is (no blink weight).
+   * Expression, visemes, stance and idle are untouched.
+   */
+  setBlink(action) {
+    if (this.destroyed) return;
+    const parsed = parseSetBlinkPayload(action);
+    if (!parsed) return;
+    this.blinkEnabled = parsed.enabled;
+    this.session?.rig?.setBlinkEnabled(parsed.enabled);
+  }
+  /**
    * The view transform belongs to the VRM renderer work (phase 7-1): the
    * adapter reports `unsupported` instead of throwing, like the sheet adapter.
    */
@@ -1562,6 +1568,44 @@ var VrmAdapter = class {
     this.render(0);
     return true;
   }
+  /**
+   * Switch garments of the mounted form B outfit without a remount (0.5.0):
+   * a loaded garment becomes visible when its id is in `garments` and hidden
+   * otherwise, the hidden nodes are recomputed from the on garments' `hides`
+   * alone, and the off garments' own meshes are hidden (the off garments stay
+   * attached to the body skeleton). Unknown ids and an action for a different
+   * appearance are ignored with a warning; forms R and S are a no-op.
+   * Expression, visemes, blink and idle motion are never touched.
+   */
+  setGarments(action) {
+    if (this.destroyed) return;
+    const session = this.session;
+    if (!session || session.form !== "b") return;
+    const parsed = parseSetGarmentsPayload(action);
+    if (!parsed) return;
+    if (session.appearanceId !== null && parsed.appearance_id !== session.appearanceId) {
+      this.warn(
+        `vrm: setGarments for appearance "${parsed.appearance_id}" ignored; the mounted appearance is "${session.appearanceId}"`
+      );
+      return;
+    }
+    const onIds = new Set(parsed.garments);
+    const unknown = [];
+    for (const id of [...parsed.garments, ...parsed.garments_off]) {
+      const known = session.garments.some(
+        (garment) => garment.libraryItemId === id || garment.id === id
+      );
+      if (!known && !unknown.includes(id)) unknown.push(id);
+    }
+    for (const id of unknown) {
+      this.warn(`vrm: setGarments ignores unknown garment "${id}"`);
+    }
+    for (const garment of session.garments) {
+      garment.on = garment.libraryItemId !== null && onIds.has(garment.libraryItemId) || onIds.has(garment.id);
+    }
+    this.applyGarmentHides(session);
+    this.render(0);
+  }
   /** The root node of the currently loaded model (null before the first load). */
   getSceneRoot() {
     return this.session?.root ?? null;
@@ -1576,6 +1620,8 @@ var VrmAdapter = class {
       libraryItemId: this.session?.libraryItemId ?? null,
       state: this.session?.state ?? null,
       garmentIds: this.session ? this.session.garments.map((garment) => garment.id) : [],
+      garmentsOn: this.session ? this.session.garments.filter((garment) => garment.on).map((garment) => garment.id) : [],
+      garmentsOff: this.session ? this.session.garments.filter((garment) => !garment.on).map((garment) => garment.id) : [],
       hiddenNodes: this.session ? [...this.session.hiddenNodes] : [],
       warnings: [...this.warnings],
       modelLoads: this.modelLoads,
@@ -1601,11 +1647,13 @@ var VrmAdapter = class {
     }
     return {
       form: parsed.form,
+      appearanceId: parsed.appearanceId,
       stance: parsed.stance,
       state: parsed.state,
       look: parsed.look,
       body: parsed.body,
       garments: parsed.garments,
+      garmentsOff: parsed.garmentsOff,
       issues: parsed.issues
     };
   }
@@ -1624,6 +1672,7 @@ var VrmAdapter = class {
       restoreVisibility(existing.authoredVisibility);
       const hidden2 = this.applyLookVisibility(existing.root, look, target.state);
       existing.form = target.form;
+      existing.appearanceId = target.appearanceId;
       existing.manifest = look;
       existing.state = target.state;
       existing.libraryItemId = look.libraryItemId;
@@ -1641,6 +1690,7 @@ var VrmAdapter = class {
     const hidden = this.applyLookVisibility(model.root, look, target.state);
     this.replaceSession({
       form: target.form,
+      appearanceId: target.appearanceId,
       root: model.root,
       primary: model,
       garments: [],
@@ -1673,8 +1723,13 @@ var VrmAdapter = class {
     const bodySkeleton = findSkeleton(bodyModel.root);
     const bodyArmature = body.armature ?? fitsBodyArmature(body.raw);
     const loadedGarments = [];
+    const plannedGarments = [
+      ...target.garments.map((manifest) => ({ manifest, on: true })),
+      ...target.garmentsOff.map((manifest) => ({ manifest, on: false }))
+    ];
     try {
-      for (const garment of target.garments) {
+      for (const planned of plannedGarments) {
+        const garment = planned.manifest;
         this.recordIssues(garment.issues);
         const garmentSource = garment.source;
         const label = garment.libraryItemId ?? garmentSource?.url ?? "garment";
@@ -1715,7 +1770,8 @@ var VrmAdapter = class {
           id: garment.libraryItemId ?? garmentSource.url,
           libraryItemId: garment.libraryItemId,
           model: garmentModel,
-          manifest: garment
+          manifest: garment,
+          on: planned.on
         });
       }
     } catch (error) {
@@ -1725,6 +1781,7 @@ var VrmAdapter = class {
     }
     const session = {
       form: "b",
+      appearanceId: target.appearanceId,
       root: bodyModel.root,
       primary: bodyModel,
       garments: loadedGarments,
@@ -1786,6 +1843,7 @@ var VrmAdapter = class {
   applyGarmentHides(session) {
     const hides = /* @__PURE__ */ new Set();
     for (const garment of session.garments) {
+      if (!garment.on) continue;
       for (const name of garment.manifest.hides) hides.add(name);
     }
     const roots = [session.root];
@@ -1793,6 +1851,9 @@ var VrmAdapter = class {
     const result = applyHides(roots, hides);
     for (const name of result.missing) {
       this.warn(`vrm: garment hides names node "${name}" which is not in the scene`);
+    }
+    for (const garment of session.garments) {
+      if (!garment.on) setGarmentVisible(garment.model.root, false);
     }
     session.hiddenNodes = result.hidden;
   }
@@ -1822,12 +1883,14 @@ var VrmAdapter = class {
     if (!vrm) return null;
     if (vrm.humanoid == null && vrm.expressionManager == null) return null;
     const maps = readChannelMaps(manifest?.raw);
-    return new VrmMotionRig(vrm, {
+    const rig = new VrmMotionRig(vrm, {
       idle: this.motion.idle,
       random: this.motion.random,
       expressionMap: maps.expressionMap,
       visemeMap: maps.visemeMap
     });
+    if (!this.blinkEnabled) rig.setBlinkEnabled(false);
+    return rig;
   }
   render(dtSeconds) {
     if (!this.viewport) return;
@@ -1872,6 +1935,6 @@ if (!hasAdapter(VRM_VARIANT)) {
   registerAdapter(VRM_VARIANT, createVrmAdapter);
 }
 
-export { ARMATURE_HEIGHT_TOLERANCE_M, ARMATURE_SCALE_TOLERANCE, VRM_EMOTION_ALIASES, VRM_EMOTION_PRESETS, VRM_IDLE_MOTION, VRM_REST_POSE, VRM_VARIANT, VrmAdapter, VrmAdapterError, VrmMotionRig, VrmRuntimeLoadError, applyHides, applyOutfitState, attachGarment, compareArmatures, createVrmAdapter, defaultVrmModelLoader, defaultVrmViewportFactory, detachGarment, findSkeleton, fitsBodyArmature, loadVrmModel, parseArmatureSignature, parseVrmAppearance, parseVrmAppearanceManifest, parseVrmManifest, registerVrmAdapter, vrmAppearanceRefusal, walkNodes };
+export { ARMATURE_HEIGHT_TOLERANCE_M, ARMATURE_SCALE_TOLERANCE, VRM_EMOTION_ALIASES, VRM_EMOTION_PRESETS, VRM_IDLE_MOTION, VRM_REST_POSE, VRM_VARIANT, VrmAdapter, VrmAdapterError, VrmMotionRig, VrmRuntimeLoadError, applyHides, applyOutfitState, attachGarment, compareArmatures, createVrmAdapter, defaultVrmModelLoader, defaultVrmViewportFactory, detachGarment, findSkeleton, fitsBodyArmature, loadVrmModel, parseArmatureSignature, parseVrmAppearance, parseVrmAppearanceManifest, parseVrmManifest, registerVrmAdapter, setGarmentVisible, vrmAppearanceRefusal, walkNodes };
 //# sourceMappingURL=index.js.map
 //# sourceMappingURL=index.js.map

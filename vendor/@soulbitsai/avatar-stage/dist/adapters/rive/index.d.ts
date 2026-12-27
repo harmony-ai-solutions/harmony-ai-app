@@ -1,6 +1,6 @@
-import { A as AppearanceManifest, a as AppearanceDocument, S as StageAdapter, b as AdapterCreateOptions, c as StageMountTarget, T as TransitionOptions, R as RegisterAdapterOptions } from '../../adapter-Da9KjkhG.js';
-export { D as DuplicateAdapterError } from '../../adapter-Da9KjkhG.js';
-import { V as Viseme, a as ViewPresets, A as AvatarStageState, b as ViewTarget, c as ViewApplyOptions, d as ViewApplyResult, e as ViewMetrics, f as ViewPreset } from '../../reducer-DmikwxcO.js';
+import { A as AppearanceManifest, a as AppearanceDocument, S as StageAdapter, b as AdapterCreateOptions, c as StageMountTarget, T as TransitionOptions, R as RegisterAdapterOptions } from '../../adapter-BjY0GZj3.js';
+export { D as DuplicateAdapterError } from '../../adapter-BjY0GZj3.js';
+import { V as Viseme, a as ViewPresets, A as AvatarStageState, S as SetBlinkPayload, b as ViewTarget, c as ViewApplyOptions, d as ViewApplyResult, e as ViewMetrics, f as ViewPreset } from '../../reducer-DHVT-vRF.js';
 
 /**
  * `rive` variant manifest: artboard/state-machine names, state-machine input
@@ -112,6 +112,12 @@ interface RiveManifest {
     stances: Map<string, RiveInputMapping>;
     /** Activity triggers, each `null` when the manifest does not declare one. */
     triggers: RiveTriggerMap;
+    /**
+     * The blink trigger input declared under `triggers.blink` (0.6.0), or `null`.
+     * When absent, the adapter still fires an input literally named `blink` on
+     * the state machine when it is a trigger; a rig without it gets nothing.
+     */
+    blinkTrigger?: string | null;
     /**
      * Resolved view presets (`views` grammar, 0.2.0): always includes `body`
      * and `face` (defaults, or derived from `anchors`), overlaid with the
@@ -467,6 +473,8 @@ interface RiveAdapterOptions {
     alignment?: string;
     /** Debug sink. Defaults to `console.debug` when available, else silence. */
     log?: RiveLog;
+    /** Uniform random source in `[0, 1]` for the blink scheduler (default `Math.random`). */
+    blinkRandom?: () => number;
 }
 /** Adapter lifecycle status reported by `getDiagnostics()`. */
 type RiveAdapterStatus = "idle" | "loading" | "ready" | "degraded" | "no-source" | "failed" | "destroyed";
@@ -516,6 +524,7 @@ declare class RiveAdapter implements StageAdapter {
     private readonly fitName;
     private readonly alignmentName;
     private readonly transitionMs;
+    private readonly blinkScheduler;
     private manifest;
     private runtime;
     private runtimePromise;
@@ -559,6 +568,12 @@ declare class RiveAdapter implements StageAdapter {
     constructor(createOptions: AdapterCreateOptions, options?: RiveAdapterOptions);
     mount(target: StageMountTarget, state: AvatarStageState): Promise<void>;
     update(state: AvatarStageState, dtMs: number): void;
+    /**
+     * Blink switch (0.6.0): turns the shared blink scheduler on or off. Off stops
+     * the scheduler at once and leaves the face as it is; expression, visemes,
+     * stance and idle are untouched.
+     */
+    setBlink(action: SetBlinkPayload): void;
     /**
      * The mouth channel. Writes the mapped viseme input (or `sil`) — always after
      * `update()` in the stage's frame order, which is what makes the mouth win.
@@ -605,6 +620,15 @@ declare class RiveAdapter implements StageAdapter {
     private fireActivityTriggers;
     private applyActivityTrigger;
     private trackActivity;
+    /**
+     * The rig's blink trigger input (0.6.0): `triggers.blink` when the manifest
+     * declares one, else a trigger input literally named `blink` on the mounted
+     * state machine. A rig without that trigger returns null and gets nothing
+     * from the stage scheduler.
+     */
+    private blinkTriggerInput;
+    /** Advance the shared blink scheduler and fire the rig trigger on each blink. */
+    private advanceBlink;
     private advanceView;
     private renderFrame;
     private canvasFrame;

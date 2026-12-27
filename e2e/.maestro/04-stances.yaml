@@ -1,0 +1,229 @@
+# e2e/.maestro/04-stances.yaml
+# Bundle format E2E (plan 7-1): open Draconia's first chat, put the stage in
+# split mode, then for each of the ten stances trigger it through the engine's
+# development stage-input route (via the host relay), assert the mounted look
+# id changes to that stance's look, and clear the stance back to the front look.
+#
+# PRECONDITION: flow 03 has installed the Draconia default bundle and left the
+# app at the Avatar library screen. The host relay from
+# e2e/scripts/bundle-relay.ps1 listens on port 37242 and auto-discovers the
+# embedded management port. No app restart happens between flows 04 and 07 so
+# the engine port stays valid.
+
+appId: ai.soulbits.chat.dev
+tags:
+  - bundle
+
+---
+- launchApp:
+    stopApp: false
+
+# Avatar library was pushed on top of Settings → Avatars; return to the tabs.
+- pressKey: Back
+- pressKey: Back
+- pressKey: Back
+
+- extendedWaitUntil:
+    label: "Tab bar is back"
+    visible:
+      id: "tab-characters"
+    timeout: 15000
+
+- tapOn:
+    id: "tab-characters"
+
+- extendedWaitUntil:
+    label: "Draconia card is listed"
+    visible: "Draconia Malfoy"
+    timeout: 20000
+
+- tapOn: "Draconia Malfoy"
+
+- extendedWaitUntil:
+    label: "AI profile opens"
+    visible:
+      id: "ai-profile-chat-button"
+    timeout: 20000
+
+- tapOn:
+    id: "ai-profile-chat-button"
+
+# First-ever chat with this card: authored openings open the picker once.
+- extendedWaitUntil:
+    label: "Authored-opening picker opens"
+    visible:
+      id: "opening-picker-dismiss"
+    timeout: 45000
+
+- tapOn:
+    id: "opening-picker-dismiss"
+
+- extendedWaitUntil:
+    label: "Chat screen shows the mode pill"
+    visible:
+      id: "chat-avatar-mode-pill-side-by-side"
+    timeout: 30000
+
+# Read the installed set/stance ids and the new chat entity id.
+- runScript: scripts/load-stances.js
+
+# Switch the chat to Split so the stage and its mounted-look label render.
+- tapOn:
+    id: "chat-avatar-mode-pill-side-by-side"
+
+- extendedWaitUntil:
+    label: "Stage mounts the front look"
+    visible: ${output.frontLookText}
+    timeout: 30000
+
+# ── Stance 1: seated ───────────────────────────────────────────────────────
+- runScript:
+    file: scripts/trigger-stance.js
+    env:
+      requestedStance: "seated"
+- extendedWaitUntil:
+    label: "Stage mounts the seated look"
+    visible: ${output.expectedLookText}
+    timeout: 30000
+- runScript: scripts/clear-stance.js
+- extendedWaitUntil:
+    label: "Stage returns to the front look after seated"
+    visible: ${output.frontLookText}
+    timeout: 30000
+
+# ── Stance 2: arms_crossed ─────────────────────────────────────────────────
+- runScript:
+    file: scripts/trigger-stance.js
+    env:
+      requestedStance: "arms_crossed"
+- extendedWaitUntil:
+    label: "Stage mounts the arms_crossed look"
+    visible: ${output.expectedLookText}
+    timeout: 30000
+- runScript: scripts/clear-stance.js
+- extendedWaitUntil:
+    label: "Stage returns to the front look after arms_crossed"
+    visible: ${output.frontLookText}
+    timeout: 30000
+
+# ── Stance 3: wand_raised ──────────────────────────────────────────────────
+- runScript:
+    file: scripts/trigger-stance.js
+    env:
+      requestedStance: "wand_raised"
+- extendedWaitUntil:
+    label: "Stage mounts the wand_raised look"
+    visible: ${output.expectedLookText}
+    timeout: 30000
+- runScript: scripts/clear-stance.js
+- extendedWaitUntil:
+    label: "Stage returns to the front look after wand_raised"
+    visible: ${output.frontLookText}
+    timeout: 30000
+
+# ── Stance 4: walking ──────────────────────────────────────────────────────
+- runScript:
+    file: scripts/trigger-stance.js
+    env:
+      requestedStance: "walking"
+- extendedWaitUntil:
+    label: "Stage mounts the walking look"
+    visible: ${output.expectedLookText}
+    timeout: 30000
+- runScript: scripts/clear-stance.js
+- extendedWaitUntil:
+    label: "Stage returns to the front look after walking"
+    visible: ${output.frontLookText}
+    timeout: 30000
+
+# ── Stance 5: chin_on_hand ─────────────────────────────────────────────────
+- runScript:
+    file: scripts/trigger-stance.js
+    env:
+      requestedStance: "chin_on_hand"
+- extendedWaitUntil:
+    label: "Stage mounts the chin_on_hand look"
+    visible: ${output.expectedLookText}
+    timeout: 30000
+- runScript: scripts/clear-stance.js
+- extendedWaitUntil:
+    label: "Stage returns to the front look after chin_on_hand"
+    visible: ${output.frontLookText}
+    timeout: 30000
+
+# ── Stance 6: cooking ──────────────────────────────────────────────────────
+- runScript:
+    file: scripts/trigger-stance.js
+    env:
+      requestedStance: "cooking"
+- extendedWaitUntil:
+    label: "Stage mounts the cooking look"
+    visible: ${output.expectedLookText}
+    timeout: 30000
+- runScript: scripts/clear-stance.js
+- extendedWaitUntil:
+    label: "Stage returns to the front look after cooking"
+    visible: ${output.frontLookText}
+    timeout: 30000
+
+# ── Stance 7: hands_on_hips ────────────────────────────────────────────────
+- runScript:
+    file: scripts/trigger-stance.js
+    env:
+      requestedStance: "hands_on_hips"
+- extendedWaitUntil:
+    label: "Stage mounts the hands_on_hips look"
+    visible: ${output.expectedLookText}
+    timeout: 30000
+- runScript: scripts/clear-stance.js
+- extendedWaitUntil:
+    label: "Stage returns to the front look after hands_on_hips"
+    visible: ${output.frontLookText}
+    timeout: 30000
+
+# ── Stance 8: holding_prop ─────────────────────────────────────────────────
+- runScript:
+    file: scripts/trigger-stance.js
+    env:
+      requestedStance: "holding_prop"
+- extendedWaitUntil:
+    label: "Stage mounts the holding_prop look"
+    visible: ${output.expectedLookText}
+    timeout: 30000
+- runScript: scripts/clear-stance.js
+- extendedWaitUntil:
+    label: "Stage returns to the front look after holding_prop"
+    visible: ${output.frontLookText}
+    timeout: 30000
+
+# ── Stance 9: hand_over_mouth ──────────────────────────────────────────────
+- runScript:
+    file: scripts/trigger-stance.js
+    env:
+      requestedStance: "hand_over_mouth"
+- extendedWaitUntil:
+    label: "Stage mounts the hand_over_mouth look"
+    visible: ${output.expectedLookText}
+    timeout: 30000
+- runScript: scripts/clear-stance.js
+- extendedWaitUntil:
+    label: "Stage returns to the front look after hand_over_mouth"
+    visible: ${output.frontLookText}
+    timeout: 30000
+
+# ── Stance 10: lying ───────────────────────────────────────────────────────
+- runScript:
+    file: scripts/trigger-stance.js
+    env:
+      requestedStance: "lying"
+- extendedWaitUntil:
+    label: "Stage mounts the lying look"
+    visible: ${output.expectedLookText}
+    timeout: 30000
+- runScript: scripts/clear-stance.js
+- extendedWaitUntil:
+    label: "Stage returns to the front look after lying"
+    visible: ${output.frontLookText}
+    timeout: 30000
+
+- takeScreenshot: 04-stances-front-restored

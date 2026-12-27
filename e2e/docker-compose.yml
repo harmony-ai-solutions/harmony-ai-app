@@ -173,6 +173,15 @@ services:
       - SOULBITS_ENGINE_URL=wss://soulbits-engine:28443
       - SOULBITS_ENGINE_HEALTH_URL=http://soulbits-engine:28080/health
       - ADB_TARGET=android-emulator:5555  # override for host-emulator fallback
+      # Optional filtering/debug knobs for the host-emulator bundle run:
+      #   MAESTRO_INCLUDE_TAGS=bundle  -> maestro test --include-tags bundle
+      #   MAESTRO_TEST_TARGET=/app/.maestro/03-import-bundle.yaml -> one flow
+      #   BUNDLE_API_URL=http://host.docker.internal:37242 -> flow relay URL
+      #   MAESTRO_SKIP_INSTALL=1 -> keep the installed APK (host iteration)
+      - MAESTRO_INCLUDE_TAGS=${MAESTRO_INCLUDE_TAGS:-}
+      - MAESTRO_TEST_TARGET=${MAESTRO_TEST_TARGET:-}
+      - BUNDLE_API_URL=${BUNDLE_API_URL:-}
+      - MAESTRO_SKIP_INSTALL=${MAESTRO_SKIP_INSTALL:-}
     volumes:
       # The APK must be built separately before running the stack:
       #   ./e2e/build-apk.sh             (Linux/macOS/git-bash)   or
@@ -198,17 +207,28 @@ services:
     # value:
     #   docker compose run --rm --no-deps maestro-runner \
     #     sh -c "maestro test /app/.maestro --format html --output /app/reports/report.html"
-    command: >
-      sh -c "
-        ADB_TARGET=\"$${ADB_TARGET:-android-emulator:5555}\" &&
-        echo \"Connecting ADB to \$$ADB_TARGET...\" &&
-        adb connect \"\$$ADB_TARGET\" &&
-        adb wait-for-device &&
-        echo 'Installing APK...' &&
-        adb install -r /app/app.apk &&
-        echo 'Running Maestro flows...' &&
-        maestro test /app/.maestro --format junit --output /app/reports/junit-report.xml --debug-output /app/reports/debug --flatten-debug-output
-      "
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        ADB_TARGET="$${ADB_TARGET:-android-emulator:5555}"
+        echo "Connecting ADB to $$ADB_TARGET..."
+        adb connect "$$ADB_TARGET"
+        adb wait-for-device
+        echo 'Installing APK...'
+        if [ "$${MAESTRO_SKIP_INSTALL:-}" = "1" ]; then
+          echo 'MAESTRO_SKIP_INSTALL=1: keeping the installed APK and app state'
+        else
+          adb install -r /app/app.apk
+        fi
+        echo 'Running Maestro flows...'
+        TARGET="$${MAESTRO_TEST_TARGET:-/app/.maestro}"
+        TAGS_ARG=""
+        if [ -n "$$MAESTRO_INCLUDE_TAGS" ]; then
+          TAGS_ARG="--include-tags $$MAESTRO_INCLUDE_TAGS"
+        fi
+        maestro test "$$TARGET" $$TAGS_ARG --format junit --output /app/reports/junit-report.xml --debug-output /app/reports/debug --flatten-debug-output
     networks:
       - soulbits-e2e
 

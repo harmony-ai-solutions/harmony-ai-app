@@ -115,7 +115,10 @@ describe('engine contract — version gate', () => {
     // document, bind-set and the reshaped install result are required.
     expect(checkContractVersion('1.18.0').ok).toBe(false);
     expect(checkContractVersion('1.20.0').ok).toBe(false);
-    expect(checkContractVersion('1.21.0').ok).toBe(true);
+    // 1.22.0 adds garment switches (`garments_off`), so 1.21.0 artifacts lack
+    // the fields the app's outfit screen now reads.
+    expect(checkContractVersion('1.21.0').ok).toBe(false);
+    expect(checkContractVersion('1.22.0').ok).toBe(true);
     expect(checkContractVersion('1.6.0').ok).toBe(false);
     expect(checkContractVersion('1.5.0').ok).toBe(false);
     expect(checkContractVersion('1.4.0').ok).toBe(false);

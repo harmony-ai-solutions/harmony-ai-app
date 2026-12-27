@@ -270,8 +270,8 @@ const libraryItem = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
-function renderImportSheet() {
-  return render(
+async function renderImportSheet() {
+  const screen = await render(
     <AvatarImportSheet
       open
       onClose={jest.fn()}
@@ -279,9 +279,33 @@ function renderImportSheet() {
       onOpenItem={jest.fn()}
     />,
   );
+  await fireEvent.press(screen.getByTestId('avatar-import-mode-files'));
+  return screen;
 }
 
 describe('AvatarImportSheet description', () => {
+  it('opens on the bundle tab and reveals the file form on request', async () => {
+    const screen = await render(
+      <AvatarImportSheet
+        open
+        onClose={jest.fn()}
+        onImported={jest.fn()}
+        onOpenItem={jest.fn()}
+      />,
+    );
+    expect(
+      screen.getByTestId('avatar-import-mode-bundle').props.accessibilityState
+        .selected,
+    ).toBe(true);
+    expect(screen.getByTestId('avatar-import-pick-bundle')).toBeTruthy();
+    expect(screen.queryByTestId('avatar-import-name')).toBeNull();
+
+    await fireEvent.press(screen.getByTestId('avatar-import-mode-files'));
+
+    expect(screen.getByTestId('avatar-import-name')).toBeTruthy();
+    expect(screen.getByTestId('avatar-import-description')).toBeTruthy();
+  });
+
   it('shows the description field with helper text mentioning no line breaks/tabs', async () => {
     const screen = await renderImportSheet();
     expect(screen.getByTestId('avatar-import-description')).toBeTruthy();

@@ -100,6 +100,7 @@ import {
 } from '../../services/avatar/avatarClient';
 import type {
   AvatarAppearance,
+  AvatarAppearanceGarment,
   AvatarLibraryItem,
   AvatarOutfit,
   AvatarSet,
@@ -110,7 +111,13 @@ import type {
 } from '../../services/avatar/avatarClient';
 import { getEntityByCharacterProfileId, resolvePersonaId } from '../../database/repositories';
 import ChatPreferencesService from '../../services/ChatPreferencesService';
-import { getEntityRelationship } from '../../services/avatar/avatarService';
+import {
+  getEntityAvatarState,
+  getEntityRelationship,
+} from '../../services/avatar/avatarService';
+import { normalizeAvatarStateSnapshot } from '../../store/avatarStageUtils';
+import type { AvatarStageSnapshotAppearance } from '../../store/avatarStageUtils';
+import { avatarStageActions } from '../../store/avatarStageStore';
 import { hapticLightPress } from '../../utils/haptics';
 import { createLogger } from '../../utils/logger';
 
@@ -154,13 +161,15 @@ export const KeySubsetPicker: React.FC<KeySubsetPickerProps> = ({
   const all = selected === null || selected === undefined;
   const selectedSet = new Set(Array.isArray(selected) ? selected : []);
 
+  const { theme } = useAppTheme();
+
   if (allKeys.length === 0) {
     return (
       <View style={styles.field} testID={testID}>
-        <ThemedText size={11} variant="muted" weight="medium">
+        <ThemedText size={14} weight="medium">
           {title}
         </ThemedText>
-        <ThemedText size={10} variant="muted">
+        <ThemedText size={13} style={{ color: theme?.colors.text.secondary }}>
           {emptyText}
         </ThemedText>
       </View>
@@ -169,7 +178,7 @@ export const KeySubsetPicker: React.FC<KeySubsetPickerProps> = ({
 
   return (
     <View style={styles.field} testID={testID}>
-      <ThemedText size={11} variant="muted" weight="medium">
+      <ThemedText size={14} weight="medium">
         {title}
       </ThemedText>
       <AvatarChip
@@ -201,11 +210,11 @@ export const KeySubsetPicker: React.FC<KeySubsetPickerProps> = ({
         </View>
       ) : null}
       {hint ? (
-        <ThemedText size={10} variant="muted">
+        <ThemedText size={13} style={{ color: theme?.colors.text.secondary }}>
           {hint}
         </ThemedText>
       ) : null}
-      <ThemedText size={10} variant="muted">
+      <ThemedText size={13} style={{ color: theme?.colors.text.secondary }}>
         {keySubsetLabel(selected, t)}
       </ThemedText>
     </View>
@@ -266,11 +275,15 @@ const BindingEditor: React.FC<BindingEditorProps> = ({
     <View
       style={[
         styles.editor,
-        { borderColor: (theme?.colors.border.default ?? '#333333') + '66' },
+        {
+          borderColor: theme?.colors.border.default
+            ? theme.colors.border.default + '66'
+            : undefined,
+        },
       ]}
       testID="appearance-editor"
     >
-      <ThemedText size={11} variant="muted" weight="medium">
+      <ThemedText size={14} weight="medium">
         {t('bindings.label')}
       </ThemedText>
       <TextInput
@@ -283,7 +296,7 @@ const BindingEditor: React.FC<BindingEditorProps> = ({
         testID="appearance-editor-label"
       />
 
-      <ThemedText size={11} variant="muted" weight="medium">
+      <ThemedText size={14} weight="medium">
         {t('bindings.visibility')}
       </ThemedText>
       <View style={styles.chipRow}>
@@ -347,7 +360,7 @@ const BindingEditor: React.FC<BindingEditorProps> = ({
       {issues.map((issue, index) => (
           <ThemedText
             key={`${issue.code}-${index}`}
-            size={10}
+            size={13}
             style={{ color: theme?.colors.status.error }}
             testID={`appearance-error-${issue.code}`}
           >
@@ -389,6 +402,58 @@ function outfitPreviewAssetId(entry: OutfitPickerEntry): string | null {
   const garment = entry.garmentItems[0];
   if (garment) return libraryItemPreviewAssetId(garment);
   return libraryItemPreviewAssetId(entry.lookItem);
+}
+
+/** Plain-words type chip for an outfit form. */
+function outfitFormLabelKey(entry: OutfitPickerEntry): string {
+  if (entry.outfit.form === 'b') {
+    return 'bindings.form.vrmClothes';
+  }
+  const variant = entry.lookItem?.variant;
+  if (variant === 'rive') return 'bindings.form.rive';
+  if (variant === 'vrm') return 'bindings.form.vrm';
+  if (variant === 'sheet') return 'bindings.form.sheet';
+  if (entry.outfit.form === 'r') return 'bindings.form.rive';
+  if (entry.outfit.form === 's') return 'bindings.form.vrm';
+  return 'bindings.form.sheet';
+}
+
+/** Short garment name for the picker (`Draconia — top garment (VRM)` → `Top`). */
+function shortGarmentName(name: string): string {
+  let text = name;
+  const dash = text.lastIndexOf('—');
+  if (dash >= 0) text = text.slice(dash + 1);
+  text = text
+    .replace(/\s*\((?:vrm|rive|sheet)[^)]*\)\s*/gi, ' ')
+    .replace(/\bgarments?\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (text === '') return name.trim();
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** Merge the snapshot's garment split/18+ flag onto one list appearance. */
+function mergeSnapshotAppearance(
+  appearance: AvatarAppearance,
+  snapshot: AvatarStageSnapshotAppearance | undefined,
+): AvatarAppearance {
+  if (!snapshot) return appearance;
+  const garments = Array.isArray(snapshot.garments)
+    ? snapshot.garments.map(garment => ({
+        libraryItemId: garment.library_item_id,
+        name: garment.name,
+      }))
+    : appearance.garments;
+  const garmentsOff = Array.isArray(snapshot.garments_off)
+    ? snapshot.garments_off
+    : appearance.garmentsOff;
+  return {
+    ...appearance,
+    garments,
+    garmentsOff,
+    nsfw:
+      typeof snapshot.nsfw === 'boolean' ? snapshot.nsfw : appearance.nsfw,
+  };
 }
 
 // ── Library / outfit picker sheet ─────────────────────────────────────────
@@ -460,15 +525,25 @@ export const AppearanceLibraryPicker: React.FC<
   if (!visible) return null;
 
   return (
-    <View style={styles.pickerOverlay} testID="appearance-library-picker">
+    <View
+      style={[
+        styles.pickerOverlay,
+        {
+          backgroundColor: theme
+            ? theme.colors.background.base + 'CC'
+            : undefined,
+        },
+      ]}
+      testID="appearance-library-picker"
+    >
       <View
         style={[
           styles.pickerPanel,
-          { backgroundColor: theme?.colors.background.surface ?? '#151d30' },
+          { backgroundColor: theme?.colors.background.surface },
         ]}
       >
         <View style={styles.pickerHead}>
-          <ThemedText size={15} weight="bold">
+          <ThemedText size={18} weight="bold">
             {useOutfits
               ? t('bindings.outfitPickerTitle')
               : t('bindings.pickerTitle')}
@@ -478,11 +553,12 @@ export const AppearanceLibraryPicker: React.FC<
             accessibilityRole="button"
             accessibilityLabel={t('bindings.cancel')}
             testID="appearance-picker-close"
+            style={styles.closeButton}
           >
-            <Icon name="close" size={18} color={theme?.colors.text.muted} />
+            <Icon name="close" size={22} color={theme?.colors.text.secondary} />
           </TouchableOpacity>
         </View>
-        <ThemedText size={10} variant="muted">
+        <ThemedText size={13} style={{ color: theme?.colors.text.secondary }}>
           {t('bindings.pickerHint')}
         </ThemedText>
         <TextInput
@@ -497,7 +573,7 @@ export const AppearanceLibraryPicker: React.FC<
         <ScrollView style={styles.pickerList}>
           {useOutfits ? (
             filteredOutfits.length === 0 ? (
-              <ThemedText size={11} variant="muted">
+              <ThemedText size={13} style={{ color: theme?.colors.text.secondary }}>
                 {t('bindings.pickerEmpty')}
               </ThemedText>
             ) : (
@@ -506,7 +582,7 @@ export const AppearanceLibraryPicker: React.FC<
                   bound.has(entry.outfit.id) ||
                   (entry.lookItem ? bound.has(entry.lookItem.id) : false);
                 const garmentNames = entry.garmentItems
-                  .map(garment => garment.name)
+                  .map(garment => shortGarmentName(garment.name))
                   .join(', ');
                 return (
                   <TouchableOpacity
@@ -521,8 +597,9 @@ export const AppearanceLibraryPicker: React.FC<
                     style={[
                       styles.pickerRow,
                       {
-                        borderColor:
-                          (theme?.colors.border.default ?? '#333333') + '55',
+                        borderColor: theme?.colors.border.default
+                          ? theme.colors.border.default + '55'
+                          : undefined,
                         opacity: disabled ? 0.45 : 1,
                       },
                     ]}
@@ -532,22 +609,49 @@ export const AppearanceLibraryPicker: React.FC<
                   >
                     <AvatarThumb
                       assetId={outfitPreviewAssetId(entry)}
-                      size={44}
-                      radius={8}
+                      size={56}
+                      radius={10}
                     />
                     <View style={styles.pickerRowText}>
-                      <ThemedText size={12} weight="medium" numberOfLines={1}>
-                        {entry.outfit.label || entry.lookItem?.name || entry.outfit.outfitId}
-                      </ThemedText>
-                      <ThemedText size={10} variant="muted" numberOfLines={1}>
-                        {[entry.set.name, entry.outfit.form.toUpperCase()]
-                          .filter(Boolean)
-                          .join(' · ')}
+                      <View style={styles.pickerTitleRow}>
+                        <ThemedText
+                          size={15}
+                          weight="medium"
+                          numberOfLines={1}
+                          style={styles.flex}
+                        >
+                          {entry.outfit.label ||
+                            entry.lookItem?.name ||
+                            entry.outfit.outfitId}
+                        </ThemedText>
+                        <View
+                          style={[
+                            styles.typeChip,
+                            {
+                              borderColor: theme?.colors.border.default,
+                              backgroundColor: theme?.colors.background.elevated,
+                            },
+                          ]}
+                        >
+                          <ThemedText
+                            size={12}
+                            style={{ color: theme?.colors.text.secondary }}
+                          >
+                            {t(outfitFormLabelKey(entry))}
+                          </ThemedText>
+                        </View>
+                      </View>
+                      <ThemedText
+                        size={13}
+                        numberOfLines={1}
+                        style={{ color: theme?.colors.text.secondary }}
+                      >
+                        {entry.set.name}
                       </ThemedText>
                       {garmentNames !== '' ? (
                         <ThemedText
-                          size={10}
-                          variant="secondary"
+                          size={13}
+                          style={{ color: theme?.colors.text.secondary }}
                           testID={`avatar-outfit-garments-${entry.outfit.id}`}
                         >
                           {garmentNames}
@@ -555,8 +659,8 @@ export const AppearanceLibraryPicker: React.FC<
                       ) : null}
                       {entry.lookItem?.description ? (
                         <ThemedText
-                          size={10}
-                          variant="secondary"
+                          size={13}
+                          style={{ color: theme?.colors.text.secondary }}
                           testID={`appearance-picker-description-${entry.outfit.id}`}
                         >
                           {entry.lookItem.description}
@@ -573,11 +677,11 @@ export const AppearanceLibraryPicker: React.FC<
               })
             )
           ) : items.length === 0 ? (
-            <ThemedText size={11} variant="muted">
+            <ThemedText size={13} style={{ color: theme?.colors.text.secondary }}>
               {t('bindings.pickerEmpty')}
             </ThemedText>
           ) : filtered.length === 0 ? (
-            <ThemedText size={11} variant="muted">
+            <ThemedText size={13} style={{ color: theme?.colors.text.secondary }}>
               {t('bindings.pickerNoMatches')}
             </ThemedText>
           ) : (
@@ -596,8 +700,9 @@ export const AppearanceLibraryPicker: React.FC<
                   style={[
                     styles.pickerRow,
                     {
-                      borderColor:
-                        (theme?.colors.border.default ?? '#333333') + '55',
+                      borderColor: theme?.colors.border.default
+                        ? theme.colors.border.default + '55'
+                        : undefined,
                       opacity: disabled ? 0.45 : 1,
                     },
                   ]}
@@ -607,14 +712,17 @@ export const AppearanceLibraryPicker: React.FC<
                 >
                   <AvatarThumb
                     assetId={libraryItemPreviewAssetId(item)}
-                    size={44}
-                    radius={8}
+                    size={56}
+                    radius={10}
                   />
                   <View style={styles.pickerRowText}>
-                    <ThemedText size={12} weight="medium" numberOfLines={1}>
+                    <ThemedText size={15} weight="medium" numberOfLines={1}>
                       {item.name}
                     </ThemedText>
-                    <ThemedText size={10} variant="muted">
+                    <ThemedText
+                      size={13}
+                      style={{ color: theme?.colors.text.secondary }}
+                    >
                       {t(`library.variant.${item.variant}`, {
                         defaultValue: item.variant,
                       })}
@@ -623,8 +731,8 @@ export const AppearanceLibraryPicker: React.FC<
                     </ThemedText>
                     {item.description ? (
                       <ThemedText
-                        size={10}
-                        variant="secondary"
+                        size={13}
+                        style={{ color: theme?.colors.text.secondary }}
                         testID={`appearance-picker-description-${item.id}`}
                       >
                         {item.description}
@@ -674,6 +782,8 @@ export const CharacterAppearancesScreen: React.FC = () => {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [saveErrors, setSaveErrors] = useState<AppearanceIssue[]>([]);
+  const [menuId, setMenuId] = useState<string | null>(null);
+  const [entityId, setEntityId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -684,7 +794,6 @@ export const CharacterAppearancesScreen: React.FC = () => {
         listLibrary(),
         loadExpressionSetSource(profileId),
       ]);
-      setAppearances(sortAppearances(loadedAppearances));
       setItems(loadedItems);
       const editor = safeCreateEditorState(source.raw);
       setDoc(editor.ok ? editor.state.doc : null);
@@ -692,20 +801,21 @@ export const CharacterAppearancesScreen: React.FC = () => {
       // Outfits the user can wear come from the engine's unlock ledger for this
       // character entity + the current own persona. Anything not unlocked is
       // not shown anywhere on this screen.
-      let entityId: string | null = null;
+      let resolvedEntityId: string | null = null;
       try {
         const entity = await getEntityByCharacterProfileId(profileId);
-        entityId = entity?.id ?? null;
+        resolvedEntityId = entity?.id ?? null;
       } catch (entityErr) {
         log.warn('failed to resolve entity for profile:', String(entityErr));
       }
+      setEntityId(resolvedEntityId);
       let unlocks: string[] = [];
-      if (entityId) {
+      if (resolvedEntityId) {
         try {
           const storedPersona = await ChatPreferencesService.getGlobalImpersonatedEntity();
           const partnerId = await resolvePersonaId(storedPersona);
-          if (partnerId && partnerId !== entityId) {
-            const relationship = await getEntityRelationship(entityId, partnerId);
+          if (partnerId && partnerId !== resolvedEntityId) {
+            const relationship = await getEntityRelationship(resolvedEntityId, partnerId);
             const availableDesigns = relationship.available_designs;
             unlocks =
               Array.isArray(availableDesigns) &&
@@ -718,6 +828,42 @@ export const CharacterAppearancesScreen: React.FC = () => {
         }
       }
       setUnlockedItemIds(unlocks);
+
+      // The snapshot carries the garment names/order, the off list and the
+      // derived 18+ flag for every bound appearance (phase 8-1).
+      const snapshotById = new Map<string, AvatarStageSnapshotAppearance>();
+      if (
+        resolvedEntityId &&
+        typeof getEntityAvatarState === 'function'
+      ) {
+        try {
+          const rawSnapshot = await getEntityAvatarState(resolvedEntityId);
+          const snapshot = normalizeAvatarStateSnapshot(
+            rawSnapshot,
+            resolvedEntityId,
+          );
+          for (const entry of [
+            ...snapshot.available_appearances,
+            ...(snapshot.active_appearance ? [snapshot.active_appearance] : []),
+          ]) {
+            if (entry && typeof entry.id === 'string' && entry.id !== '') {
+              snapshotById.set(entry.id, entry);
+            }
+          }
+        } catch (snapErr) {
+          log.warn('failed to read appearance snapshot:', String(snapErr));
+        }
+      }
+      setAppearances(
+        sortAppearances(
+          loadedAppearances.map(appearance =>
+            mergeSnapshotAppearance(
+              appearance,
+              snapshotById.get(appearance.id),
+            ),
+          ),
+        ),
+      );
 
       // Set details carry the outfit rows (one picker entry per outfit) and
       // their garment looks. Optional for older mocks.
@@ -783,6 +929,8 @@ export const CharacterAppearancesScreen: React.FC = () => {
     setDraft(null);
     setDraftOutfitRowId(null);
     setSaveErrors([]);
+    setMenuId(null);
+    setEntityId(null);
   }, [profileId]);
 
   const itemsById = useMemo(
@@ -851,6 +999,7 @@ export const CharacterAppearancesScreen: React.FC = () => {
 
   const openAdd = () => {
     setSaveErrors([]);
+    setMenuId(null);
     setPickerOpen(true);
   };
 
@@ -956,6 +1105,70 @@ export const CharacterAppearancesScreen: React.FC = () => {
         t('bindings.activateFailed', { message: avatarErrorMessage(err) }),
       );
       await load();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleGarment = async (
+    appearance: AvatarAppearance,
+    garment: AvatarAppearanceGarment,
+    garmentList: AvatarAppearanceGarment[],
+  ) => {
+    if (busy || !appearance.isActive) return;
+    const previousAppearances = appearances;
+    const previousOffSet = new Set(appearance.garmentsOff ?? []);
+    const wasOn = !previousOffSet.has(garment.libraryItemId);
+    const nextOffSet = new Set(previousOffSet);
+    if (wasOn) nextOffSet.add(garment.libraryItemId);
+    else nextOffSet.delete(garment.libraryItemId);
+    const previousOn = garmentList
+      .filter(entry => !previousOffSet.has(entry.libraryItemId))
+      .map(entry => entry.libraryItemId);
+    const previousOff = garmentList
+      .filter(entry => previousOffSet.has(entry.libraryItemId))
+      .map(entry => entry.libraryItemId);
+    const nextOn = garmentList
+      .filter(entry => !nextOffSet.has(entry.libraryItemId))
+      .map(entry => entry.libraryItemId);
+    const nextOff = garmentList
+      .filter(entry => nextOffSet.has(entry.libraryItemId))
+      .map(entry => entry.libraryItemId);
+
+    setBusy(true);
+    setAppearances(current =>
+      current.map(entry =>
+        entry.id === appearance.id
+          ? { ...entry, garmentsOff: nextOff }
+          : entry,
+      ),
+    );
+    let stageSent = false;
+    if (entityId) {
+      stageSent = avatarStageActions.sendStageGarments(entityId, {
+        appearance_id: appearance.id,
+        garments: nextOn,
+        garments_off: nextOff,
+      });
+    }
+    try {
+      await updateAppearance(profileId, appearance.id, {
+        garmentsOff: nextOff,
+      });
+    } catch (err) {
+      setAppearances(previousAppearances);
+      if (stageSent && entityId) {
+        avatarStageActions.sendStageGarments(entityId, {
+          appearance_id: appearance.id,
+          garments: previousOn,
+          garments_off: previousOff,
+        });
+      }
+      showToast(
+        t('bindings.garmentToggleFailed', {
+          message: avatarErrorMessage(err),
+        }),
+      );
     } finally {
       setBusy(false);
     }
@@ -1068,13 +1281,14 @@ export const CharacterAppearancesScreen: React.FC = () => {
     }
   };
 
-  const accent = theme?.colors.accent.primary ?? '#b84fd0';
+  const accent = theme ? theme.colors.accent.primary : '';
+  const displayName = profileName ?? t('bindings.fallbackName');
 
   return (
     <View style={[styles.container, { paddingTop: insets.top }]}>
       <ScreenHeader
         title={profileName ?? t('bindings.title')}
-        subtitle={t('bindings.hint')}
+        subtitle={t('bindings.subtitle', { name: displayName })}
         onBack={() => navigation.goBack()}
         right={
           <TouchableOpacity
@@ -1087,10 +1301,23 @@ export const CharacterAppearancesScreen: React.FC = () => {
             accessibilityRole="button"
             accessibilityLabel={t('expressionEditor.title')}
             testID="appearances-open-expressions"
-            style={[styles.headerChip, { backgroundColor: accent + '22' }]}
+            style={[
+              styles.headerChip,
+              {
+                backgroundColor: accent ? accent + '22' : undefined,
+              },
+            ]}
           >
-            <Icon name="emoticon-outline" size={16} color={accent} />
-            <ThemedText size={11} weight="medium" style={{ color: accent }}>
+            <Icon
+              name="emoticon-outline"
+              size={18}
+              color={accent || theme?.colors.text.primary}
+            />
+            <ThemedText
+              size={13}
+              weight="medium"
+              style={{ color: accent || theme?.colors.text.primary }}
+            >
               {t('expressionEditor.short')}
             </ThemedText>
           </TouchableOpacity>
@@ -1108,29 +1335,30 @@ export const CharacterAppearancesScreen: React.FC = () => {
             style={[
               styles.banner,
               {
-                borderColor: (theme?.colors.status.error ?? '#ef4444') + '66',
-                backgroundColor:
-                  (theme?.colors.status.error ?? '#ef4444') + '14',
+                borderColor: theme?.colors.status.error
+                  ? theme.colors.status.error + '66'
+                  : undefined,
+                backgroundColor: theme?.colors.status.error
+                  ? theme.colors.status.error + '14'
+                  : undefined,
               },
             ]}
             testID="appearances-error"
           >
-            <ThemedText size={11}>{error}</ThemedText>
+            <ThemedText size={14}>{error}</ThemedText>
           </View>
         ) : null}
 
-        <View style={styles.headRow}>
-          <ThemedText size={14} weight="bold" style={styles.headTitle}>
-            {t('bindings.title')}
-          </ThemedText>
-          <ThemedButton
-            label={t('bindings.add')}
-            icon="plus"
-            onPress={openAdd}
-            disabled={busy}
-            testID="appearances-add"
-          />
-        </View>
+        <ThemedText size={16} weight="bold">
+          {t('bindings.heading')}
+        </ThemedText>
+        <ThemedButton
+          label={t('bindings.add')}
+          icon="plus"
+          onPress={openAdd}
+          disabled={busy}
+          testID="appearances-add"
+        />
 
         {loading && visibleAppearances.length === 0 ? (
           <ActivityIndicator size="small" color={accent} />
@@ -1140,7 +1368,7 @@ export const CharacterAppearancesScreen: React.FC = () => {
           <ThemedEmptyState
             icon="robot-outline"
             title={t('bindings.empty')}
-            subtitle={t('bindings.pickerHint')}
+            subtitle={t('bindings.emptyHint')}
             compact
             action={
               <ThemedButton
@@ -1162,175 +1390,366 @@ export const CharacterAppearancesScreen: React.FC = () => {
           const thumbAssetId = outfitEntry
             ? outfitPreviewAssetId(outfitEntry)
             : libraryItemPreviewAssetId(item);
-          const garmentNames = (outfitEntry?.garmentItems ?? [])
-            .map(garment => garment.name)
-            .join(', ');
+          const fallbackGarments: AvatarAppearanceGarment[] = (
+            outfitEntry?.garmentItems ?? []
+          ).map(entry => ({ libraryItemId: entry.id, name: entry.name }));
+          const garmentList = Array.isArray(appearance.garments)
+            ? appearance.garments
+            : fallbackGarments;
+          const garmentCount = garmentList.length;
+          const garmentOffSet = new Set(appearance.garmentsOff ?? []);
+          const nsfw = appearance.nsfw;
+          const showGarments =
+            appearance.isActive && garmentList.length > 0;
           const editing = draft?.id === appearance.id;
+          const menuOpen = menuId === appearance.id;
+          const toggleLabel = appearance.isActive
+            ? t('bindings.deactivate')
+            : t('bindings.activate');
           return (
-            <ThemedCard
-              key={appearance.id}
-              elevated={appearance.isActive}
-              accentStripe={appearance.isActive}
-              style={styles.card}
-            >
-              <View
-                style={styles.bindingRow}
-                testID={`appearance-${appearance.id}`}
+            <View key={appearance.id} testID={`appearance-${appearance.id}`}>
+              <ThemedCard
+                elevated={appearance.isActive}
+                accentStripe={appearance.isActive}
+                style={styles.card}
               >
-                <AvatarThumb
-                  assetId={thumbAssetId}
-                  size={56}
-                  radius={10}
-                  testID={`appearance-thumb-${appearance.id}`}
-                />
-                <View style={styles.bindingBody}>
-                  <View style={styles.nameRow}>
+                <View style={styles.bindingRow}>
+                  <AvatarThumb
+                    assetId={thumbAssetId}
+                    size={64}
+                    radius={12}
+                    style={styles.thumb}
+                    testID={`appearance-thumb-${appearance.id}`}
+                  />
+                  <View style={styles.bindingBody}>
                     <ThemedText
-                      size={13}
+                      size={16}
                       weight="medium"
                       numberOfLines={1}
+                      ellipsizeMode="tail"
                       style={styles.bindingName}
                     >
                       {appearance.label || t('bindings.labelPlaceholder')}
                     </ThemedText>
-                    {appearance.isActive ? (
-                      <ThemedText
-                        size={9}
-                        weight="bold"
-                        style={{ color: accent }}
-                        testID={`appearance-active-${appearance.id}`}
+                    <ThemedText
+                      size={13}
+                      numberOfLines={1}
+                      ellipsizeMode="tail"
+                      style={{ color: theme?.colors.text.secondary }}
+                    >
+                      {outfitEntry
+                        ? outfitEntry.set.name
+                        : shownItem
+                          ? shownItem.name
+                          : t('bindings.missingItem')}
+                    </ThemedText>
+                    <View style={styles.metaRow}>
+                      <View style={styles.metaChips}>
+                        {appearance.isActive ? (
+                          <View
+                            style={[
+                              styles.activeBadge,
+                              {
+                                backgroundColor: accent
+                                  ? accent + '22'
+                                  : undefined,
+                              },
+                            ]}
+                          >
+                            <ThemedText
+                              size={12}
+                              weight="bold"
+                              style={{
+                                color: accent || theme?.colors.text.primary,
+                              }}
+                              testID={`appearance-active-${appearance.id}`}
+                            >
+                              {t('bindings.active')}
+                            </ThemedText>
+                          </View>
+                        ) : null}
+                        {garmentCount > 0 ? (
+                          <View
+                            style={[
+                              styles.pieceChip,
+                              {
+                                borderColor: theme?.colors.border.default,
+                                backgroundColor: theme?.colors.background.surface,
+                              },
+                            ]}
+                            testID={`appearance-garments-${appearance.id}`}
+                          >
+                            <ThemedText
+                              size={13}
+                              style={{ color: theme?.colors.text.secondary }}
+                            >
+                              {garmentCount === 1
+                                ? t('bindings.piecesOne', {
+                                    count: garmentCount,
+                                  })
+                                : t('bindings.piecesMany', {
+                                    count: garmentCount,
+                                  })}
+                            </ThemedText>
+                          </View>
+                        ) : null}
+                        {nsfw ? (
+                          <View
+                            style={[
+                              styles.nsfwBadge,
+                              {
+                                borderColor: theme?.colors.status.warning,
+                                backgroundColor: theme?.colors.status.warning
+                                  ? theme.colors.status.warning + '1A'
+                                  : undefined,
+                              },
+                            ]}
+                            testID={`appearance-nsfw-${appearance.id}`}
+                          >
+                            <ThemedText
+                              size={12}
+                              weight="bold"
+                              style={{ color: theme?.colors.status.warning }}
+                            >
+                              {t('bindings.nsfwChip')}
+                            </ThemedText>
+                          </View>
+                        ) : null}
+                      </View>
+                      <TouchableOpacity
+                        onPress={() => {
+                          void handleActivate(appearance, !appearance.isActive);
+                        }}
+                        disabled={busy}
+                        activeOpacity={0.8}
+                        accessibilityRole="button"
+                        accessibilityState={{
+                          selected: appearance.isActive,
+                          disabled: busy,
+                        }}
+                        accessibilityLabel={toggleLabel}
+                        testID={`appearance-toggle-${appearance.id}`}
+                        style={[
+                          styles.toggleButton,
+                          {
+                            borderColor:
+                              accent || theme?.colors.border.default,
+                            backgroundColor: accent
+                              ? accent + '14'
+                              : theme?.colors.background.surface,
+                          },
+                        ]}
                       >
-                        {t('bindings.active').toUpperCase()}
+                        <ThemedText
+                          size={13}
+                          weight="medium"
+                          numberOfLines={1}
+                          style={{
+                            color: accent || theme?.colors.text.primary,
+                          }}
+                        >
+                          {toggleLabel}
+                        </ThemedText>
+                      </TouchableOpacity>
+                    </View>
+                    {shownItem?.description ? (
+                      <ThemedText
+                        size={13}
+                        style={{ color: theme?.colors.text.secondary }}
+                        testID={`appearance-description-${appearance.id}`}
+                      >
+                        {shownItem.description}
                       </ThemedText>
                     ) : null}
+                    {shownItem && isWatermarkedItem(shownItem) ? (
+                      <WatermarkBadge
+                        testID={`appearance-watermark-${appearance.id}`}
+                      />
+                    ) : null}
                   </View>
-                  <ThemedText size={10} variant="muted" numberOfLines={1}>
-                    {outfitEntry
-                      ? t('bindings.boundTo', {
-                          name:
-                            outfitEntry.outfit.label ||
-                            shownItem?.name ||
-                            t('bindings.labelPlaceholder'),
-                        })
-                      : shownItem
-                        ? t('bindings.boundTo', { name: shownItem.name })
-                        : t('bindings.missingItem')}
-                  </ThemedText>
-                  {garmentNames !== '' ? (
-                    <ThemedText
-                      size={10}
-                      variant="secondary"
-                      numberOfLines={1}
-                      testID={`appearance-garments-${appearance.id}`}
-                    >
-                      {t('bindings.garments', { garments: garmentNames })}
-                    </ThemedText>
-                  ) : null}
-                  <ThemedText size={10} variant="muted" numberOfLines={1}>
-                    {keySubsetLabel(appearance.expressionKeys, t)}
-                  </ThemedText>
-                  {shownItem?.description ? (
-                    <ThemedText
-                      size={10}
-                      variant="secondary"
-                      testID={`appearance-description-${appearance.id}`}
-                    >
-                      {shownItem.description}
-                    </ThemedText>
-                  ) : null}
-                  {shownItem && isWatermarkedItem(shownItem) ? (
-                    <WatermarkBadge
-                      testID={`appearance-watermark-${appearance.id}`}
+                  <TouchableOpacity
+                    onPress={() => setMenuId(menuOpen ? null : appearance.id)}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('bindings.more')}
+                    testID={`appearance-more-${appearance.id}`}
+                    style={styles.moreButton}
+                  >
+                    <Icon
+                      name="dots-vertical"
+                      size={22}
+                      color={theme?.colors.text.secondary}
                     />
-                  ) : null}
+                  </TouchableOpacity>
                 </View>
-              </View>
 
-              <View style={styles.actionsRow}>
-                <AvatarChip
-                  label={
-                    appearance.isActive
-                      ? t('bindings.deactivate')
-                      : t('bindings.activate')
-                  }
-                  selected={appearance.isActive}
-                  disabled={busy}
-                  onPress={() => {
-                    void handleActivate(appearance, !appearance.isActive);
-                  }}
-                  testID={`appearance-toggle-${appearance.id}`}
-                />
-                <TouchableOpacity
-                  onPress={() => {
-                    void handleMove(appearance, -1);
-                  }}
-                  disabled={busy || index === 0}
-                  accessibilityRole="button"
-                  accessibilityLabel={t('bindings.moveUp')}
-                  testID={`appearance-up-${appearance.id}`}
-                  style={styles.iconButton}
-                >
-                  <Icon
-                    name="chevron-up"
-                    size={18}
-                    color={theme?.colors.text.muted}
+                {menuOpen ? (
+                  <View
+                    style={[
+                      styles.overflowMenu,
+                      {
+                        borderColor: theme?.colors.border.default,
+                        backgroundColor: theme?.colors.background.surface,
+                      },
+                    ]}
+                    testID={`appearance-menu-${appearance.id}`}
+                  >
+                    <TouchableOpacity
+                      onPress={() => {
+                        setMenuId(null);
+                        void handleMove(appearance, -1);
+                      }}
+                      disabled={busy || index === 0}
+                      accessibilityRole="button"
+                      accessibilityLabel={t('bindings.moveUp')}
+                      testID={`appearance-up-${appearance.id}`}
+                      style={[
+                        styles.menuRow,
+                        { opacity: busy || index === 0 ? 0.4 : 1 },
+                      ]}
+                    >
+                      <Icon
+                        name="chevron-up"
+                        size={20}
+                        color={theme?.colors.text.secondary}
+                      />
+                      <ThemedText size={15}>{t('bindings.moveUp')}</ThemedText>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={() => {
+                        setMenuId(null);
+                        void handleMove(appearance, 1);
+                      }}
+                      disabled={
+                        busy || index === visibleAppearances.length - 1
+                      }
+                      accessibilityRole="button"
+                      accessibilityLabel={t('bindings.moveDown')}
+                      testID={`appearance-down-${appearance.id}`}
+                      style={[
+                        styles.menuRow,
+                        {
+                          opacity:
+                            busy || index === visibleAppearances.length - 1
+                              ? 0.4
+                              : 1,
+                        },
+                      ]}
+                    >
+                      <Icon
+                        name="chevron-down"
+                        size={20}
+                        color={theme?.colors.text.secondary}
+                      />
+                      <ThemedText size={15}>{t('bindings.moveDown')}</ThemedText>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={() => {
+                        setMenuId(null);
+                        setSaveErrors([]);
+                        setDraft(
+                          editing
+                            ? null
+                            : { ...appearanceToDraft(appearance), gatingText: '' },
+                        );
+                      }}
+                      disabled={busy}
+                      accessibilityRole="button"
+                      accessibilityLabel={
+                        editing ? t('bindings.collapse') : t('bindings.edit')
+                      }
+                      testID={`appearance-edit-${appearance.id}`}
+                      style={styles.menuRow}
+                    >
+                      <Icon
+                        name="pencil-outline"
+                        size={20}
+                        color={theme?.colors.text.secondary}
+                      />
+                      <ThemedText size={15}>
+                        {editing ? t('bindings.collapse') : t('bindings.edit')}
+                      </ThemedText>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={() => {
+                        setMenuId(null);
+                        handleRemove(appearance);
+                      }}
+                      disabled={busy}
+                      accessibilityRole="button"
+                      accessibilityLabel={t('bindings.remove')}
+                      testID={`appearance-remove-${appearance.id}`}
+                      style={styles.menuRow}
+                    >
+                      <Icon
+                        name="delete-outline"
+                        size={20}
+                        color={theme?.colors.status.error}
+                      />
+                      <ThemedText
+                        size={15}
+                        style={{ color: theme?.colors.status.error }}
+                      >
+                        {t('bindings.remove')}
+                      </ThemedText>
+                    </TouchableOpacity>
+                  </View>
+                ) : null}
+
+                {editing && draft ? (
+                  <BindingEditor
+                    draft={draft}
+                    doc={doc}
+                    busy={busy}
+                    extraErrors={saveErrors}
+                    onChange={patchDraft}
+                    onSave={() => {
+                      void handleSave();
+                    }}
+                    onCancel={() => {
+                      setDraft(null);
+                      setSaveErrors([]);
+                    }}
                   />
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={() => {
-                    void handleMove(appearance, 1);
-                  }}
-                  disabled={busy || index === visibleAppearances.length - 1}
-                  accessibilityRole="button"
-                  accessibilityLabel={t('bindings.moveDown')}
-                  testID={`appearance-down-${appearance.id}`}
-                  style={styles.iconButton}
-                >
-                  <Icon
-                    name="chevron-down"
-                    size={18}
-                    color={theme?.colors.text.muted}
-                  />
-                </TouchableOpacity>
-                <AvatarChip
-                  label={editing ? t('bindings.collapse') : t('bindings.edit')}
-                  selected={editing}
-                  disabled={busy}
-                  onPress={() => {
-                    setSaveErrors([]);
-                    setDraft(
-                      editing
-                        ? null
-                        : { ...appearanceToDraft(appearance), gatingText: '' },
+                ) : null}
+              </ThemedCard>
+
+              {showGarments ? (
+                <View style={styles.garmentRow} testID="appearance-garments">
+                  {garmentList.map(garment => {
+                    const isOn = !garmentOffSet.has(garment.libraryItemId);
+                    const label = shortGarmentName(
+                      garment.name || garment.libraryItemId,
                     );
-                  }}
-                  testID={`appearance-edit-${appearance.id}`}
-                />
-                <AvatarChip
-                  label={t('bindings.remove')}
-                  disabled={busy}
-                  onPress={() => handleRemove(appearance)}
-                  testID={`appearance-remove-${appearance.id}`}
-                />
-              </View>
-
-              {editing && draft ? (
-                <BindingEditor
-                  draft={draft}
-                  doc={doc}
-                  busy={busy}
-                  extraErrors={saveErrors}
-                  onChange={patchDraft}
-                  onSave={() => {
-                    void handleSave();
-                  }}
-                  onCancel={() => {
-                    setDraft(null);
-                    setSaveErrors([]);
-                  }}
-                />
+                    return (
+                      <AvatarChip
+                        key={garment.libraryItemId}
+                        label={label}
+                        selected={isOn}
+                        showCheck={isOn}
+                        checkTestID={
+                          isOn
+                            ? `appearance-garment-${garment.libraryItemId}-on`
+                            : undefined
+                        }
+                        disabled={busy}
+                        onPress={() => {
+                          void handleToggleGarment(
+                            appearance,
+                            garment,
+                            garmentList,
+                          );
+                        }}
+                        accessibilityLabel={t(
+                          isOn ? 'bindings.garmentOn' : 'bindings.garmentOff',
+                          { name: label },
+                        )}
+                        testID={`appearance-garment-${garment.libraryItemId}`}
+                      />
+                    );
+                  })}
+                </View>
               ) : null}
-            </ThemedCard>
+            </View>
           );
         })}
 
@@ -1342,9 +1761,7 @@ export const CharacterAppearancesScreen: React.FC = () => {
             const draftItem = draftOutfit?.lookItem ??
               itemsById.get(draft.libraryItemId) ??
               null;
-            const draftGarments = (draftOutfit?.garmentItems ?? [])
-              .map(garment => garment.name)
-              .join(', ');
+            const draftGarmentCount = draftOutfit?.garmentItems.length ?? 0;
             return (
           <ThemedCard elevated style={styles.card}>
             <View style={styles.bindingRow}>
@@ -1354,30 +1771,45 @@ export const CharacterAppearancesScreen: React.FC = () => {
                     ? outfitPreviewAssetId(draftOutfit)
                     : libraryItemPreviewAssetId(draftItem)
                 }
-                size={56}
-                radius={10}
+                size={64}
+                radius={12}
               />
               <View style={styles.bindingBody}>
-                <ThemedText size={13} weight="medium" numberOfLines={1}>
+                <ThemedText size={16} weight="medium" numberOfLines={1}>
                   {draft.label || t('bindings.labelPlaceholder')}
                 </ThemedText>
-                <ThemedText size={10} variant="muted" numberOfLines={1}>
-                  {draftOutfit?.outfit.label ?? draftItem?.name ?? ''}
+                <ThemedText
+                  size={13}
+                  numberOfLines={1}
+                  style={{ color: theme?.colors.text.secondary }}
+                >
+                  {draftOutfit?.set.name ?? draftItem?.name ?? ''}
                 </ThemedText>
-                {draftGarments !== '' ? (
-                  <ThemedText
-                    size={10}
-                    variant="secondary"
-                    numberOfLines={1}
+                {draftGarmentCount > 0 ? (
+                  <View
+                    style={[
+                      styles.pieceChip,
+                      {
+                        borderColor: theme?.colors.border.default,
+                        backgroundColor: theme?.colors.background.surface,
+                      },
+                    ]}
                     testID="appearance-draft-garments"
                   >
-                    {t('bindings.garments', { garments: draftGarments })}
-                  </ThemedText>
+                    <ThemedText
+                      size={13}
+                      style={{ color: theme?.colors.text.secondary }}
+                    >
+                      {draftGarmentCount === 1
+                        ? t('bindings.piecesOne', { count: draftGarmentCount })
+                        : t('bindings.piecesMany', { count: draftGarmentCount })}
+                    </ThemedText>
+                  </View>
                 ) : null}
                 {draftItem?.description ? (
                   <ThemedText
-                    size={10}
-                    variant="secondary"
+                    size={13}
+                    style={{ color: theme?.colors.text.secondary }}
                     testID="appearance-draft-description"
                   >
                     {draftItem.description}
@@ -1404,52 +1836,66 @@ export const CharacterAppearancesScreen: React.FC = () => {
           })()
         ) : null}
 
-        {backupsAvailable ? (
-          <View style={styles.backupSection} testID="avatar-card-backups">
-            <ThemedText size={13} weight="bold">
+        {backupsAvailable && cardBackups.length > 0 ? (
+          <View
+            style={[
+              styles.backupSection,
+              {
+                borderColor: theme?.colors.border.default,
+                backgroundColor: theme?.colors.background.surface,
+              },
+            ]}
+            testID="avatar-card-backups"
+          >
+            <ThemedText size={16} weight="bold">
               {t('bindings.cardBackups.title')}
             </ThemedText>
-            <ThemedText size={10} variant="muted">
+            <ThemedText
+              size={13}
+              style={{ color: theme?.colors.text.secondary }}
+            >
               {t('bindings.cardBackups.hint')}
             </ThemedText>
-            {cardBackups.length === 0 ? (
-              <ThemedText size={11} variant="muted">
-                {t('bindings.cardBackups.empty')}
-              </ThemedText>
-            ) : (
-              cardBackups.map(backup => (
-                <View
-                  key={backup.id}
-                  style={styles.backupRow}
-                  testID={`avatar-card-backup-${backup.id}`}
-                >
-                  <View style={styles.flex}>
-                    <ThemedText size={11} weight="medium" numberOfLines={1}>
-                      {backup.reason || backup.id}
-                    </ThemedText>
-                    <ThemedText size={10} variant="muted" numberOfLines={1}>
-                      {backup.createdAt}
-                    </ThemedText>
-                  </View>
-                  <AvatarChip
-                    label={t('bindings.cardBackups.download')}
-                    disabled={backupBusyId !== null}
-                    onPress={() => {
-                      void handleDownloadBackup(backup);
-                    }}
-                    testID={`avatar-card-backup-download-${backup.id}`}
-                  />
-                  <AvatarChip
-                    label={t('bindings.cardBackups.restore')}
-                    disabled={backupBusyId !== null}
-                    onPress={() => {
-                      void handleRestoreBackup(backup);
-                    }}
-                    testID={`avatar-card-backup-restore-${backup.id}`}
-                  />
+            {cardBackups.map(backup => (
+              <View
+                key={backup.id}
+                style={styles.backupRow}
+                testID={`avatar-card-backup-${backup.id}`}
+              >
+                <View style={styles.flex}>
+                  <ThemedText size={15} weight="medium" numberOfLines={1}>
+                    {backup.reason === 'set_update'
+                      ? t('bindings.cardBackups.reasonSetUpdate')
+                      : backup.reason === 'restore_point'
+                        ? t('bindings.cardBackups.reasonRestorePoint')
+                        : backup.reason || backup.id}
+                  </ThemedText>
+                  <ThemedText
+                    size={13}
+                    numberOfLines={1}
+                    style={{ color: theme?.colors.text.secondary }}
+                  >
+                    {backup.createdAt}
+                  </ThemedText>
                 </View>
-              ))
-            )}
+                <AvatarChip
+                  label={t('bindings.cardBackups.download')}
+                  disabled={backupBusyId !== null}
+                  onPress={() => {
+                    void handleDownloadBackup(backup);
+                  }}
+                  testID={`avatar-card-backup-download-${backup.id}`}
+                />
+                <AvatarChip
+                  label={t('bindings.cardBackups.restore')}
+                  disabled={backupBusyId !== null}
+                  onPress={() => {
+                    void handleRestoreBackup(backup);
+                  }}
+                  testID={`avatar-card-backup-restore-${backup.id}`}
+                />
+              </View>
+            ))}
           </View>
         ) : null}
       </ScrollView>
@@ -1473,53 +1919,103 @@ export const CharacterAppearancesScreen: React.FC = () => {
 
 function inputStyle(theme: Theme | null | undefined) {
   return {
-    color: theme?.colors.text.primary ?? '#ffffff',
-    borderColor: theme?.colors.border.default ?? '#333333',
-    backgroundColor: theme?.colors.background.surface ?? '#151d30',
+    color: theme?.colors.text.primary,
+    borderColor: theme?.colors.border.default,
+    backgroundColor: theme?.colors.background.surface,
   };
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
   flex: { flex: 1 },
-  content: { paddingHorizontal: 14, paddingTop: 8, gap: 10 },
+  content: { paddingHorizontal: 16, paddingTop: 8, gap: 12 },
   headerChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 6,
     borderRadius: 999,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingHorizontal: 12,
+    minHeight: 44,
   },
-  headRow: {
+  card: { padding: 12, gap: 10 },
+  bindingRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
+  thumb: { flexShrink: 0 },
+  bindingBody: { flex: 1, minWidth: 0, gap: 4 },
+  bindingName: { flexShrink: 1 },
+  metaRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    flexWrap: 'wrap',
-    gap: 10,
+    gap: 6,
   },
-  headTitle: { flexShrink: 1 },
-  card: { padding: 12, gap: 8 },
-  bindingRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  bindingBody: { flex: 1, gap: 2 },
-  nameRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  bindingName: { flex: 1 },
-  actionsRow: {
+  metaChips: {
+    flex: 1,
+    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
     flexWrap: 'wrap',
     gap: 6,
   },
-  iconButton: { padding: 4 },
+  activeBadge: {
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  pieceChip: {
+    alignSelf: 'flex-start',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  nsfwBadge: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  toggleButton: {
+    minWidth: 44,
+    minHeight: 44,
+    paddingHorizontal: 10,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  moreButton: {
+    width: 44,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  garmentRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 8,
+  },
+  overflowMenu: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 12,
+    paddingVertical: 4,
+  },
+  menuRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    minHeight: 44,
+    paddingHorizontal: 12,
+  },
   editor: {
     borderTopWidth: StyleSheet.hairlineWidth,
     paddingTop: 10,
     gap: 6,
   },
   editorActions: {
-    flexDirection: 'row',
-    justifyContent: 'flex-end',
-    gap: 10,
+    gap: 8,
     marginTop: 4,
   },
   field: { gap: 4 },
@@ -1532,9 +2028,9 @@ const styles = StyleSheet.create({
   input: {
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: 10,
-    paddingHorizontal: 10,
-    height: 40,
-    fontSize: 13,
+    paddingHorizontal: 12,
+    height: 48,
+    fontSize: 15,
   },
   textArea: { height: 72, textAlignVertical: 'top', paddingTop: 8 },
   banner: {
@@ -1548,42 +2044,59 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     bottom: 0,
-    backgroundColor: 'rgba(0,0,0,0.55)',
     justifyContent: 'flex-end',
   },
   pickerPanel: {
-    maxHeight: '75%',
+    maxHeight: '78%',
     borderTopLeftRadius: 20,
     borderTopRightRadius: 20,
-    padding: 16,
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: 16,
     gap: 8,
   },
   pickerHead: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 8,
   },
-  pickerList: { maxHeight: 380 },
+  closeButton: {
+    width: 44,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pickerList: { maxHeight: 420 },
   pickerRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    paddingVertical: 8,
+    gap: 12,
+    paddingVertical: 10,
     borderBottomWidth: StyleSheet.hairlineWidth,
+    minHeight: 72,
   },
-  pickerRowText: { flex: 1, gap: 2 },
+  pickerRowText: { flex: 1, gap: 3 },
+  pickerTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  typeChip: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
   backupSection: {
     marginTop: 8,
     padding: 12,
-    gap: 6,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: 'rgba(148,163,184,0.35)',
+    gap: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 14,
   },
   backupRow: {
     flexDirection: 'row',
     alignItems: 'center',
     flexWrap: 'wrap',
     gap: 8,
+    minHeight: 48,
   },
 });
 

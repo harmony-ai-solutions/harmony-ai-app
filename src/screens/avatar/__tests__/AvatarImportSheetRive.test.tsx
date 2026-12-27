@@ -206,6 +206,7 @@ describe('AvatarImportSheet — rive watermark gate', () => {
   it('blocks submit until the explicit override, then imports with the flag', async () => {
     await pickWatermarkedRiv();
     const screen = await render(<AvatarImportSheet {...props} />);
+    await fireEvent.press(screen.getByTestId('avatar-import-mode-files'));
 
     fireEvent.press(screen.getByTestId('avatar-import-pick-files'));
 
@@ -259,6 +260,7 @@ describe('AvatarImportSheet — rive watermark gate', () => {
       { uri: 'file:///tmp/slow.riv', name: 'slow.riv', type: '' },
     ]);
     const screen = await render(<AvatarImportSheet {...props} />);
+    await fireEvent.press(screen.getByTestId('avatar-import-mode-files'));
     fireEvent.press(screen.getByTestId('avatar-import-pick-files'));
 
     await waitFor(() => {
@@ -275,6 +277,7 @@ describe('AvatarImportSheet — rive watermark gate', () => {
       { uri: 'file:///tmp/broken.riv', name: 'broken.riv', type: '' },
     ]);
     const screen = await render(<AvatarImportSheet {...props} />);
+    await fireEvent.press(screen.getByTestId('avatar-import-mode-files'));
     fireEvent.press(screen.getByTestId('avatar-import-pick-files'));
 
     await waitFor(() => {

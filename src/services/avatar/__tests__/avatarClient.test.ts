@@ -44,6 +44,7 @@ import {
   listSets,
   loadAvatarAssetDataUrl,
   restoreCardBackup,
+  updateAppearance,
   updateLibraryItem,
   resetAvatarAssetCacheLifecycleForTests,
   saveExpressionSet,
@@ -871,6 +872,42 @@ describe('bundle format client (contract 1.21.0)', () => {
     });
     const rows = await listAppearances('prof-1');
     expect(rows[0].outfitRowId).toBe('avout-1');
+  });
+
+  it('sends garments_off on appearance update and maps the returned off list', async () => {
+    const transport = transportFake(200, {
+      id: 'avap-2',
+      character_profile_id: 'prof-1',
+      library_item_id: 'avli-1',
+      outfit_row_id: 'avout-1',
+      label: 'Outfit',
+      garments_off_json: '["gar-1","gar-2"]',
+      is_active: 1,
+    });
+    const updated = await updateAppearance('prof-1', 'avap-2', {
+      garmentsOff: ['gar-1', 'gar-2'],
+    });
+    expect(transport.mock.calls[0][0]).toMatchObject({
+      method: 'PUT',
+      path: '/api/avatar/characters/prof-1/appearances/avap-2',
+      body: { garments_off: ['gar-1', 'gar-2'] },
+    });
+    expect(updated.garmentsOff).toEqual(['gar-1', 'gar-2']);
+
+    transport.mockResolvedValueOnce({
+      status: 200,
+      body: {
+        items: [
+          {
+            id: 'avap-2',
+            outfit_row_id: 'avout-1',
+            garments_off_json: '["gar-2"]',
+          },
+        ],
+      },
+    });
+    const rows = await listAppearances('prof-1');
+    expect(rows[0].garmentsOff).toEqual(['gar-2']);
   });
 
   it('maps the unsupported_format_version rejection to the newer-app message', async () => {

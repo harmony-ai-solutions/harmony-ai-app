@@ -218,7 +218,7 @@
  * `avatarSetList`, `avatarSetCardOverwrite`, `avatarSetCardCopy`,
  * `characterCardBackups`, `characterCardRestore`.
  */
-export const ENGINE_CONTRACT_VERSION = '1.21.0';
+export const ENGINE_CONTRACT_VERSION = '1.22.0';
 
 /** Outcome of a contract-version comparison. */
 export interface ContractVersionCheck {

@@ -3,8 +3,9 @@
  *
  * Responsibilities, all host-owned (the engine never stores view-mode state):
  *
- *   - the per-entity stored `StageMode` preference and the user-level
- *     `avatarsOff` flag, persisted to **AsyncStorage**;
+ *   - the per-entity stored `StageMode` preference, the user-level
+ *     `avatarsOff` flag and the global `blinkEnabled` switch, persisted to
+ *     **AsyncStorage**;
  *   - the resolved mode, DELEGATED to the shared `resolveStageMode` from
  *     `@soulbitsai/avatar-stage` (no second implementation to drift);
  *   - the normalised `GET /api/avatar/entities/:id/state` snapshot per entity
@@ -37,6 +38,7 @@ import {
   type CharacterAppearanceSync,
   type CharacterExpressionPayload,
   type ExpressionSetPayload,
+  type SetGarmentsPayload,
   type StageEvent,
   type StageHandle,
   type StageMode,
@@ -104,6 +106,8 @@ export interface AvatarStageState {
   modeByEntity: Record<string, StageMode>;
   /** User-level "avatars off". Never rewrites the per-entity preferences. */
   avatarsOff: boolean;
+  /** Global blink switch applied to every mounted stage (default on). */
+  blinkEnabled: boolean;
   /** Mode the entity was in before the current one (ESC / "back to previous"). */
   previousModeByEntity: Record<string, StageMode>;
   /** Normalised `GET /api/avatar/entities/:id/state` snapshots. */
@@ -133,6 +137,7 @@ export interface AvatarStageState {
 const INITIAL_STATE: AvatarStageState = {
   modeByEntity: {},
   avatarsOff: false,
+  blinkEnabled: true,
   previousModeByEntity: {},
   snapshotCache: {},
   activeAppearanceByEntity: {},
@@ -191,6 +196,7 @@ export function hydrateAvatarStageStore(): Promise<void> {
     setState({
       modeByEntity: prefs.modeByEntity,
       avatarsOff: prefs.avatarsOff,
+      blinkEnabled: prefs.blinkEnabled,
       hydrated: true,
     });
   })();
@@ -259,7 +265,11 @@ export const avatarStageActions = {
       previousModeByEntity: { ...state.previousModeByEntity, [entityId]: previous },
     });
     void persistAvatarPreferences(
-      { modeByEntity, avatarsOff: state.avatarsOff },
+      {
+        modeByEntity,
+        avatarsOff: state.avatarsOff,
+        blinkEnabled: state.blinkEnabled,
+      },
       preferenceStorage,
     );
     return true;
@@ -274,9 +284,41 @@ export const avatarStageActions = {
     const avatarsOff = value === true;
     setState({ avatarsOff });
     void persistAvatarPreferences(
-      { modeByEntity: state.modeByEntity, avatarsOff },
+      {
+        modeByEntity: state.modeByEntity,
+        avatarsOff,
+        blinkEnabled: state.blinkEnabled,
+      },
       preferenceStorage,
     );
+  },
+
+  /**
+   * Set the global blink switch (phase 13-3). Persists with the other avatar
+   * preferences and sends a host-local `setBlink` action to every live stage
+   * handle; a stage mounting later reads the current value at ready. No stage
+   * is re-seeded.
+   */
+  setBlinkEnabled(value: boolean): void {
+    const blinkEnabled = value !== false;
+    const changed = state.blinkEnabled !== blinkEnabled;
+    setState({ blinkEnabled });
+    void persistAvatarPreferences(
+      {
+        modeByEntity: state.modeByEntity,
+        avatarsOff: state.avatarsOff,
+        blinkEnabled,
+      },
+      preferenceStorage,
+    );
+    if (!changed) return;
+    const event: StageEvent = {
+      type: 'setBlink',
+      payload: { enabled: blinkEnabled },
+    };
+    for (const entityId of Array.from(handlesByEntity.keys())) {
+      avatarStageActions.dispatchStageEvent(entityId, event);
+    }
   },
 
   /**
@@ -563,6 +605,42 @@ export const avatarStageActions = {
       handlesByEntity.delete(entityId);
       pendingEventsByEntity.delete(entityId);
     }
+  },
+
+  /**
+   * Forward a garment switch to the live stage only when the switched binding
+   * is the one mounted there. A missing handle (chat-only / not mounted) or a
+   * different active binding is a no-op.
+   */
+  sendStageGarments(entityId: string, action: SetGarmentsPayload): boolean {
+    if (typeof entityId !== 'string' || entityId === '') return false;
+    if (!action || typeof action !== 'object') return false;
+    const appearanceId =
+      typeof action.appearance_id === 'string' ? action.appearance_id.trim() : '';
+    if (appearanceId === '') return false;
+    const handle = handlesByEntity.get(entityId);
+    if (!handle) return false;
+    const active = state.activeAppearanceByEntity[entityId];
+    if (active && active.id !== appearanceId) return false;
+    try {
+      const snapshot = handle.snapshot?.() as
+        | { appearance?: { bindingId?: string | null } }
+        | undefined;
+      const mountedBinding = snapshot?.appearance?.bindingId;
+      if (
+        typeof mountedBinding === 'string' &&
+        mountedBinding !== '' &&
+        mountedBinding !== appearanceId
+      ) {
+        return false;
+      }
+    } catch {
+      /* readback is diagnostic; the cached active binding already decided */
+    }
+    return avatarStageActions.dispatchStageEvent(entityId, {
+      type: 'setGarments',
+      payload: action,
+    });
   },
 
   /**

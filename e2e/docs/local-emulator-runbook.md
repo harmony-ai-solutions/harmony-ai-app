@@ -280,6 +280,151 @@ folder with per-command screenshots.
 
 ---
 
+## 8a. Bundle-format flows (03–08) and host-side API check
+
+The bundle flows (`03-import-bundle` through `08-garment-switches`) prove the `.sba`
+format end to end on this host-emulator path. They run **in order in one
+Maestro invocation** and each continues the data state the previous flow
+leaves; do not run 04–08 on their own after a fresh install (flow 04 starts
+from the Avatar library screen flow 03 leaves behind; flow 08 uses the clothes
+set flow 07 installed, bound and left on the appearances screen). Flow 03 also proves the
+set is listed once (an `assertNotVisible` on the set-card UUID pattern at index
+1), and flow 07 proves the clothes set's base body look id (its
+`GET /api/avatar/library` row has role `body`) is not offered as a picker item
+or in any outfit's garment list, and that no `avatar-library-set-look-<id>`
+row is shown because a body is not a library design of its own. Flow 08 then
+activates the clothes default outfit, asserts one garment chip per garment
+(`appearance-garments`), toggles the top and then every garment off while
+checking the stage snapshots (top off, all off), restores all chips and
+captures the active card with its moved `Wear` / `Take off` button. Clear the app
+once before the run:
+
+```powershell
+adb shell pm clear ai.soulbits.chat.dev
+```
+
+### Fixtures
+
+Use these source files from the `avatar-assets` repository:
+
+- `draconia/production/sba/soulbits.draconia.default.sba` (Rive set, 11 looks)
+- `draconia/production/sba/soulbits.draconia.vrm-solid.sba` (simple VRM)
+- `draconia/production/sba/soulbits.draconia.vrm-clothes.sba` (complex VRM)
+- `draconia/card/draconia_malfoy_postwar.png` (changed card)
+
+Build the changed-card update bundle in its own folder under a temp fixtures
+directory from a copy of `tools/sba-set/descriptors/draconia-default.json` with
+`card` pointed at the postwar PNG (paths made absolute; the file name stays
+`soulbits.draconia.default.sba`):
+
+```powershell
+$fixtures = 'C:\Users\sge20\AppData\Local\Temp\opencode\7-1-E2eBundleFlows\fixtures'
+# ... descriptor copy + card override; then from tools/sba-set:
+C:\Python313\python.exe -m sba_set build <descriptor-copy> --out "$fixtures\update-card"
+```
+
+Push the four files DocumentsUI needs with distinct device names (the engine
+does not trust the file name; identity is the manifest content digest):
+
+```powershell
+$push = 'e2e\scripts\bundle-push.ps1'
+powershell -NoProfile -ExecutionPolicy Bypass -File $push -BundlePath <...\soulbits.draconia.default.sba> -DeviceName draconia-default.sba
+powershell -NoProfile -ExecutionPolicy Bypass -File $push -BundlePath "$fixtures\update-card\soulbits.draconia.default.sba" -DeviceName draconia-update.sba
+powershell -NoProfile -ExecutionPolicy Bypass -File $push -BundlePath <...\soulbits.draconia.vrm-solid.sba> -DeviceName vrm-solid.sba
+powershell -NoProfile -ExecutionPolicy Bypass -File $push -BundlePath <...\soulbits.draconia.vrm-clothes.sba> -DeviceName vrm-clothes.sba
+```
+
+`bundle-push.ps1` pushes to `/sdcard/Download/<DeviceName>` and sends the
+`MEDIA_SCANNER_SCAN_FILE` broadcast so DocumentsUI lists the file.
+
+# The APK build refreshes the embedded engine sidecar, contract gate and stage
+# assets first; the embedded engine version is printed by the build.
+powershell -NoProfile -ExecutionPolicy Bypass -File e2e\build-apk.ps1
+
+### Host relay for flows 04, 06, 07 and 08
+
+The embedded engine listens on a random loopback port discovered per boot
+(§7). Maestro flows 04 (ten stances), 06 (card profile assertions), 07
+(appearance ids) and 08 (garment chips ids from the entity snapshot) call the engine's management API from inside the container.
+Start the host relay in a separate PowerShell window:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File e2e\scripts\bundle-relay.ps1 -Port 37242
+```
+
+With no `-TargetUrl`, the relay scans the device's loopback listeners over adb,
+probes them through a temporary `adb forward`, caches the management port, and
+injects the default `X-Admin-API-Key: admin` on every forwarded request. This
+keeps working even though the compose run reinstalls the APK and the embedded
+engine therefore picks a new port after the relay starts.
+
+**Binding:** by default the relay does **not** bind every interface. It listens
+on `127.0.0.1` plus the auto-detected WSL/Docker virtual adapter IPv4
+address(es) (the `vEthernet (WSL …)` / Hyper-V virtual adapters; the startup
+line prints the exact bound addresses). Use `-BindAddress <ip>` to replace the
+non-loopback auto-detected address(es) (loopback remains bound), or `-BindAll`
+as an explicit opt-in that prints a warning and binds `0.0.0.0`. Before a run,
+probe the relay from inside the maestro-runner container (a tiny Maestro flow
+calling `http.get('http://host.docker.internal:37242/api/avatar/sets')` must
+return 200) to confirm the narrow binding is reachable. Stop the relay when the
+run is over (Ctrl+C or `Stop-Process -Id <pid>`).
+
+### Run the bundle flows
+
+```powershell
+$env:MAESTRO_INCLUDE_TAGS = 'bundle'              # flows 03..08 (flow 07 also has 'vrm')
+$env:BUNDLE_API_URL = 'http://host.docker.internal:37242'
+docker compose -f e2e/docker-compose.yml run --rm --no-deps `
+  -v C:/Users/sge20/.android:/root/.android `
+  -e ADB_TARGET=host.docker.internal:5555 `
+  maestro-runner
+Remove-Item Env:MAESTRO_INCLUDE_TAGS, Env:BUNDLE_API_URL
+```
+
+`MAESTRO_INCLUDE_TAGS=vrm` selects flow 07 alone. For local iteration without
+reinstalling the APK (and without restarting the engine), set
+`MAESTRO_SKIP_INSTALL=1` and point `MAESTRO_TEST_TARGET` at one flow file, e.g.
+`/app/.maestro/06-card-changed.yaml`; app data is preserved either way unless
+`pm clear` is run.
+
+The service writes `e2e\reports\junit-report.xml` and per-flow debug output
+under `e2e\reports\debug\`; the accepted bundle run's JUnit and screenshots are
+kept under `e2e\reports\bundle\`.
+
+### Host-side bundle API check
+
+The API check expects a fresh app state (the first install must answer
+`already_installed=false`). Boot the app, discover and forward the management
+port as in §7, then run:
+
+```powershell
+adb shell pm clear ai.soulbits.chat.dev
+adb shell am start -n ai.soulbits.chat.dev/ai.soulbits.chat.MainActivity
+# wait for the shell, discover the management port (netstat + /api/avatar/sets), then:
+adb forward tcp:<management-port> tcp:<management-port>
+
+powershell -NoProfile -ExecutionPolicy Bypass -File e2e\scripts\bundle-api-check.ps1 `
+  -BaseUrl http://127.0.0.1:<management-port> `
+  -BundlePath <fixtures>\source\soulbits.draconia.default.sba `
+  -ClothesBundlePath <fixtures>\source\soulbits.draconia.vrm-clothes.sba
+```
+
+It checks: `inspect-bundle` writes nothing; `install-bundle` installs
+(`already_installed=false`); a repeat install answers `already_installed=true`;
+two exports have the same SHA-256; installing an export over the installed set
+answers `already_installed=true`; a copy with `format_version: 2` answers 422
+`unsupported_format_version`; a copy with a dangling outfit look answers 422
+`invalid_manifest`; and neither broken bundle changes the sets/library. It also
+installs and binds the VRM clothes bundle, switches one garment off through the
+appearance update route and asserts it is under the manifest's `garments_off`
+and gone from `garments`; an unknown garment id answers 422 `unknown_garment`;
+a non-empty list on the Rive (non-form-B) default appearance answers 422
+`no_garments`; and an empty list restores all garments. `-ClothesBundlePath` is
+optional when `soulbits.draconia.vrm-clothes.sba` sits next to `BundlePath`.
+This replaces the plan's "file hash equals the build report" wording per spec §7:
+export bytes need not equal the installed bytes; identity is the manifest
+content digest.
+
 ## 9. Import character cards
 
 Two ways, both validated. Prefer the app UI when you are testing the UI; use the
@@ -363,6 +508,7 @@ entries with keys) is in
 
 ```powershell
 # stop everything this runbook leaves running, innermost first
+# (host relay from section 8a: Ctrl+C, or Stop-Process -Id <pid>)
 adb forward --remove-all                       # drop the management-API forwards
 adb emu kill                                   # graceful emulator shutdown (keeps userdata)
 # or: Get-Process -Name qemu-system-x86_64* | Stop-Process

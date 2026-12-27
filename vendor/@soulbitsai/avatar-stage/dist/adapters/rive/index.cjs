@@ -22,6 +22,134 @@ function normalizeVariant(variant) {
   return variant.trim().toLowerCase();
 }
 
+// src/blink.ts
+var BLINK_CLOSE_MS = 80;
+var BLINK_HOLD_MS = 70;
+var BLINK_OPEN_MS = 170;
+var BLINK_DURATION_MS = BLINK_CLOSE_MS + BLINK_HOLD_MS + BLINK_OPEN_MS;
+var BLINK_FIRST_MIN_MS = 1500;
+var BLINK_FIRST_MAX_MS = 4e3;
+var BLINK_INTERVAL_MIN_MS = 2500;
+var BLINK_INTERVAL_MAX_MS = 6e3;
+var BLINK_DOUBLE_PROBABILITY = 0.12;
+var BLINK_DOUBLE_GAP_MIN_MS = 280;
+var BLINK_DOUBLE_GAP_MAX_MS = 420;
+var BlinkScheduler = class {
+  random;
+  enabled;
+  /** Scheduler time in ms (advanced only by `update` while active). */
+  nowMs = 0;
+  /** Next scheduled blink start (ms), or null while disabled. */
+  nextBlinkAtMs = null;
+  /** Start of the blink currently being rendered, or null. */
+  activeStartMs = null;
+  /** The next scheduled blink is the second blink of a double blink. */
+  secondOfDouble = false;
+  constructor(options = {}) {
+    this.random = typeof options.random === "function" ? options.random : () => Math.random();
+    this.enabled = options.enabled !== false;
+    if (this.enabled) this.nextBlinkAtMs = this.sampleFirstDelay();
+  }
+  /**
+   * Advance by `dtMs`. Returns the blink weight at the end of the step and
+   * whether a blink starts in this step. While disabled, paused or hidden no
+   * time advances and nothing fires.
+   */
+  update(dtMs, options = {}) {
+    if (!this.enabled || options.paused === true || options.hidden === true) {
+      return { weight: 0, trigger: false, triggerAt: null };
+    }
+    const dt = typeof dtMs === "number" && Number.isFinite(dtMs) ? Math.max(0, dtMs) : 0;
+    this.nowMs += dt;
+    let trigger = false;
+    let triggerAt = null;
+    if (this.nextBlinkAtMs !== null && this.nowMs >= this.nextBlinkAtMs) {
+      let startAt = this.nextBlinkAtMs;
+      if (this.nowMs - startAt > BLINK_INTERVAL_MAX_MS) {
+        startAt = this.nowMs;
+      }
+      this.activeStartMs = startAt;
+      trigger = true;
+      triggerAt = startAt;
+      if (this.secondOfDouble) {
+        this.secondOfDouble = false;
+        this.nextBlinkAtMs = startAt + this.sampleInterval();
+      } else if (this.random01() < BLINK_DOUBLE_PROBABILITY) {
+        this.secondOfDouble = true;
+        this.nextBlinkAtMs = startAt + this.sampleDoubleGap();
+      } else {
+        this.nextBlinkAtMs = startAt + this.sampleInterval();
+      }
+    }
+    return { weight: this.weightAt(this.nowMs), trigger, triggerAt };
+  }
+  /** Turn the scheduler on or off. Disabling stops it at once (no blink). */
+  setEnabled(enabled) {
+    const next = enabled === true;
+    if (next === this.enabled) return;
+    this.enabled = next;
+    this.activeStartMs = null;
+    this.secondOfDouble = false;
+    if (next) {
+      this.nextBlinkAtMs = this.nowMs + this.sampleInterval();
+    } else {
+      this.nextBlinkAtMs = null;
+    }
+  }
+  /** Is the scheduler enabled? */
+  isEnabled() {
+    return this.enabled;
+  }
+  /** Scheduler time in ms (for diagnostics/tests). */
+  getTimeMs() {
+    return this.nowMs;
+  }
+  /** Weight at the current scheduler time (0 when no blink is running). */
+  getWeight() {
+    return this.weightAt(this.nowMs);
+  }
+  weightAt(timeMs) {
+    if (this.activeStartMs === null) return 0;
+    const elapsed = timeMs - this.activeStartMs;
+    if (elapsed >= BLINK_DURATION_MS) {
+      this.activeStartMs = null;
+      return 0;
+    }
+    if (elapsed < 0) return 0;
+    if (elapsed < BLINK_CLOSE_MS) return elapsed / BLINK_CLOSE_MS;
+    if (elapsed < BLINK_CLOSE_MS + BLINK_HOLD_MS) return 1;
+    const open = elapsed - (BLINK_CLOSE_MS + BLINK_HOLD_MS);
+    return Math.max(0, 1 - open / BLINK_OPEN_MS);
+  }
+  random01() {
+    let sample = 0;
+    try {
+      sample = this.random();
+    } catch {
+      sample = 0;
+    }
+    if (typeof sample !== "number" || !Number.isFinite(sample)) sample = 0;
+    if (sample < 0) return 0;
+    if (sample > 1) return 1;
+    return sample;
+  }
+  sampleFirstDelay() {
+    return BLINK_FIRST_MIN_MS + this.random01() * (BLINK_FIRST_MAX_MS - BLINK_FIRST_MIN_MS);
+  }
+  sampleInterval() {
+    return BLINK_INTERVAL_MIN_MS + this.random01() * (BLINK_INTERVAL_MAX_MS - BLINK_INTERVAL_MIN_MS);
+  }
+  sampleDoubleGap() {
+    return BLINK_DOUBLE_GAP_MIN_MS + this.random01() * (BLINK_DOUBLE_GAP_MAX_MS - BLINK_DOUBLE_GAP_MIN_MS);
+  }
+};
+function parseSetBlinkPayload(value) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const record = value;
+  if (typeof record.enabled !== "boolean") return null;
+  return { enabled: record.enabled };
+}
+
 // src/keys.ts
 var PLUGIN_KEY_PREFIX = "plugin:";
 function parsePluginKey(key) {
@@ -488,6 +616,22 @@ function collectTriggers(raw, issues) {
   triggers.thinking = read(["thinking", "thinkingStart", "thinking_start"]);
   return triggers;
 }
+function collectBlinkTrigger(raw, issues) {
+  if (!isRecord2(raw)) return null;
+  const value = raw.blink;
+  if (value === void 0 || value === null) return null;
+  const mapping = normalizeMapping(value);
+  if (!mapping) {
+    issues.push({
+      code: "malformed_trigger",
+      severity: "warning",
+      path: "triggers.blink",
+      message: "triggers.blink has no usable `input`; ignored"
+    });
+    return null;
+  }
+  return mapping.input;
+}
 function collectAssets(source) {
   const byKey = /* @__PURE__ */ new Map();
   const all = [];
@@ -577,6 +721,7 @@ function parseRiveManifest(source) {
   const visemes = collectVisemes(doc.visemes ?? doc.viseme_map, issues);
   const stances = collectMappings(doc.stances ?? doc.stance_mappings, "stances", issues);
   const triggers = collectTriggers(doc.triggers, issues);
+  const blinkTrigger = collectBlinkTrigger(doc.triggers, issues);
   const viewParse = parseViewPresets(doc.views);
   for (const viewIssue of viewParse.issues) {
     issues.push({
@@ -636,6 +781,7 @@ function parseRiveManifest(source) {
     visemes,
     stances,
     triggers,
+    blinkTrigger,
     views,
     defaultState,
     source: resolvedSource,
@@ -886,6 +1032,8 @@ function readRiveOptions(raw) {
   }
   const log = raw.log;
   if (typeof log === "function") options.log = log;
+  const blinkRandom = raw.blinkRandom;
+  if (typeof blinkRandom === "function") options.blinkRandom = blinkRandom;
   return options;
 }
 var RiveAdapter = class {
@@ -898,6 +1046,7 @@ var RiveAdapter = class {
   fitName;
   alignmentName;
   transitionMs;
+  blinkScheduler;
   manifest = null;
   runtime = null;
   runtimePromise = null;
@@ -950,6 +1099,7 @@ var RiveAdapter = class {
     this.devicePixelRatio = options.devicePixelRatio ?? 1;
     this.fitName = options.fit ?? "contain";
     this.alignmentName = options.alignment ?? "center";
+    this.blinkScheduler = new BlinkScheduler({ random: options.blinkRandom });
   }
   // -------------------------------------------------------------------------
   // StageAdapter
@@ -971,9 +1121,21 @@ var RiveAdapter = class {
     this.state = state;
     this.applyStateInputs(state);
     this.fireActivityTriggers(state);
+    this.advanceBlink(dtMs);
     this.advanceView(dtMs);
     if (!this.session) return;
     this.renderFrame(Math.max(0, dtMs) / 1e3);
+  }
+  /**
+   * Blink switch (0.6.0): turns the shared blink scheduler on or off. Off stops
+   * the scheduler at once and leaves the face as it is; expression, visemes,
+   * stance and idle are untouched.
+   */
+  setBlink(action) {
+    if (this.destroyed) return;
+    const parsed = parseSetBlinkPayload(action);
+    if (!parsed) return;
+    this.blinkScheduler.setEnabled(parsed.enabled);
   }
   /**
    * The mouth channel. Writes the mapped viseme input (or `sil`) — always after
@@ -1557,6 +1719,31 @@ var RiveAdapter = class {
     this.lastSpeaking = state.speaking.active;
     this.lastListening = state.listening;
     this.lastThinking = state.thinking;
+  }
+  /**
+   * The rig's blink trigger input (0.6.0): `triggers.blink` when the manifest
+   * declares one, else a trigger input literally named `blink` on the mounted
+   * state machine. A rig without that trigger returns null and gets nothing
+   * from the stage scheduler.
+   */
+  blinkTriggerInput() {
+    const session = this.session;
+    if (!session) return null;
+    const declared = this.manifest?.blinkTrigger ?? null;
+    const name = declared !== null && declared.trim() !== "" ? declared : "blink";
+    const input = session.inputs.get(name);
+    if (!input) return null;
+    return this.inputKind(input) === "trigger" ? input : null;
+  }
+  /** Advance the shared blink scheduler and fire the rig trigger on each blink. */
+  advanceBlink(dtMs) {
+    if (this.destroyed) return;
+    const input = this.blinkTriggerInput();
+    if (!input) return;
+    const doc = this.documentRef;
+    const hidden = doc?.hidden === true || doc?.visibilityState === "hidden";
+    const tick = this.blinkScheduler.update(dtMs, { hidden });
+    if (tick.trigger && fireTriggerInput(input)) this.triggerFires += 1;
   }
   // -------------------------------------------------------------------------
   // rendering

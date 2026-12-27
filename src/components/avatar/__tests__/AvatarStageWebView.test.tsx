@@ -31,6 +31,21 @@ jest.mock('react-i18next', () => ({
 
 const mockLoadSeed = jest.fn();
 const mockFetchStageStanceDocument = jest.fn();
+const mockInjectJavaScript = jest.fn();
+jest.mock('react-native-webview', () => {
+  const React = require('react');
+  const { View } = require('react-native');
+  const WebView = React.forwardRef((props: unknown, ref: unknown) => {
+    React.useImperativeHandle(ref, () => ({
+      injectJavaScript: mockInjectJavaScript,
+      reload: jest.fn(),
+      stopLoading: jest.fn(),
+    }));
+    return React.createElement(View, props as object);
+  });
+  WebView.displayName = 'MockWebView';
+  return { __esModule: true, WebView, default: WebView };
+});
 jest.mock('../../../services/avatar/avatarService', () => ({
   loadAvatarStageSeed: (entityId: string) => mockLoadSeed(entityId),
   snapshotStanceKey: (snapshot: { current_expression?: { stance_key?: string } } | null) =>
@@ -119,6 +134,7 @@ const seed = (entityId: string): AvatarStageSeed => ({
     },
     body: null,
     garments: [],
+    garments_off: [],
     state: null,
   },
   mountedLookId: 'avli-1',
@@ -137,6 +153,29 @@ const withAppearances = (entityId: string) => {
     expression_set_ref: { set: 'character', registry: true, presences: [] },
   });
 };
+
+function injectedBridgeEnvelopes(): Array<Record<string, unknown>> {
+  return mockInjectJavaScript.mock.calls
+    .map(call => String(call[0] ?? ''))
+    .filter(script => script.startsWith('window.__avatarStageReceive('))
+    .map(script => {
+      const start = script.indexOf('(') + 1;
+      const end = script.lastIndexOf(');true;');
+      if (end < start) return null;
+      try {
+        return JSON.parse(JSON.parse(script.slice(start, end))) as Record<string, unknown>;
+      } catch {
+        return null;
+      }
+    })
+    .filter((entry): entry is Record<string, unknown> => entry !== null);
+}
+
+function injectedStageEvents(): Array<Record<string, unknown>> {
+  return injectedBridgeEnvelopes()
+    .filter(envelope => envelope.type === 'stage/event')
+    .map(envelope => envelope.event as Record<string, unknown>);
+}
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -373,6 +412,101 @@ describe('stage ready + handle registration', () => {
 
     expect(avatarStageActions.hasStageHandle('ent-1')).toBe(true);
     expect(view.queryByTestId('avatar-stage-webview-poster')).toBeNull();
+  });
+
+  it('sends the current blink setting when a stage mounts', async () => {
+    withAppearances('ent-1');
+    avatarStageActions.setBlinkEnabled(false);
+    const view = await render(
+      <AvatarStageWebView entityId="ent-1" mode="side-by-side" posterUrl="https://p/x.png" />,
+    );
+    await act(async () => {});
+    mockInjectJavaScript.mockClear();
+
+    await act(async () => {
+      fireEvent(view.getByTestId('avatar-stage-webview-webview'), 'message', {
+        nativeEvent: {
+          data: JSON.stringify({
+            v: 1,
+            type: 'stage/ready',
+            variant: 'sheet',
+            manifestId: 'avap-1',
+            transitionMs: 200,
+          }),
+        },
+      });
+    });
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 30));
+    });
+
+    expect(injectedStageEvents()).toContainEqual({
+      type: 'setBlink',
+      payload: { enabled: false },
+    });
+    expect(
+      mockInjectJavaScript.mock.calls.some(call =>
+        String(call[0]).includes('__avatarStageLoadAppearance'),
+      ),
+    ).toBe(false);
+  });
+
+  it('broadcasts setBlink when the setting changes while a stage is live', async () => {
+    withAppearances('ent-1');
+    const view = await render(
+      <AvatarStageWebView entityId="ent-1" mode="side-by-side" posterUrl="https://p/x.png" />,
+    );
+    await act(async () => {});
+    await act(async () => {
+      fireEvent(view.getByTestId('avatar-stage-webview-webview'), 'message', {
+        nativeEvent: {
+          data: JSON.stringify({
+            v: 1,
+            type: 'stage/ready',
+            variant: 'sheet',
+            manifestId: 'avap-1',
+            transitionMs: 200,
+          }),
+        },
+      });
+    });
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 30));
+    });
+    mockInjectJavaScript.mockClear();
+
+    await act(async () => {
+      avatarStageActions.setBlinkEnabled(false);
+    });
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 30));
+    });
+    expect(injectedStageEvents()).toContainEqual({
+      type: 'setBlink',
+      payload: { enabled: false },
+    });
+    expect(
+      mockInjectJavaScript.mock.calls.some(call =>
+        String(call[0]).includes('__avatarStageLoadAppearance'),
+      ),
+    ).toBe(false);
+
+    mockInjectJavaScript.mockClear();
+    await act(async () => {
+      avatarStageActions.setBlinkEnabled(true);
+    });
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 30));
+    });
+    expect(injectedStageEvents()).toContainEqual({
+      type: 'setBlink',
+      payload: { enabled: true },
+    });
+    expect(
+      mockInjectJavaScript.mock.calls.some(call =>
+        String(call[0]).includes('__avatarStageLoadAppearance'),
+      ),
+    ).toBe(false);
   });
 
   it('mirrors stage/state speaking telemetry into the store', async () => {

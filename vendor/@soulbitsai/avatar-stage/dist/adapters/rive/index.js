@@ -1,7 +1,7 @@
 import { resolveViewPresets, cloneViewPreset, VIEW_DEFAULTS, VIEW_BODY_NAME, resolveViewTarget, clampViewPreset, VIEW_SCALE_LIMITS, viewsEqual, startViewTransition, viewFitKind, fitContentSize, stepViewTransition, viewFrameForAlign, parseViewPresets, matchAvailableKey, splitCompoundKey } from '../../chunk-QGXB5WR5.js';
-import { normalizeViseme } from '../../chunk-VYEDY5FL.js';
-import { hasAdapter, registerAdapter, DuplicateAdapterError } from '../../chunk-2GMQCIJ2.js';
-export { DuplicateAdapterError } from '../../chunk-2GMQCIJ2.js';
+import { BlinkScheduler, parseSetBlinkPayload, normalizeViseme } from '../../chunk-OMMEBL3R.js';
+import { hasAdapter, registerAdapter, DuplicateAdapterError } from '../../chunk-LD55T7LT.js';
+export { DuplicateAdapterError } from '../../chunk-LD55T7LT.js';
 
 // src/adapters/rive/manifest.ts
 var RIVE_VARIANT = "rive";
@@ -149,6 +149,22 @@ function collectTriggers(raw, issues) {
   triggers.thinking = read(["thinking", "thinkingStart", "thinking_start"]);
   return triggers;
 }
+function collectBlinkTrigger(raw, issues) {
+  if (!isRecord(raw)) return null;
+  const value = raw.blink;
+  if (value === void 0 || value === null) return null;
+  const mapping = normalizeMapping(value);
+  if (!mapping) {
+    issues.push({
+      code: "malformed_trigger",
+      severity: "warning",
+      path: "triggers.blink",
+      message: "triggers.blink has no usable `input`; ignored"
+    });
+    return null;
+  }
+  return mapping.input;
+}
 function collectAssets(source) {
   const byKey = /* @__PURE__ */ new Map();
   const all = [];
@@ -238,6 +254,7 @@ function parseRiveManifest(source) {
   const visemes = collectVisemes(doc.visemes ?? doc.viseme_map, issues);
   const stances = collectMappings(doc.stances ?? doc.stance_mappings, "stances", issues);
   const triggers = collectTriggers(doc.triggers, issues);
+  const blinkTrigger = collectBlinkTrigger(doc.triggers, issues);
   const viewParse = parseViewPresets(doc.views);
   for (const viewIssue of viewParse.issues) {
     issues.push({
@@ -297,6 +314,7 @@ function parseRiveManifest(source) {
     visemes,
     stances,
     triggers,
+    blinkTrigger,
     views,
     defaultState,
     source: resolvedSource,
@@ -547,6 +565,8 @@ function readRiveOptions(raw) {
   }
   const log = raw.log;
   if (typeof log === "function") options.log = log;
+  const blinkRandom = raw.blinkRandom;
+  if (typeof blinkRandom === "function") options.blinkRandom = blinkRandom;
   return options;
 }
 var RiveAdapter = class {
@@ -559,6 +579,7 @@ var RiveAdapter = class {
   fitName;
   alignmentName;
   transitionMs;
+  blinkScheduler;
   manifest = null;
   runtime = null;
   runtimePromise = null;
@@ -611,6 +632,7 @@ var RiveAdapter = class {
     this.devicePixelRatio = options.devicePixelRatio ?? 1;
     this.fitName = options.fit ?? "contain";
     this.alignmentName = options.alignment ?? "center";
+    this.blinkScheduler = new BlinkScheduler({ random: options.blinkRandom });
   }
   // -------------------------------------------------------------------------
   // StageAdapter
@@ -632,9 +654,21 @@ var RiveAdapter = class {
     this.state = state;
     this.applyStateInputs(state);
     this.fireActivityTriggers(state);
+    this.advanceBlink(dtMs);
     this.advanceView(dtMs);
     if (!this.session) return;
     this.renderFrame(Math.max(0, dtMs) / 1e3);
+  }
+  /**
+   * Blink switch (0.6.0): turns the shared blink scheduler on or off. Off stops
+   * the scheduler at once and leaves the face as it is; expression, visemes,
+   * stance and idle are untouched.
+   */
+  setBlink(action) {
+    if (this.destroyed) return;
+    const parsed = parseSetBlinkPayload(action);
+    if (!parsed) return;
+    this.blinkScheduler.setEnabled(parsed.enabled);
   }
   /**
    * The mouth channel. Writes the mapped viseme input (or `sil`) — always after
@@ -1218,6 +1252,31 @@ var RiveAdapter = class {
     this.lastSpeaking = state.speaking.active;
     this.lastListening = state.listening;
     this.lastThinking = state.thinking;
+  }
+  /**
+   * The rig's blink trigger input (0.6.0): `triggers.blink` when the manifest
+   * declares one, else a trigger input literally named `blink` on the mounted
+   * state machine. A rig without that trigger returns null and gets nothing
+   * from the stage scheduler.
+   */
+  blinkTriggerInput() {
+    const session = this.session;
+    if (!session) return null;
+    const declared = this.manifest?.blinkTrigger ?? null;
+    const name = declared !== null && declared.trim() !== "" ? declared : "blink";
+    const input = session.inputs.get(name);
+    if (!input) return null;
+    return this.inputKind(input) === "trigger" ? input : null;
+  }
+  /** Advance the shared blink scheduler and fire the rig trigger on each blink. */
+  advanceBlink(dtMs) {
+    if (this.destroyed) return;
+    const input = this.blinkTriggerInput();
+    if (!input) return;
+    const doc = this.documentRef;
+    const hidden = doc?.hidden === true || doc?.visibilityState === "hidden";
+    const tick = this.blinkScheduler.update(dtMs, { hidden });
+    if (tick.trigger && fireTriggerInput(input)) this.triggerFires += 1;
   }
   // -------------------------------------------------------------------------
   // rendering

@@ -40,7 +40,7 @@ import {
   type RiveManifestValidation,
 } from '@soulbitsai/avatar-stage/adapters/rive';
 
-/** AsyncStorage key holding `{ modeByEntity, avatarsOff }` (desktop-shared name). */
+/** AsyncStorage key holding `{ modeByEntity, avatarsOff, blinkEnabled }` (desktop-shared name). */
 export const AVATAR_STAGE_STORAGE_KEY = 'hl.avatar.stagePrefs';
 
 /** Surfaces a stage may be hosted on, mirroring the dock contexts. */
@@ -64,6 +64,8 @@ export type StageStatus = (typeof STAGE_STATUS)[keyof typeof STAGE_STATUS];
 export interface AvatarStagePreferences {
   modeByEntity: Record<string, StageMode>;
   avatarsOff: boolean;
+  /** Global stage blink switch (phase 13-3); default on. */
+  blinkEnabled: boolean;
 }
 
 /** The minimal storage surface the persistence helpers need (AsyncStorage-shaped). */
@@ -91,14 +93,23 @@ export function sanitizeModeMap(raw: unknown): Record<string, StageMode> {
 export async function loadAvatarPreferences(
   storage: AvatarPreferenceStorage,
 ): Promise<AvatarStagePreferences> {
-  const empty: AvatarStagePreferences = { modeByEntity: {}, avatarsOff: false };
+  const empty: AvatarStagePreferences = {
+    modeByEntity: {},
+    avatarsOff: false,
+    blinkEnabled: true,
+  };
   try {
     const raw = await storage.getItem(AVATAR_STAGE_STORAGE_KEY);
     if (!raw) return empty;
-    const parsed = JSON.parse(raw) as { modeByEntity?: unknown; avatarsOff?: unknown };
+    const parsed = JSON.parse(raw) as {
+      modeByEntity?: unknown;
+      avatarsOff?: unknown;
+      blinkEnabled?: unknown;
+    };
     return {
       modeByEntity: sanitizeModeMap(parsed?.modeByEntity),
       avatarsOff: parsed?.avatarsOff === true,
+      blinkEnabled: parsed?.blinkEnabled !== false,
     };
   } catch {
     return empty;
@@ -116,6 +127,7 @@ export async function persistAvatarPreferences(
       JSON.stringify({
         modeByEntity: sanitizeModeMap(preferences?.modeByEntity),
         avatarsOff: preferences?.avatarsOff === true,
+        blinkEnabled: preferences?.blinkEnabled !== false,
       }),
     );
   } catch {
@@ -208,7 +220,7 @@ export type { ModeSwitcherState, StageMode, StageModeResolution, StageTransition
 // ---------------------------------------------------------------------------
 
 /** An empty-but-valid snapshot (what the endpoint answers for a fresh entity). */
-export function emptyAvatarStateSnapshot(entityId: string): AvatarStateSnapshot {
+export function emptyAvatarStateSnapshot(entityId: string): AvatarStageSnapshot {
   return {
     entity_id: entityId,
     current_expression: null,
@@ -218,28 +230,105 @@ export function emptyAvatarStateSnapshot(entityId: string): AvatarStateSnapshot 
   };
 }
 
+/** One garment listed on a snapshot appearance (form B, outfit order). */
+export interface AvatarStageGarment {
+  library_item_id: string;
+  name: string;
+}
+
+/**
+ * A snapshot appearance: the stage binding wire twin plus the outfit-row
+ * fields and the form B garment split the state endpoint adds (phase 8-1).
+ */
+export interface AvatarStageSnapshotAppearance extends CharacterAppearanceSync {
+  set_id?: string | null;
+  outfit_id?: string | null;
+  outfit_row_id?: string | null;
+  stance_looks?: Record<string, string>;
+  nsfw?: boolean;
+  disabled?: boolean;
+  /** The outfit's garments in order (all of them, on and off). */
+  garments?: AvatarStageGarment[];
+  /** Library item ids of the garments currently switched off. */
+  garments_off?: string[];
+}
+
+/** A snapshot whose appearances carry the app's outfit/garment fields. */
+export interface AvatarStageSnapshot extends AvatarStateSnapshot {
+  active_appearance: AvatarStageSnapshotAppearance | null;
+  available_appearances: AvatarStageSnapshotAppearance[];
+}
+
+function normalizeSnapshotGarments(raw: unknown): AvatarStageGarment[] {
+  if (!Array.isArray(raw)) return [];
+  const out: AvatarStageGarment[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const record = entry as Record<string, unknown>;
+    const id =
+      typeof record.library_item_id === 'string'
+        ? record.library_item_id.trim()
+        : '';
+    if (id === '' || seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      library_item_id: id,
+      name: typeof record.name === 'string' ? record.name : '',
+    });
+  }
+  return out;
+}
+
+function normalizeSnapshotGarmentsOff(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== 'string') continue;
+    const id = entry.trim();
+    if (id !== '' && !out.includes(id)) out.push(id);
+  }
+  return out;
+}
+
+function normalizeSnapshotAppearance(
+  raw: unknown,
+): AvatarStageSnapshotAppearance {
+  const record =
+    raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+  const garments = normalizeSnapshotGarments(record.garments);
+  const garmentsOff = normalizeSnapshotGarmentsOff(record.garments_off);
+  return {
+    ...(record as unknown as CharacterAppearanceSync),
+    garments,
+    garments_off: garmentsOff,
+  };
+}
+
 /**
  * Sanitise `GET /api/avatar/entities/:id/state` into the snapshot shape the
  * stage reducer accepts. The endpoint already answers `AvatarStateSnapshot`;
- * this only normalises the arrays so a partial/older answer cannot crash the
- * host.
+ * this only normalises the arrays (including the form B garment split) so a
+ * partial/older answer cannot crash the host.
  */
 export function normalizeAvatarStateSnapshot(
   raw: unknown,
   entityId: string,
-): AvatarStateSnapshot {
+): AvatarStageSnapshot {
   const source = (raw && typeof raw === 'object' ? raw : {}) as Partial<AvatarStateSnapshot> & {
     available_appearances?: unknown;
     active_appearance?: unknown;
   };
   const available = Array.isArray(source.available_appearances)
-    ? (source.available_appearances.filter(
-        item => item && typeof item === 'object',
-      ) as CharacterAppearanceSync[])
+    ? source.available_appearances
+        .filter(item => item && typeof item === 'object')
+        .map(normalizeSnapshotAppearance)
     : [];
   const active =
     source.active_appearance && typeof source.active_appearance === 'object'
-      ? (source.active_appearance as CharacterAppearanceSync)
+      ? normalizeSnapshotAppearance(source.active_appearance)
       : null;
   return {
     entity_id:

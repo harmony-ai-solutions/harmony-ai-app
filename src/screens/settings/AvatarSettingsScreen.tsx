@@ -70,6 +70,7 @@ export const AvatarSettingsScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
 
   const avatarsOff = useAvatarStageStore(state => state.avatarsOff);
+  const blinkEnabled = useAvatarStageStore(state => state.blinkEnabled);
   const modeByEntity = useAvatarStageStore(state => state.modeByEntity);
   const snapshotCache = useAvatarStageStore(state => state.snapshotCache);
 
@@ -165,10 +166,10 @@ export const AvatarSettingsScreen: React.FC = () => {
         <ThemedCard elevated accentStripe style={styles.card}>
           <View style={styles.row} testID="avatar-settings-avatars-off-row">
             <View style={styles.rowText}>
-              <ThemedText size={14} weight="medium">
+              <ThemedText size={15} weight="medium">
                 {t('settings.avatarsOff')}
               </ThemedText>
-              <ThemedText size={11} variant="muted">
+              <ThemedText size={13} style={{ color: theme.colors.text.secondary }}>
                 {t('settings.avatarsOffHint')}
               </ThemedText>
             </View>
@@ -186,17 +187,51 @@ export const AvatarSettingsScreen: React.FC = () => {
               testID="avatar-settings-avatars-off-switch"
             />
           </View>
+          <View
+            style={[
+              styles.row,
+              styles.rowDivider,
+              { borderTopColor: theme.colors.border.default },
+            ]}
+            testID="avatar-settings-blinking"
+          >
+            <View style={styles.rowText}>
+              <ThemedText size={15} weight="medium">
+                {t('settings.blinking')}
+              </ThemedText>
+              <ThemedText size={13} style={{ color: theme.colors.text.secondary }}>
+                {t('settings.blinkingHint')}
+              </ThemedText>
+            </View>
+            <Switch
+              value={blinkEnabled}
+              onValueChange={value => {
+                hapticLightPress();
+                avatarStageActions.setBlinkEnabled(value);
+              }}
+              trackColor={{ false: theme.colors.border.default, true: accent + '99' }}
+              thumbColor={blinkEnabled ? accent : theme.colors.text.muted}
+              accessibilityRole="switch"
+              accessibilityLabel={t('settings.blinking')}
+              accessibilityState={{ checked: blinkEnabled }}
+              testID="avatar-settings-blinking-switch"
+            />
+          </View>
         </ThemedCard>
 
         {/* ── Per-character mode preference ── */}
         <ThemedCard elevated accentStripe style={styles.card}>
           <SectionHeader title={t('settings.perEntityTitle')} style={styles.sectionHeader} />
-          <ThemedText size={11} variant="muted" style={styles.hint}>
+          <ThemedText size={13} style={[styles.hint, { color: theme.colors.text.secondary }]}>
             {t('settings.perEntityHint')}
           </ThemedText>
 
           {rows.length === 0 ? (
-            <ThemedText size={12} variant="muted" style={styles.empty} testID="avatar-settings-empty">
+            <ThemedText
+              size={14}
+              style={[styles.empty, { color: theme.colors.text.secondary }]}
+              testID="avatar-settings-empty"
+            >
               {t('settings.noCharacters')}
             </ThemedText>
           ) : null}
@@ -204,16 +239,22 @@ export const AvatarSettingsScreen: React.FC = () => {
           {rows.map(row => {
             const mode = modeFor(row);
             const hasAppearance = row.appearanceCount > 0;
+            const outfitCount =
+              row.appearanceCount === 1
+                ? t('settings.outfitsCountOne', { count: row.appearanceCount })
+                : t('settings.outfitsCountMany', { count: row.appearanceCount });
             return (
-              <View key={row.entityId} style={styles.characterBlock} testID={`avatar-settings-${row.entityId}`}>
+              <View
+                key={row.entityId}
+                style={[styles.characterBlock, { borderTopColor: theme.colors.border.default }]}
+                testID={`avatar-settings-${row.entityId}`}
+              >
                 <View style={styles.characterHeader}>
-                  <ThemedText size={13} weight="medium" numberOfLines={1} style={styles.characterName}>
+                  <ThemedText size={16} weight="medium" numberOfLines={1} style={styles.characterName}>
                     {row.name}
                   </ThemedText>
-                  <ThemedText size={10} variant="muted">
-                    {hasAppearance
-                      ? t('settings.appearancesCount', { count: row.appearanceCount })
-                      : t('settings.noAppearances')}
+                  <ThemedText size={13} style={{ color: theme.colors.text.secondary }}>
+                    {hasAppearance ? outfitCount : t('settings.noAppearances')}
                   </ThemedText>
                 </View>
                 {row.profileId ? (
@@ -230,19 +271,25 @@ export const AvatarSettingsScreen: React.FC = () => {
                       { borderColor: accent + '55', backgroundColor: accent + '14' },
                     ]}
                     accessibilityRole="button"
-                    accessibilityLabel={`${t('bindings.title')} — ${row.name}`}
+                    accessibilityLabel={`${t('settings.manageAppearances')} — ${row.name}`}
                     testID={`avatar-settings-appearances-${row.entityId}`}
                   >
-                    <Icon name="hanger" size={14} color={accent} />
-                    <ThemedText size={11} weight="medium" style={{ color: accent }}>
-                      {t('settings.manageAppearances')}
-                    </ThemedText>
+                    <Icon name="hanger" size={18} color={accent} />
+                    <View style={styles.appearancesLinkText}>
+                      <ThemedText size={14} weight="medium" style={{ color: accent }}>
+                        {t('settings.manageAppearances')}
+                      </ThemedText>
+                      <ThemedText size={13} style={{ color: theme.colors.text.secondary }}>
+                        {t('settings.outfitsFor', { name: row.name })}
+                      </ThemedText>
+                    </View>
+                    <Icon name="chevron-right" size={18} color={accent} />
                   </TouchableOpacity>
                 ) : null}
                 <View style={styles.modeRow}>
                   {MODE_ORDER.map(candidate => {
                     const selected = candidate === mode;
-                    // Without an appearance the only valid mode is chat-only;
+                    // Without an outfit the only valid mode is chat-only;
                     // the other segments stay visible but inert (contract §4).
                     const disabled = !hasAppearance && candidate !== 'chat-only';
                     return (
@@ -258,9 +305,10 @@ export const AvatarSettingsScreen: React.FC = () => {
                           styles.modeChip,
                           {
                             borderColor: selected
-                              ? accent + 'AA'
+                              ? accent
                               : theme.colors.border.default + '66',
-                            backgroundColor: selected ? accent + '1F' : 'transparent',
+                            borderWidth: selected ? 1.5 : StyleSheet.hairlineWidth,
+                            backgroundColor: selected ? accent + '22' : theme.colors.background.surface,
                             opacity: disabled ? 0.4 : 1,
                           },
                         ]}
@@ -271,13 +319,14 @@ export const AvatarSettingsScreen: React.FC = () => {
                       >
                         <Icon
                           name={MODE_ICON[candidate]}
-                          size={14}
-                          color={selected ? accent : theme.colors.text.muted}
+                          size={16}
+                          color={selected ? accent : theme.colors.text.secondary}
                         />
                         <ThemedText
-                          size={11}
+                          size={12}
+                          weight={selected ? 'medium' : 'normal'}
                           numberOfLines={1}
-                          style={{ color: selected ? accent : theme.colors.text.muted }}
+                          style={{ color: selected ? accent : theme.colors.text.secondary }}
                         >
                           {t(MODE_LABEL_KEY[candidate])}
                         </ThemedText>
@@ -302,35 +351,42 @@ const styles = StyleSheet.create({
   appearancesLink: {
     flexDirection: 'row',
     alignItems: 'center',
-    alignSelf: 'flex-start',
-    gap: 6,
+    gap: 10,
     borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 999,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    minHeight: 48,
   },
+  appearancesLinkText: { flex: 1, gap: 2 },
   sectionHeader: { marginBottom: 4 },
   hint: { marginBottom: 10 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  rowText: { flex: 1, gap: 2 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 48 },
+  rowDivider: {
+    marginTop: 12,
+    paddingTop: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  rowText: { flex: 1, gap: 3 },
   empty: { paddingVertical: 8 },
   characterBlock: {
-    paddingVertical: 10,
+    paddingVertical: 12,
     borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: 'rgba(148,163,184,0.25)',
-    gap: 8,
+    gap: 10,
   },
   characterHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   characterName: { flex: 1 },
   modeRow: { flexDirection: 'row', gap: 6 },
   modeChip: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     gap: 4,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 999,
-    paddingHorizontal: 10,
+    borderRadius: 12,
+    paddingHorizontal: 4,
     paddingVertical: 6,
+    minHeight: 44,
   },
 });
 

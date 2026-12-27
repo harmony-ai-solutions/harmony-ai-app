@@ -1,0 +1,105 @@
+# e2e/.maestro/05-outfit-picker.yaml
+# Bundle format E2E (plan 7-1): open Draconia's appearances screen from the
+# Characters list and open the outfit picker. The installed set has one outfit
+# and eleven looks (front + ten stance looks); the picker must show one entry
+# for the outfit and none of the stance looks.
+
+appId: ai.soulbits.chat.dev
+tags:
+  - bundle
+
+---
+- launchApp:
+    stopApp: false
+
+# ChatDetail → AIProfile → Characters tab.
+- pressKey: Back
+- pressKey: Back
+
+- extendedWaitUntil:
+    label: "Characters screen is back"
+    visible: "Draconia Malfoy"
+    timeout: 20000
+
+- longPressOn: "Draconia Malfoy"
+
+- extendedWaitUntil:
+    label: "Character context menu shows Avatar appearances"
+    visible:
+      id: "character-menu-appearances"
+    timeout: 15000
+
+- tapOn:
+    id: "character-menu-appearances"
+
+- extendedWaitUntil:
+    label: "Avatar appearances screen opens"
+    visible:
+      id: "appearances-add"
+    timeout: 20000
+
+- assertVisible: "Outfits"
+- assertVisible: "Choose what Draconia Malfoy wears\\. One outfit is active at a time\\."
+- assertVisible: "Add outfit"
+
+- tapOn:
+    id: "appearances-add"
+
+- extendedWaitUntil:
+    label: "Outfit picker opens"
+    visible:
+      id: "appearance-library-picker"
+    timeout: 15000
+
+- assertVisible: "Choose an outfit"
+- assertVisible:
+    id: "avatar-outfit-.*"
+- assertVisible: "Default outfit"
+- assertVisible: "Draconia — default outfit"
+- assertVisible: "^Rive$"
+- assertNotVisible:
+    id: "appearance-picker-item-.*"
+- assertNotVisible: "Draconia .* default outfit, seated"
+- assertNotVisible: "Draconia .* default outfit, arms crossed"
+# Only claim exact-one when the list is not duplicated: the second match would
+# be the second outfit entry (and the stance/front looks are not entries).
+- assertVisible:
+    id: "avatar-outfit-.*"
+    index: 0
+- assertNotVisible:
+    id: "avatar-outfit-.*"
+    index: 1
+
+- takeScreenshot: 05-outfit-picker
+
+- tapOn:
+    id: "appearance-picker-close"
+- extendedWaitUntil:
+    label: "Picker closes back to appearances"
+    visible:
+      id: "appearances-add"
+    timeout: 10000
+
+# Reworked outfit cards: the card body is inert, and the Wear / Take off
+# button carries appearance-toggle-<id>.
+- assertVisible: "^Take off$"
+- tapOn: "^Default outfit$"
+- waitForAnimationToEnd:
+    timeout: 2000
+- assertVisible: "^Take off$"
+- tapOn:
+    id: "appearance-toggle-.*"
+- extendedWaitUntil:
+    label: "Take off deactivates the outfit and the button reads Wear"
+    visible: "^Wear$"
+    timeout: 20000
+- assertNotVisible:
+    id: "appearance-active-.*"
+- tapOn:
+    id: "appearance-toggle-.*"
+- extendedWaitUntil:
+    label: "Wear reactivates the outfit and the button reads Take off"
+    visible: "^Take off$"
+    timeout: 20000
+- assertVisible:
+    id: "appearance-active-.*"

@@ -27,6 +27,21 @@
 $ErrorActionPreference = "Stop"
 
 $repoRoot = Resolve-Path "$PSScriptRoot\.."
+
+# Refresh the embedded engine sidecar (when the engine sources changed), run
+# the engine-contract gate and rebuild the stage WebView assets before Gradle
+# packages the JS bundle plus native sidecar. Without this, vendorEngineSidecar
+# keeps whichever libengine.so is already under jniLibs and can ship a stale
+# engine beside a new app/stage.
+Push-Location "$repoRoot"
+try {
+    Write-Host "Running preandroid (engine sidecar, contract check, stage assets)..."
+    & npm.cmd run preandroid
+    if ($LASTEXITCODE -ne 0) { throw "preandroid failed" }
+} finally {
+    Pop-Location
+}
+
 Push-Location "$repoRoot\android"
 
 $peerWs = if ($env:E2E_PEER_WS_URL) { $env:E2E_PEER_WS_URL } else { "10.0.2.2:28080" }

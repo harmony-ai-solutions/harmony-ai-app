@@ -8,6 +8,7 @@
 
 import React from 'react';
 import { StyleSheet, TouchableOpacity } from 'react-native';
+import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 
 import { useAppTheme } from '../../contexts/ThemeContext';
 import { ThemedText } from '../themed/ThemedText';
@@ -20,6 +21,12 @@ export interface AvatarChipProps {
   onPress: () => void;
   testID?: string;
   accessibilityRole?: 'button' | 'radio' | 'checkbox';
+  /** Explicit screen-reader label; defaults to the visible text. */
+  accessibilityLabel?: string;
+  /** Show a leading check icon (the selected/tinted state). */
+  showCheck?: boolean;
+  /** testID for the check icon (garment switch tests). */
+  checkTestID?: string;
 }
 
 export const AvatarChip: React.FC<AvatarChipProps> = ({
@@ -29,9 +36,19 @@ export const AvatarChip: React.FC<AvatarChipProps> = ({
   onPress,
   testID,
   accessibilityRole = 'button',
+  accessibilityLabel,
+  showCheck = false,
+  checkTestID,
 }) => {
   const { theme } = useAppTheme();
-  const accent = theme?.colors.accent.primary ?? '#b84fd0';
+  const accent = theme?.colors.accent.primary;
+  const borderColor = selected
+    ? accent
+      ? accent + 'AA'
+      : undefined
+    : theme?.colors.border.default
+      ? theme.colors.border.default + '66'
+      : undefined;
   return (
     <TouchableOpacity
       onPress={() => {
@@ -42,24 +59,33 @@ export const AvatarChip: React.FC<AvatarChipProps> = ({
       disabled={disabled}
       activeOpacity={0.75}
       accessibilityRole={accessibilityRole}
+      accessibilityLabel={accessibilityLabel}
       accessibilityState={{ selected, disabled }}
       testID={testID}
       style={[
         styles.chip,
         {
-          borderColor: selected
-            ? accent + 'AA'
-            : (theme?.colors.border.default ?? '#333333') + '66',
-          backgroundColor: selected ? accent + '1F' : 'transparent',
+          borderColor,
+          backgroundColor: selected && accent ? accent + '1F' : 'transparent',
           opacity: disabled ? 0.45 : 1,
         },
       ]}
     >
+      {showCheck ? (
+        <Icon
+          name="check"
+          size={16}
+          color={accent ?? theme?.colors.text.primary}
+          testID={checkTestID}
+        />
+      ) : null}
       <ThemedText
-        size={11}
+        size={13}
         numberOfLines={1}
         style={{
-          color: selected ? accent : theme?.colors.text.muted ?? '#aaaaaa',
+          color: selected
+            ? accent
+            : theme?.colors.text.secondary ?? theme?.colors.text.primary,
         }}
       >
         {label}
@@ -70,10 +96,16 @@ export const AvatarChip: React.FC<AvatarChipProps> = ({
 
 const styles = StyleSheet.create({
   chip: {
+    minHeight: 44,
+    minWidth: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: 999,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
   },
 });
 

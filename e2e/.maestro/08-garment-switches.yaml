@@ -1,0 +1,376 @@
+# e2e/.maestro/08-garment-switches.yaml
+# Phase 8-1 garment switches E2E: use the VRM clothes set flow 07 installed and
+# bound to Draconia. Activate its default outfit, verify the active card shows
+# one chip per garment (appearance-garments), toggle the top garment off and
+# screenshot the chat stage with the top off; toggle every other chip off,
+# assert no check remains and screenshot the stage with everything off; then
+# switch every chip back on and assert every check is restored. Also capture
+# the active card with its chips and moved Wear / Take off button.
+#
+# Precondition: flows 03..07 ran in order; the outfit picker is open on the
+# appearances screen with the clothes Undressed outfit active. Helper scripts
+# read garment ids from the entity snapshot through the host relay.
+
+appId: ai.soulbits.chat.dev
+tags:
+  - bundle
+
+---
+- launchApp:
+    stopApp: false
+
+# Flow 07 leaves the outfit picker open on the appearances screen. Close it
+# with its own button; a system Back would also pop the appearances screen.
+- runFlow:
+    when:
+      visible:
+        id: "appearance-library-picker"
+    commands:
+      - tapOn:
+          id: "appearance-picker-close"
+
+# Re-entering from the Characters screen works when starting here directly.
+- runFlow:
+    when:
+      visible:
+        id: "character-card-name"
+    commands:
+      - longPressOn: "Draconia Malfoy"
+      - extendedWaitUntil:
+          label: "Character context menu shows Avatar appearances"
+          visible:
+            id: "character-menu-appearances"
+          timeout: 15000
+      - tapOn:
+          id: "character-menu-appearances"
+
+- runScript: scripts/load-vrm.js
+
+- scrollUntilVisible:
+    element:
+      id: "appearances-add"
+    direction: UP
+    timeout: 45000
+
+# ── Activate the VRM clothes default outfit (6 garments) ──────────────────
+- scrollUntilVisible:
+    element:
+      id: ${output.vrmClothesDefaultToggleSelector}
+    direction: DOWN
+    timeout: 45000
+- tapOn:
+    id: ${output.vrmClothesDefaultToggleSelector}
+- extendedWaitUntil:
+    label: "VRM clothes default outfit is active"
+    visible:
+      id: ${output.vrmClothesDefaultActiveSelector}
+    timeout: 20000
+
+# Read the six garment ids/selectors from the entity snapshot through relay.
+- runScript: scripts/load-garments.js
+
+- scrollUntilVisible:
+    element:
+      id: "appearance-garments"
+    direction: DOWN
+    timeout: 45000
+- assertVisible:
+    id: "appearance-garments"
+- assertVisible: "^Take off$"
+- assertVisible:
+    id: ${output.garmentTopCheckSelector}
+- assertVisible:
+    id: ${output.garmentBottomCheckSelector}
+- assertVisible:
+    id: ${output.garmentBraCheckSelector}
+- assertVisible:
+    id: ${output.garmentPantiesCheckSelector}
+- assertVisible:
+    id: ${output.garmentSocksCheckSelector}
+- assertVisible:
+    id: ${output.garmentShoesCheckSelector}
+- waitForAnimationToEnd:
+    timeout: 3000
+# Active card with its chips and the moved Wear / Take off button.
+- takeScreenshot: 08-active-card-chips
+
+# ── Top garment off → screenshot the stage with the top off ───────────────
+- tapOn:
+    id: ${output.garmentTopChipSelector}
+- assertNotVisible:
+    id: ${output.garmentTopCheckSelector}
+- runScript:
+    file: scripts/wait-garments.js
+    env:
+      expectOffCount: "1"
+- waitForAnimationToEnd:
+    timeout: 1000
+
+# Open Draconia's chat (Split mode) to show the stage with the top off.
+- pressKey: Back
+- extendedWaitUntil:
+    label: "Characters screen is back"
+    visible:
+      id: "tab-characters"
+    timeout: 20000
+- tapOn: "Draconia Malfoy"
+- extendedWaitUntil:
+    label: "AI profile opens"
+    visible:
+      id: "ai-profile-chat-button"
+    timeout: 20000
+- tapOn:
+    id: "ai-profile-chat-button"
+- extendedWaitUntil:
+    label: "Split-mode stage is mounted"
+    visible:
+      id: "chat-avatar-mode-pill-side-by-side"
+    timeout: 30000
+- tapOn:
+    id: "chat-avatar-mode-pill-side-by-side"
+- extendedWaitUntil:
+    label: "Split stage is visible"
+    visible:
+      id: "chat-avatar-split-stage"
+    timeout: 30000
+- extendedWaitUntil:
+    label: "Stage mounts the clothes base body"
+    visible: ${output.mountedBodyLookText}
+    timeout: 30000
+- waitForAnimationToEnd:
+    timeout: 4000
+- takeScreenshot: 08-stage-top-off
+
+# ── Every other garment off → screenshot the stage with everything off ─────
+- pressKey: Back
+- pressKey: Back
+- extendedWaitUntil:
+    label: "Characters screen is back after the stage"
+    visible:
+      id: "tab-characters"
+    timeout: 20000
+- longPressOn: "Draconia Malfoy"
+- extendedWaitUntil:
+    label: "Character context menu shows Avatar appearances"
+    visible:
+      id: "character-menu-appearances"
+    timeout: 15000
+- tapOn:
+    id: "character-menu-appearances"
+- extendedWaitUntil:
+    label: "Appearances screen reopens"
+    visible:
+      id: "appearances-add"
+    timeout: 20000
+- scrollUntilVisible:
+    element:
+      id: "appearance-garments"
+    direction: DOWN
+    timeout: 45000
+- assertVisible:
+    id: "appearance-garments"
+- assertNotVisible:
+    id: ${output.garmentTopCheckSelector}
+- scrollUntilVisible:
+    element:
+      id: ${output.garmentShoesChipSelector}
+    direction: DOWN
+    timeout: 45000
+
+- tapOn:
+    id: ${output.garmentBottomChipSelector}
+- assertNotVisible:
+    id: ${output.garmentBottomCheckSelector}
+- runScript:
+    file: scripts/wait-garments.js
+    env:
+      expectOffCount: "2"
+- waitForAnimationToEnd:
+    timeout: 1000
+
+- tapOn:
+    id: ${output.garmentBraChipSelector}
+- assertNotVisible:
+    id: ${output.garmentBraCheckSelector}
+- runScript:
+    file: scripts/wait-garments.js
+    env:
+      expectOffCount: "3"
+- waitForAnimationToEnd:
+    timeout: 1000
+
+- tapOn:
+    id: ${output.garmentPantiesChipSelector}
+- assertNotVisible:
+    id: ${output.garmentPantiesCheckSelector}
+- runScript:
+    file: scripts/wait-garments.js
+    env:
+      expectOffCount: "4"
+- waitForAnimationToEnd:
+    timeout: 1000
+
+- tapOn:
+    id: ${output.garmentSocksChipSelector}
+- assertNotVisible:
+    id: ${output.garmentSocksCheckSelector}
+- runScript:
+    file: scripts/wait-garments.js
+    env:
+      expectOffCount: "5"
+- waitForAnimationToEnd:
+    timeout: 1000
+
+- tapOn:
+    id: ${output.garmentShoesChipSelector}
+- assertNotVisible:
+    id: ${output.garmentShoesCheckSelector}
+- runScript:
+    file: scripts/wait-garments.js
+    env:
+      expectOffCount: "6"
+- waitForAnimationToEnd:
+    timeout: 1000
+- assertNotVisible:
+    id: "appearance-garment-.*-on"
+
+# Return to the chat stage with every garment off.
+- pressKey: Back
+- extendedWaitUntil:
+    label: "Characters screen is back after all chips off"
+    visible:
+      id: "tab-characters"
+    timeout: 20000
+- tapOn: "Draconia Malfoy"
+- extendedWaitUntil:
+    label: "AI profile opens for the all-off stage"
+    visible:
+      id: "ai-profile-chat-button"
+    timeout: 20000
+- tapOn:
+    id: "ai-profile-chat-button"
+- extendedWaitUntil:
+    label: "Split-mode stage is mounted for the all-off stage"
+    visible:
+      id: "chat-avatar-mode-pill-side-by-side"
+    timeout: 30000
+- tapOn:
+    id: "chat-avatar-mode-pill-side-by-side"
+- extendedWaitUntil:
+    label: "Split stage is visible for the all-off stage"
+    visible:
+      id: "chat-avatar-split-stage"
+    timeout: 30000
+- extendedWaitUntil:
+    label: "Stage mounts the clothes base body with all garments off"
+    visible: ${output.mountedBodyLookText}
+    timeout: 30000
+- waitForAnimationToEnd:
+    timeout: 4000
+- takeScreenshot: 08-stage-all-off
+
+# ── Tap every chip again; every check must be back ─────────────────────────
+- pressKey: Back
+- pressKey: Back
+- extendedWaitUntil:
+    label: "Characters screen is back after the all-off stage"
+    visible:
+      id: "tab-characters"
+    timeout: 20000
+- longPressOn: "Draconia Malfoy"
+- extendedWaitUntil:
+    label: "Character context menu shows Avatar appearances again"
+    visible:
+      id: "character-menu-appearances"
+    timeout: 15000
+- tapOn:
+    id: "character-menu-appearances"
+- extendedWaitUntil:
+    label: "Appearances screen reopens for restoring garments"
+    visible:
+      id: "appearances-add"
+    timeout: 20000
+- scrollUntilVisible:
+    element:
+      id: "appearance-garments"
+    direction: DOWN
+    timeout: 45000
+- assertVisible:
+    id: "appearance-garments"
+- scrollUntilVisible:
+    element:
+      id: ${output.garmentShoesChipSelector}
+    direction: DOWN
+    timeout: 45000
+- assertNotVisible:
+    id: "appearance-garment-.*-on"
+
+- tapOn:
+    id: ${output.garmentTopChipSelector}
+- runScript:
+    file: scripts/wait-garments.js
+    env:
+      expectOffCount: "5"
+- waitForAnimationToEnd:
+    timeout: 1000
+
+- tapOn:
+    id: ${output.garmentBottomChipSelector}
+- runScript:
+    file: scripts/wait-garments.js
+    env:
+      expectOffCount: "4"
+- waitForAnimationToEnd:
+    timeout: 1000
+
+- tapOn:
+    id: ${output.garmentBraChipSelector}
+- runScript:
+    file: scripts/wait-garments.js
+    env:
+      expectOffCount: "3"
+- waitForAnimationToEnd:
+    timeout: 1000
+
+- tapOn:
+    id: ${output.garmentPantiesChipSelector}
+- runScript:
+    file: scripts/wait-garments.js
+    env:
+      expectOffCount: "2"
+- waitForAnimationToEnd:
+    timeout: 1000
+
+- tapOn:
+    id: ${output.garmentSocksChipSelector}
+- runScript:
+    file: scripts/wait-garments.js
+    env:
+      expectOffCount: "1"
+- waitForAnimationToEnd:
+    timeout: 1000
+
+- tapOn:
+    id: ${output.garmentShoesChipSelector}
+- runScript:
+    file: scripts/wait-garments.js
+    env:
+      expectOffCount: "0"
+- waitForAnimationToEnd:
+    timeout: 1000
+
+- assertVisible:
+    id: ${output.garmentTopCheckSelector}
+- assertVisible:
+    id: ${output.garmentBottomCheckSelector}
+- assertVisible:
+    id: ${output.garmentBraCheckSelector}
+- assertVisible:
+    id: ${output.garmentPantiesCheckSelector}
+- assertVisible:
+    id: ${output.garmentSocksCheckSelector}
+- assertVisible:
+    id: ${output.garmentShoesCheckSelector}
+- waitForAnimationToEnd:
+    timeout: 2000
+- takeScreenshot: 08-active-card-chips-restored

@@ -22,6 +22,7 @@ import {
   render,
   waitFor,
 } from '@testing-library/react-native';
+import { StyleSheet } from 'react-native';
 
 import { CharacterAppearancesScreen } from '../CharacterAppearancesScreen';
 import {
@@ -34,11 +35,14 @@ import {
   loadExpressionSetSource,
   updateAppearance,
 } from '../../../services/avatar/avatarClient';
+import { avatarStageActions } from '../../../store/avatarStageStore';
 
 const mockGetEntityByCharacterProfileId = jest.fn();
 const mockResolvePersonaId = jest.fn();
 const mockGetGlobalImpersonatedEntity = jest.fn();
 const mockGetEntityRelationship = jest.fn();
+const mockGetEntityAvatarState = jest.fn();
+const mockShowToast = jest.fn();
 
 jest.mock('../../../database/repositories', () => ({
   getEntityByCharacterProfileId: (...args: unknown[]) =>
@@ -57,15 +61,21 @@ jest.mock('../../../services/ChatPreferencesService', () => ({
 jest.mock('../../../services/avatar/avatarService', () => ({
   getEntityRelationship: (...args: unknown[]) =>
     mockGetEntityRelationship(...args),
+  getEntityAvatarState: (...args: unknown[]) =>
+    mockGetEntityAvatarState(...args),
 }));
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  jest.restoreAllMocks();
+});
 beforeEach(() => {
   cleanup();
   jest.clearAllMocks();
   mockGetEntityByCharacterProfileId.mockResolvedValue({ id: 'ent-1' });
   mockResolvePersonaId.mockResolvedValue('user');
   mockGetGlobalImpersonatedEntity.mockResolvedValue(null);
+  mockGetEntityAvatarState.mockResolvedValue(null);
   mockGetEntityRelationship.mockResolvedValue({
     entityId: 'ent-1',
     partnerId: 'user',
@@ -97,6 +107,9 @@ jest.mock('react-i18next', () => ({
     t: (key: string, options?: Record<string, unknown>) => {
       if (options && typeof options === 'object' && 'count' in options) {
         return `${key}:${String(options.count)}`;
+      }
+      if (options && typeof options === 'object' && 'name' in options) {
+        return `${key}:${String(options.name)}`;
       }
       return key;
     },
@@ -138,7 +151,7 @@ jest.mock('../../../contexts/AppAlertContext', () => ({
 }));
 
 jest.mock('../../../contexts/AppToastContext', () => ({
-  useToast: () => ({ showToast: jest.fn() }),
+  useToast: () => ({ showToast: mockShowToast }),
 }));
 
 jest.mock('react-native-safe-area-context', () => ({
@@ -260,12 +273,18 @@ jest.mock('../../../components/avatar/AvatarChip', () => {
       disabled,
       selected,
       testID,
+      accessibilityLabel,
+      showCheck,
+      checkTestID,
     }: {
       label: string;
       onPress: () => void;
       disabled?: boolean;
       selected?: boolean;
       testID?: string;
+      accessibilityLabel?: string;
+      showCheck?: boolean;
+      checkTestID?: string;
     }) =>
       React.createElement(
         TouchableOpacity,
@@ -273,8 +292,12 @@ jest.mock('../../../components/avatar/AvatarChip', () => {
           onPress,
           disabled,
           testID,
+          accessibilityLabel,
           accessibilityState: { disabled: !!disabled, selected: !!selected },
         },
+        showCheck
+          ? React.createElement(Text, { testID: checkTestID }, 'check')
+          : null,
         React.createElement(Text, null, label),
       ),
   };
@@ -316,6 +339,7 @@ const appearance = (overrides: Record<string, unknown> = {}) => ({
   stanceKeys: null,
   isActive: true,
   sortOrder: 0,
+  garmentsOff: [],
   createdAt: '2026-11-22T10:00:00Z',
   updatedAt: '2026-11-22T10:00:00Z',
   deletedAt: null,
@@ -359,17 +383,37 @@ function primeLoads(
   });
 }
 
-function outfitRow(id: string, lookItemId: string, label: string) {
-  return {
-    id,
-    outfitId: id,
-    label,
-    form: 'r',
-    lookItemId,
-    bodyItemId: null,
-    garmentItemIds: [],
-  };
-}
+const outfitRow = (id: string, lookItemId: string, label: string) => ({
+  id,
+  outfitId: id,
+  label,
+  form: 'r',
+  lookItemId,
+  bodyItemId: null,
+  garmentItemIds: [],
+});
+
+const snapshotAppearance = (overrides: Record<string, unknown> = {}) => ({
+  ...appearance(),
+  garments: [
+    { library_item_id: 'gar-1', name: 'Draconia — top garment (VRM)' },
+    { library_item_id: 'gar-2', name: 'Draconia — socks garment (VRM)' },
+  ],
+  garments_off: [],
+  nsfw: false,
+  ...overrides,
+});
+
+const snapshotFor = (
+  active: Record<string, unknown> = snapshotAppearance(),
+  available: Array<Record<string, unknown>> = [active],
+) => ({
+  entity_id: 'ent-1',
+  current_expression: null,
+  active_appearance: active,
+  available_appearances: available,
+  expression_set_ref: { set: 'character', registry: true, presences: [] },
+});
 
 function primeOutfits(relationship: Record<string, unknown>) {
   primeLoads([
@@ -432,7 +476,7 @@ describe('CharacterAppearancesScreen', () => {
       expect(screen.getByTestId('appearance-avap-1')).toBeTruthy();
     });
     expect(screen.getByTestId('appearance-active-avap-1')).toBeTruthy();
-    expect(screen.getByText('bindings.boundTo')).toBeTruthy();
+    expect(screen.getAllByText('Auri').length).toBeGreaterThan(0);
     expect(mockedListAppearances).toHaveBeenCalledWith('prof-1');
   });
 
@@ -630,6 +674,46 @@ describe('CharacterAppearancesScreen', () => {
     expect(screen.queryByTestId('avatar-outfit-avout-2')).toBeNull();
   });
 
+  it('shows plain-words type and short garment names in the outfit picker', async () => {
+    primeOutfits({ unlocks: ['avout-1'] });
+    mockedListLibrary.mockResolvedValue([
+      item(),
+      item({ id: 'avli-2', name: 'Bramble' }),
+      item({
+        id: 'avli-3',
+        name: 'Draconia — top garment (VRM)',
+        role: 'garment',
+        variant: 'vrm',
+      }),
+      item({
+        id: 'avli-4',
+        name: 'Draconia — socks garment (VRM)',
+        role: 'garment',
+        variant: 'vrm',
+      }),
+    ]);
+    mockedGetSet.mockResolvedValue({
+      id: 'avset-1',
+      name: 'Draconia',
+      looks: [],
+      outfits: [
+        {
+          ...outfitRow('avout-1', 'avli-1', 'Default outfit'),
+          form: 'b',
+          lookItemId: null,
+          bodyItemId: 'avli-1',
+          garmentItemIds: ['avli-3', 'avli-4'],
+        },
+      ],
+    });
+
+    const screen = await openOutfitPicker();
+
+    expect(screen.getByText('bindings.form.vrmClothes')).toBeTruthy();
+    const garments = screen.getByTestId('avatar-outfit-garments-avout-1');
+    expect(garments.props.children).toBe('Top, Socks');
+  });
+
   it('creates the binding with the chosen library item', async () => {
     primeLoads();
     mockedCreate.mockResolvedValue(
@@ -691,6 +775,248 @@ describe('CharacterAppearancesScreen', () => {
     });
   });
 
+  it('shows Wear / Take off buttons with accessible labels and leaves the card body inert', async () => {
+    primeLoads([
+      appearance(),
+      appearance({
+        id: 'avap-2',
+        label: 'Storm',
+        isActive: false,
+        sortOrder: 1,
+      }),
+    ]);
+
+    const screen = await render(<CharacterAppearancesScreen />);
+    const activeButton = await screen.findByTestId('appearance-toggle-avap-1');
+    const inactiveButton = screen.getByTestId('appearance-toggle-avap-2');
+
+    expect(activeButton.props.accessibilityLabel).toBe('bindings.deactivate');
+    expect(inactiveButton.props.accessibilityLabel).toBe('bindings.activate');
+    expect(screen.getByText('bindings.deactivate')).toBeTruthy();
+    expect(screen.getByText('bindings.activate')).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('appearance-avap-2'));
+    });
+    expect(mockedUpdate).not.toHaveBeenCalled();
+
+    await act(async () => {
+      fireEvent.press(activeButton);
+    });
+    expect(mockedUpdate).toHaveBeenCalledWith('prof-1', 'avap-1', {
+      isActive: false,
+    });
+  });
+
+  it('keeps long labels single-line next to 44dp non-shrinking card actions', async () => {
+    const longLabel =
+      'A very long outfit label that must truncate neatly on a 360 dp screen';
+    const longSetName =
+      'A very long set name that must stay on one line even on a 360 dp screen';
+    primeOutfits({ unlocks: ['avout-1'] });
+    mockedListAppearances.mockResolvedValue([
+      appearance({
+        id: 'avap-1',
+        outfitRowId: 'avout-1',
+        libraryItemId: 'avli-1',
+        label: longLabel,
+        isActive: false,
+      }),
+    ]);
+    mockedListLibrary.mockResolvedValue([
+      item(),
+      item({ id: 'avli-2', name: 'Bramble' }),
+      item({
+        id: 'avli-3',
+        name: 'Draconia — top garment (VRM)',
+        role: 'garment',
+        variant: 'vrm',
+      }),
+      item({
+        id: 'avli-4',
+        name: 'Draconia — socks garment (VRM)',
+        role: 'garment',
+        variant: 'vrm',
+      }),
+    ]);
+    mockedGetSet.mockResolvedValue({
+      id: 'avset-1',
+      name: longSetName,
+      looks: [],
+      outfits: [
+        {
+          ...outfitRow('avout-1', 'avli-1', 'Long outfit'),
+          form: 'b',
+          lookItemId: null,
+          bodyItemId: 'avli-1',
+          garmentItemIds: ['avli-3', 'avli-4'],
+        },
+      ],
+    });
+
+    const screen = await render(<CharacterAppearancesScreen />);
+    const toggle = await screen.findByTestId('appearance-toggle-avap-1');
+    const more = screen.getByTestId('appearance-more-avap-1');
+    const title = screen.getByText(longLabel);
+    const setName = screen.getByText(longSetName);
+
+    expect(title.props.numberOfLines).toBe(1);
+    expect(title.props.ellipsizeMode).toBe('tail');
+    expect(setName.props.numberOfLines).toBe(1);
+    expect(setName.props.ellipsizeMode).toBe('tail');
+
+    const toggleStyle = StyleSheet.flatten(toggle.props.style);
+    const moreStyle = StyleSheet.flatten(more.props.style);
+    expect(toggleStyle.minHeight).toBeGreaterThanOrEqual(44);
+    expect(toggleStyle.minWidth).toBeGreaterThanOrEqual(44);
+    expect(toggleStyle.flexShrink).toBe(0);
+    expect(moreStyle.width).toBe(44);
+    expect(moreStyle.height).toBe(44);
+    expect(moreStyle.flexShrink).toBe(0);
+    expect(screen.getByText('bindings.activate').props.numberOfLines).toBe(1);
+  });
+
+  it('shows garment switches only under the active outfit with labels and 18+ flag', async () => {
+    primeLoads([
+      appearance({ id: 'avap-1', label: 'Default', isActive: true }),
+      appearance({
+        id: 'avap-2',
+        label: 'Bramble',
+        isActive: false,
+        sortOrder: 1,
+      }),
+    ]);
+    const activeSnapshot = snapshotAppearance({
+      id: 'avap-1',
+      garments_off: ['gar-2'],
+      nsfw: true,
+    });
+    const inactiveSnapshot = snapshotAppearance({
+      id: 'avap-2',
+      garments: [
+        { library_item_id: 'gar-3', name: 'Bramble — coat garment (VRM)' },
+      ],
+      garments_off: [],
+      nsfw: false,
+    });
+    mockGetEntityAvatarState.mockResolvedValue(
+      snapshotFor(activeSnapshot, [activeSnapshot, inactiveSnapshot]),
+    );
+
+    const screen = await render(<CharacterAppearancesScreen />);
+    await waitFor(() =>
+      expect(screen.getByTestId('appearance-garment-gar-1')).toBeTruthy(),
+    );
+
+    expect(screen.getAllByTestId('appearance-garments')).toHaveLength(1);
+    expect(screen.getByText('Top')).toBeTruthy();
+    expect(screen.getByText('Socks')).toBeTruthy();
+    expect(screen.getByTestId('appearance-garment-gar-1-on')).toBeTruthy();
+    expect(screen.queryByTestId('appearance-garment-gar-2-on')).toBeNull();
+    expect(
+      screen.getByTestId('appearance-garment-gar-1').props.accessibilityLabel,
+    ).toBe('bindings.garmentOn:Top');
+    expect(
+      screen.getByTestId('appearance-garment-gar-2').props.accessibilityLabel,
+    ).toBe('bindings.garmentOff:Socks');
+    expect(screen.queryByTestId('appearance-garment-gar-3')).toBeNull();
+    expect(screen.getByTestId('appearance-nsfw-avap-1')).toBeTruthy();
+    expect(screen.queryByTestId('appearance-nsfw-avap-2')).toBeNull();
+    expect(screen.getByTestId('appearance-garments-avap-1').props.children).toBeTruthy();
+  });
+
+  it('switches a garment off optimistically and sends the new lists to engine and stage', async () => {
+    const sendGarments = jest
+      .spyOn(avatarStageActions, 'sendStageGarments')
+      .mockReturnValue(true);
+    primeLoads([appearance({ id: 'avap-1', isActive: true })]);
+    mockGetEntityAvatarState.mockResolvedValue(snapshotFor());
+    mockedUpdate.mockResolvedValue({
+      ...appearance({ id: 'avap-1' }),
+      garmentsOff: ['gar-1'],
+    });
+
+    const screen = await render(<CharacterAppearancesScreen />);
+    const chip = await screen.findByTestId('appearance-garment-gar-1');
+    expect(screen.getByTestId('appearance-garment-gar-1-on')).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.press(chip);
+    });
+
+    expect(mockedUpdate).toHaveBeenCalledWith('prof-1', 'avap-1', {
+      garmentsOff: ['gar-1'],
+    });
+    expect(sendGarments).toHaveBeenCalledWith('ent-1', {
+      appearance_id: 'avap-1',
+      garments: ['gar-2'],
+      garments_off: ['gar-1'],
+    });
+    expect(screen.queryByTestId('appearance-garment-gar-1-on')).toBeNull();
+    expect(
+      screen.getByTestId('appearance-garment-gar-1').props.accessibilityLabel,
+    ).toBe('bindings.garmentOff:Top');
+  });
+
+  it('switches an off garment back on and sends the id removed', async () => {
+    const sendGarments = jest
+      .spyOn(avatarStageActions, 'sendStageGarments')
+      .mockReturnValue(true);
+    primeLoads([appearance({ id: 'avap-1', isActive: true })]);
+    const activeSnapshot = snapshotAppearance({ garments_off: ['gar-1'] });
+    mockGetEntityAvatarState.mockResolvedValue(
+      snapshotFor(activeSnapshot),
+    );
+    mockedUpdate.mockResolvedValue({
+      ...appearance({ id: 'avap-1' }),
+      garmentsOff: [],
+    });
+
+    const screen = await render(<CharacterAppearancesScreen />);
+    const chip = await screen.findByTestId('appearance-garment-gar-1');
+    expect(screen.queryByTestId('appearance-garment-gar-1-on')).toBeNull();
+
+    await act(async () => {
+      fireEvent.press(chip);
+    });
+
+    expect(mockedUpdate).toHaveBeenCalledWith('prof-1', 'avap-1', {
+      garmentsOff: [],
+    });
+    expect(sendGarments).toHaveBeenCalledWith('ent-1', {
+      appearance_id: 'avap-1',
+      garments: ['gar-1', 'gar-2'],
+      garments_off: [],
+    });
+    expect(screen.getByTestId('appearance-garment-gar-1-on')).toBeTruthy();
+  });
+
+  it('reverts a failed garment switch and shows the error toast', async () => {
+    const sendGarments = jest
+      .spyOn(avatarStageActions, 'sendStageGarments')
+      .mockReturnValue(true);
+    primeLoads([appearance({ id: 'avap-1', isActive: true })]);
+    mockGetEntityAvatarState.mockResolvedValue(snapshotFor());
+    mockedUpdate.mockRejectedValue(new Error('engine offline'));
+
+    const screen = await render(<CharacterAppearancesScreen />);
+    const chip = await screen.findByTestId('appearance-garment-gar-1');
+    await act(async () => {
+      fireEvent.press(chip);
+    });
+
+    expect(mockedUpdate).toHaveBeenCalledWith('prof-1', 'avap-1', {
+      garmentsOff: ['gar-1'],
+    });
+    expect(screen.getByTestId('appearance-garment-gar-1-on')).toBeTruthy();
+    expect(mockShowToast).toHaveBeenCalledWith('bindings.garmentToggleFailed');
+    expect(sendGarments).toHaveBeenLastCalledWith('ent-1', {
+      appearance_id: 'avap-1',
+      garments: ['gar-1', 'gar-2'],
+      garments_off: [],
+    });
+  });
+
   it('opens the tiered expression editor with the same profile', async () => {
     primeLoads();
 
@@ -715,9 +1041,12 @@ describe('CharacterAppearancesScreen', () => {
 
     const screen = await render(<CharacterAppearancesScreen />);
     await waitFor(() =>
-      expect(screen.getByTestId('appearance-remove-avap-1')).toBeTruthy(),
+      expect(screen.getByTestId('appearance-more-avap-1')).toBeTruthy(),
     );
 
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('appearance-more-avap-1'));
+    });
     await act(async () => {
       fireEvent.press(screen.getByTestId('appearance-remove-avap-1'));
     });

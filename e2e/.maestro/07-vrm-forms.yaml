@@ -1,0 +1,391 @@
+# e2e/.maestro/07-vrm-forms.yaml
+# Bundle format E2E (plan 7-1): import the simple VRM solid set and the complex
+# VRM clothes set (base body + garments), bind both to Draconia through the
+# result sheet, activate outfits from the appearances screen, and inspect the
+# outfit picker: one entry per outfit, the garment list for clothed outfits,
+# and no bare-body entry.
+
+appId: ai.soulbits.chat.dev
+tags:
+  - bundle
+  - vrm
+
+---
+- launchApp:
+    stopApp: false
+
+# The appearances screen was pushed from the Characters list.
+- pressKey: Back
+
+- extendedWaitUntil:
+    label: "Characters screen is back"
+    visible: "Draconia Malfoy"
+    timeout: 20000
+
+- tapOn:
+    id: "header-menu-button"
+
+- extendedWaitUntil:
+    label: "Settings screen opens"
+    visible: "Avatars"
+    timeout: 15000
+
+- tapOn: "Avatars"
+
+- extendedWaitUntil:
+    label: "Avatar settings opens"
+    visible:
+      id: "avatar-settings-open-library"
+    timeout: 15000
+
+- tapOn:
+    id: "avatar-settings-open-library"
+
+- extendedWaitUntil:
+    label: "Avatar library opens"
+    visible:
+      id: "avatar-library-import"
+    timeout: 15000
+
+# ── 1. Simple VRM (form R): solid default outfit ───────────────────────────
+- tapOn:
+    id: "avatar-library-import"
+
+- extendedWaitUntil:
+    visible:
+      id: "avatar-import-mode-bundle"
+    timeout: 10000
+- takeScreenshot: 07-import-sheet-bundle
+
+- tapOn:
+    id: "avatar-import-mode-bundle"
+- extendedWaitUntil:
+    visible:
+      id: "avatar-import-pick-bundle"
+    timeout: 10000
+- tapOn:
+    id: "avatar-import-pick-bundle"
+
+- extendedWaitUntil:
+    label: "DocumentsUI opens"
+    visible: "Downloads"
+    timeout: 20000
+
+- scrollUntilVisible:
+    element:
+      text: "^vrm-solid\\.sba$"
+    direction: DOWN
+    timeout: 45000
+- tapOn: "^vrm-solid\\.sba$"
+
+- extendedWaitUntil:
+    visible:
+      id: "avatar-import-submit"
+    timeout: 20000
+- assertVisible: "vrm-solid.sba"
+- tapOn:
+    id: "avatar-import-submit"
+
+- extendedWaitUntil:
+    label: "VRM solid summary opens"
+    visible:
+      id: "avatar-bundle-summary"
+    timeout: 45000
+- assertVisible: "Draconia .* VRM solid default outfit"
+- assertVisible: "No character card"
+- assertVisible:
+    id: "avatar-summary-outfit-default"
+- takeScreenshot: 07-bundle-summary
+- tapOn:
+    id: "avatar-bundle-summary-install"
+
+- extendedWaitUntil:
+    label: "VRM solid result opens"
+    visible:
+      id: "avatar-bundle-result"
+    timeout: 45000
+- assertVisible:
+    id: "avatar-result-bound"
+- assertVisible: "Not assigned yet"
+- assertVisible: "No outfit worn yet"
+- assertVisible: "Choose a character"
+- takeScreenshot: 07-result-unassigned
+- assertVisible:
+    id: "avatar-bundle-bind-choose"
+- tapOn:
+    id: "avatar-bundle-bind-choose"
+
+- extendedWaitUntil:
+    label: "Bind profile list opens"
+    visible:
+      id: "avatar-bundle-bind-profiles"
+    timeout: 15000
+- takeScreenshot: 07-character-chooser
+- tapOn: "Draconia Malfoy"
+
+- extendedWaitUntil:
+    label: "VRM solid set is assigned to Draconia"
+    visible: "Assigned to Draconia Malfoy"
+    timeout: 20000
+- takeScreenshot: 07-result-assigned
+- tapOn:
+    id: "avatar-bundle-result-close"
+
+- extendedWaitUntil:
+    label: "Library is back after the solid import"
+    visible:
+      id: "avatar-library-import"
+    timeout: 20000
+
+# ── 2. Complex VRM (form B): base body with garments ───────────────────────
+- tapOn:
+    id: "avatar-library-import"
+
+- extendedWaitUntil:
+    visible:
+      id: "avatar-import-mode-bundle"
+    timeout: 10000
+- tapOn:
+    id: "avatar-import-mode-bundle"
+- extendedWaitUntil:
+    visible:
+      id: "avatar-import-pick-bundle"
+    timeout: 10000
+- tapOn:
+    id: "avatar-import-pick-bundle"
+
+- extendedWaitUntil:
+    label: "DocumentsUI opens"
+    visible: "Downloads"
+    timeout: 20000
+
+- scrollUntilVisible:
+    element:
+      text: "^vrm-clothes\\.sba$"
+    direction: DOWN
+    timeout: 45000
+- tapOn: "^vrm-clothes\\.sba$"
+
+- extendedWaitUntil:
+    visible:
+      id: "avatar-import-submit"
+    timeout: 20000
+- assertVisible: "vrm-clothes.sba"
+- tapOn:
+    id: "avatar-import-submit"
+
+- extendedWaitUntil:
+    label: "VRM clothes summary opens"
+    visible:
+      id: "avatar-bundle-summary"
+    timeout: 45000
+- assertVisible: "Draconia .* VRM clothes"
+- assertVisible: "No character card"
+- assertVisible: "Bra outfit \\(no top\\)"
+- assertVisible: "Undressed"
+- tapOn:
+    id: "avatar-bundle-summary-install"
+
+- extendedWaitUntil:
+    label: "VRM clothes result opens"
+    visible:
+      id: "avatar-bundle-result"
+    timeout: 45000
+- assertVisible:
+    id: "avatar-result-bound"
+- assertVisible: "Not assigned yet"
+- assertVisible: "No outfit worn yet"
+- assertVisible: "Choose a character"
+- tapOn:
+    id: "avatar-bundle-bind-choose"
+
+- extendedWaitUntil:
+    label: "Bind profile list opens"
+    visible:
+      id: "avatar-bundle-bind-profiles"
+    timeout: 15000
+- tapOn: "Draconia Malfoy"
+
+- extendedWaitUntil:
+    label: "VRM clothes set is assigned to Draconia"
+    visible: "Assigned to Draconia Malfoy"
+    timeout: 20000
+- tapOn:
+    id: "avatar-bundle-result-close"
+
+- extendedWaitUntil:
+    label: "Library is back after the clothes import"
+    visible:
+      id: "avatar-library-import"
+    timeout: 20000
+
+# Resolve outfit row ids, appearance ids, and the clothes set's body look id.
+# load-vrm.js proves the id is the body look's library item via the
+# GET /api/avatar/library row (role=body, look_id=body, base body name). The
+# library UI intentionally renders no avatar-library-set-look-<id> row for a
+# body (role=body items are not designs of their own), so assert the selector
+# is absent while the body is still not offered as an outfit entry.
+- runScript: scripts/load-vrm.js
+- assertNotVisible:
+    id: ${output.vrmClothesBodyLibraryRowSelector}
+
+# ── 3. Open Draconia's appearances and switch outfits ──────────────────────
+- pressKey: Back
+- pressKey: Back
+- pressKey: Back
+
+- extendedWaitUntil:
+    label: "Characters screen is back"
+    visible:
+      id: "tab-characters"
+    timeout: 15000
+
+- longPressOn: "Draconia Malfoy"
+- extendedWaitUntil:
+    visible:
+      id: "character-menu-appearances"
+    timeout: 15000
+- tapOn:
+    id: "character-menu-appearances"
+
+- extendedWaitUntil:
+    label: "Avatar appearances screen opens"
+    visible:
+      id: "appearances-add"
+    timeout: 20000
+- assertVisible: "Outfits"
+- assertVisible: "Choose what Draconia Malfoy wears\\. One outfit is active at a time\\."
+- assertVisible: "Add outfit"
+- takeScreenshot: 07-appearances-list
+
+# Simple VRM solid outfit.
+- scrollUntilVisible:
+    element:
+      id: ${output.vrmSolidDefaultToggleSelector}
+    direction: DOWN
+    timeout: 45000
+- tapOn:
+    id: ${output.vrmSolidDefaultToggleSelector}
+- extendedWaitUntil:
+    label: "VRM solid default outfit is active"
+    visible:
+      id: ${output.vrmSolidDefaultActiveSelector}
+    timeout: 20000
+
+# Complex VRM clothes: default, bra (no top), undressed.
+- scrollUntilVisible:
+    element:
+      id: ${output.vrmClothesDefaultToggleSelector}
+    direction: DOWN
+    timeout: 45000
+- tapOn:
+    id: ${output.vrmClothesDefaultToggleSelector}
+- extendedWaitUntil:
+    label: "VRM clothes default outfit is active"
+    visible:
+      id: ${output.vrmClothesDefaultActiveSelector}
+    timeout: 20000
+
+- scrollUntilVisible:
+    element:
+      id: ${output.vrmClothesBraToggleSelector}
+    direction: DOWN
+    timeout: 45000
+- tapOn:
+    id: ${output.vrmClothesBraToggleSelector}
+- extendedWaitUntil:
+    label: "VRM clothes bra outfit is active"
+    visible:
+      id: ${output.vrmClothesBraActiveSelector}
+    timeout: 20000
+
+- scrollUntilVisible:
+    element:
+      id: ${output.vrmClothesUndressedToggleSelector}
+    direction: DOWN
+    timeout: 45000
+- tapOn:
+    id: ${output.vrmClothesUndressedToggleSelector}
+- extendedWaitUntil:
+    label: "VRM clothes undressed outfit is active"
+    visible:
+      id: ${output.vrmClothesUndressedActiveSelector}
+    timeout: 20000
+- takeScreenshot: 07-appearances-garments
+
+# ── 4. Outfit picker: entries, garment lists, no bare body ─────────────────
+# The Add outfit button sits above the list; activating Undressed removes the
+# active garment chips above it, so scroll back up rather than tapping offscreen.
+- scrollUntilVisible:
+    element:
+      id: "appearances-add"
+    direction: UP
+    timeout: 45000
+- tapOn:
+    id: "appearances-add"
+
+- extendedWaitUntil:
+    label: "Outfit picker opens"
+    visible:
+      id: "appearance-library-picker"
+    timeout: 15000
+
+- assertVisible: "Choose an outfit"
+- assertNotVisible:
+    id: "appearance-picker-item-.*"
+
+# Solid form outfit entry: label, set name, and plain-words type chip.
+- scrollUntilVisible:
+    element:
+      id: ${output.vrmSolidDefaultRowSelector}
+    direction: DOWN
+    timeout: 45000
+- assertVisible:
+    id: ${output.vrmSolidDefaultRowSelector}
+- assertVisible: "Draconia — VRM solid default outfit"
+- assertVisible: "^VRM$"
+
+# Clothes form entries and garment lists: label, set name, type chip and
+# short garment names.
+- scrollUntilVisible:
+    element:
+      id: ${output.vrmClothesDefaultRowSelector}
+    direction: DOWN
+    timeout: 45000
+- assertVisible:
+    id: ${output.vrmClothesDefaultRowSelector}
+- assertVisible: "Draconia — VRM clothes"
+- assertVisible: "^VRM with clothes$"
+- assertVisible:
+    id: ${output.vrmClothesDefaultGarmentsSelector}
+- assertVisible: "Top, Bottom, Bra, Panties, Socks, Shoes"
+- takeScreenshot: 07-picker-clothes
+
+- scrollUntilVisible:
+    element:
+      id: ${output.vrmClothesBraRowSelector}
+    direction: DOWN
+    timeout: 45000
+- assertVisible: "Bra outfit \\(no top\\)"
+- assertVisible:
+    id: ${output.vrmClothesBraGarmentsSelector}
+- assertVisible: "Bra, Bottom, Panties, Socks, Shoes"
+
+- scrollUntilVisible:
+    element:
+      id: ${output.vrmClothesUndressedRowSelector}
+    direction: DOWN
+    timeout: 45000
+- assertVisible: "Undressed"
+- assertNotVisible:
+    id: ${output.vrmClothesUndressedGarmentsSelector}
+
+# The bare base body of the clothed form is not offered as an outfit entry;
+# neither are the Rive set's stance looks.
+- swipe:
+    direction: UP
+- assertNotVisible:
+    id: ${output.vrmClothesBodyPickerSelector}
+- assertNotVisible: "Draconia .* default outfit, seated"
+
+- takeScreenshot: 07-vrm-picker-garments

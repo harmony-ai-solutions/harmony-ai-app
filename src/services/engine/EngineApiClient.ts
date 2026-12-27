@@ -1443,12 +1443,37 @@ export interface AvatarAppearanceDto {
   expression_keys_json: string;
   /** JSON-encoded string array; the literal `"null"` = every profile key. */
   stance_keys_json: string;
+  /** JSON array of garment library item ids switched off (`[]` = all on). */
+  garments_off_json?: string;
   /** `0`/`1` (the wire pins the JSON-number convention). */
   is_active: number;
   sort_order: number;
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
+}
+
+/** One garment listed on a snapshot appearance (form B, outfit order). */
+export interface AvatarStateGarmentDto {
+  library_item_id: string;
+  name: string;
+}
+
+/**
+ * One snapshot appearance: the binding wire twin plus the outfit-row fields
+ * and the form B garment split (engine phase 8-1).
+ */
+export interface AvatarStateAppearanceDto extends AvatarAppearanceDto {
+  outfit_row_id?: string | null;
+  outfit_id?: string | null;
+  set_id?: string | null;
+  stance_looks?: Record<string, string>;
+  nsfw?: boolean;
+  disabled?: boolean;
+  /** The outfit's garments in order (all of them, on and off). */
+  garments?: AvatarStateGarmentDto[];
+  /** Library item ids of the garments currently switched off. */
+  garments_off?: string[];
 }
 
 /** One registered presence inside `expression_set_ref`. */
@@ -1474,8 +1499,8 @@ export interface AvatarExpressionSetRefDto {
 export interface AvatarStateDto {
   entity_id: string;
   current_expression: Record<string, unknown> | null;
-  active_appearance: AvatarAppearanceDto | null;
-  available_appearances: AvatarAppearanceDto[];
+  active_appearance: AvatarStateAppearanceDto | null;
+  available_appearances: AvatarStateAppearanceDto[];
   expression_set_ref: AvatarExpressionSetRefDto;
 }
 

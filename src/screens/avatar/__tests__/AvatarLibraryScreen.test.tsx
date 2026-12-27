@@ -409,6 +409,7 @@ describe('bundle summary and result sheets', () => {
     );
 
     expect(screen.getByTestId('avatar-bundle-summary')).toBeTruthy();
+    expect(screen.getByTestId('avatar-summary-picture')).toBeTruthy();
     expect(screen.getByText('Draconia — default outfit')).toBeTruthy();
     expect(screen.getByTestId('avatar-summary-author').props.children).toBe(
       'Soulbits',
@@ -420,6 +421,9 @@ describe('bundle summary and result sheets', () => {
     expect(screen.getByTestId('avatar-summary-outfit-default')).toBeTruthy();
     expect(screen.getByTestId('avatar-summary-counts')).toBeTruthy();
     expect(screen.getByTestId('avatar-summary-worn-first')).toBeTruthy();
+    expect(screen.queryByTestId('avatar-summary-details-body')).toBeNull();
+    await fireEvent.press(screen.getByTestId('avatar-summary-details'));
+    expect(screen.getByTestId('avatar-summary-details-body')).toBeTruthy();
 
     await fireEvent.press(screen.getByTestId('avatar-bundle-summary-cancel'));
     await fireEvent.press(screen.getByTestId('avatar-bundle-summary-install'));
@@ -458,6 +462,22 @@ describe('bundle summary and result sheets', () => {
     expect(screen.getByTestId('avatar-card-options')).toBeTruthy();
     expect(screen.getByTestId('avatar-card-option-overwrite')).toBeTruthy();
     expect(screen.getByTestId('avatar-card-option-copy')).toBeTruthy();
+    expect(screen.getByText('t:bundle.cardChanged.overwriteTitle')).toBeTruthy();
+    expect(
+      screen.getByText('t:bundle.cardChanged.overwriteConsequence'),
+    ).toBeTruthy();
+    expect(screen.getByText('t:bundle.cardChanged.copyTitle')).toBeTruthy();
+    expect(
+      screen.getByText('t:bundle.cardChanged.copyConsequence'),
+    ).toBeTruthy();
+    // The engine warning stays behind the collapsed Details row.
+    expect(screen.queryByTestId('avatar-result-warning-card_changed')).toBeNull();
+    await fireEvent.press(
+      screen.getByTestId('avatar-card-changed-details-toggle'),
+    );
+    expect(
+      screen.getByTestId('avatar-result-warning-card_changed'),
+    ).toBeTruthy();
 
     await fireEvent.press(screen.getByTestId('avatar-card-option-copy'));
     await waitFor(() => {
@@ -467,6 +487,8 @@ describe('bundle summary and result sheets', () => {
       );
     });
     expect(await screen.findByTestId('avatar-card-action-done')).toBeTruthy();
+    expect(screen.getByText('t:bundle.cardChanged.copyDone')).toBeTruthy();
+    expect(screen.getByTestId('avatar-bundle-result-close')).toBeTruthy();
   });
 });
 

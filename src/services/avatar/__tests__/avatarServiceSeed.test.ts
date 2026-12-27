@@ -44,8 +44,10 @@ import {
   dispatchStageEventWithStanceReseed,
   loadAvatarStageSeed,
   planStageAppearanceReseed,
+  planStageGarmentsEvent,
   planStageStanceReseed,
   stageEventAppearanceBindingId,
+  stageEventAppearanceReason,
 } from '../avatarService';
 
 function appearance(overrides: Record<string, unknown> = {}) {
@@ -93,6 +95,7 @@ function documentFor(lookId: string, stance = 'seated'): AppearanceDocument {
     },
     body: null,
     garments: [],
+    garments_off: [],
     state: null,
   };
 }
@@ -451,5 +454,167 @@ describe('appearance re-seed', () => {
     expect(loadAppearance).not.toHaveBeenCalled();
     expect(sendEvent).toHaveBeenCalledWith(event);
     expect(onAppearanceResolved).not.toHaveBeenCalled();
+  });
+});
+
+describe('garment switch events', () => {
+  const garmentEvent = (
+    bindingId = 'avap-1',
+    payload: Record<string, unknown> = {},
+  ): StageEvent =>
+    ({
+      type: 'APPEARANCE_UPDATE',
+      payload: {
+        entity_id: 'ent-1',
+        appearance_id: 'avout-1',
+        binding_id: bindingId,
+        reason: 'garments',
+        preview: {},
+        ...payload,
+      },
+      t: 1000,
+    }) as unknown as StageEvent;
+
+  const garmentSnapshot = (overrides: Record<string, unknown> = {}) => ({
+    entity_id: 'ent-1',
+    current_expression: null,
+    active_appearance: appearance({
+      garments: [
+        { library_item_id: 'gar-1', name: 'Draconia — top garment (VRM)' },
+        { library_item_id: 'gar-2', name: 'Draconia — socks garment (VRM)' },
+      ],
+      garments_off: ['gar-2'],
+      nsfw: true,
+      ...overrides,
+    }),
+    available_appearances: [appearance()],
+    expression_set_ref: { set: 'character', registry: true, presences: [] },
+  });
+
+  it('reads the trimmed garments reason of APPEARANCE_UPDATE only', () => {
+    expect(stageEventAppearanceReason(garmentEvent())).toBe('garments');
+    expect(stageEventAppearanceReason(garmentEvent('avap-1', { reason: ' activated ' }))).toBe(
+      'activated',
+    );
+    expect(stageEventAppearanceReason(null)).toBeNull();
+  });
+
+  it('refreshes the snapshot and sends setGarments for the mounted body', async () => {
+    mockGetAvatarState.mockResolvedValue(garmentSnapshot());
+    const fetchDocument = jest.fn();
+    const loadAppearance = jest.fn();
+    const onSnapshotRefreshed = jest.fn();
+    const sent: StageEvent[] = [];
+    const event = garmentEvent();
+
+    const reseeded = await dispatchStageEventWithStanceReseed(event, {
+      entityId: 'ent-1',
+      profileId: 'prof-1',
+      appearanceId: 'avap-1',
+      mountedLookId: 'avli-1',
+      currentStance: '',
+      fetchDocument,
+      loadAppearance,
+      sendEvent: next => sent.push(next),
+      onSnapshotRefreshed,
+    });
+
+    expect(mockGetAvatarState).toHaveBeenCalledWith('ent-1');
+    expect(onSnapshotRefreshed).toHaveBeenCalledTimes(1);
+    expect(fetchDocument).not.toHaveBeenCalled();
+    expect(loadAppearance).not.toHaveBeenCalled();
+    expect(sent).toContainEqual(event);
+    expect(sent).toContainEqual({
+      type: 'setGarments',
+      payload: {
+        appearance_id: 'avap-1',
+        garments: ['gar-1'],
+        garments_off: ['gar-2'],
+      },
+    });
+    expect(reseeded).toBe(false);
+  });
+
+  it('re-seeds when the refreshed body id no longer matches the mounted one', async () => {
+    mockGetAvatarState.mockResolvedValue(
+      garmentSnapshot({ library_item_id: 'avli-other' }),
+    );
+    const doc = documentFor('avli-1', '');
+    const fetchDocument = jest.fn().mockResolvedValue(doc);
+    const loadAppearance = jest.fn();
+    const sendEvent = jest.fn();
+    const onAppearanceResolved = jest.fn();
+
+    const reseeded = await dispatchStageEventWithStanceReseed(
+      garmentEvent(),
+      {
+        entityId: 'ent-1',
+        profileId: 'prof-1',
+        appearanceId: 'avap-1',
+        mountedLookId: 'avli-1',
+        currentStance: '',
+        fetchDocument,
+        loadAppearance,
+        sendEvent,
+        onAppearanceResolved,
+      },
+    );
+
+    expect(fetchDocument).toHaveBeenCalledWith('prof-1', 'avap-1', '');
+    expect(loadAppearance).toHaveBeenCalledWith(doc);
+    expect(sendEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'APPEARANCE_UPDATE' }));
+    expect(onAppearanceResolved).toHaveBeenCalledWith(
+      expect.objectContaining({ appearanceId: 'avap-1' }),
+    );
+    expect(reseeded).toBe(true);
+  });
+
+  it('re-seeds when the garments event names another binding', async () => {
+    mockGetAvatarState.mockResolvedValue(
+      garmentSnapshot({ id: 'avap-2', library_item_id: 'avli-2' }),
+    );
+    const doc = { ...documentFor('avli-2', ''), appearance_id: 'avap-2' };
+    const fetchDocument = jest.fn().mockResolvedValue(doc);
+    const loadAppearance = jest.fn();
+    const sendEvent = jest.fn();
+    const plan = await planStageGarmentsEvent(garmentEvent('avap-2'), {
+      entityId: 'ent-1',
+      profileId: 'prof-1',
+      appearanceId: 'avap-1',
+      mountedLookId: 'avli-1',
+      currentStance: '',
+      fetchDocument,
+    });
+
+    expect(fetchDocument).toHaveBeenCalledWith('prof-1', 'avap-2', '');
+    expect(plan).toEqual({
+      mode: 'reseed',
+      appearanceId: 'avap-2',
+      document: doc,
+      lookId: 'avli-2',
+    });
+    expect(loadAppearance).not.toHaveBeenCalled();
+    expect(sendEvent).not.toHaveBeenCalled();
+  });
+
+  it('fails open when the snapshot refresh fails', async () => {
+    mockGetAvatarState.mockRejectedValue(new Error('engine offline'));
+    const loadAppearance = jest.fn();
+    const sendEvent = jest.fn();
+    const event = garmentEvent();
+
+    const reseeded = await dispatchStageEventWithStanceReseed(event, {
+      entityId: 'ent-1',
+      profileId: 'prof-1',
+      appearanceId: 'avap-1',
+      mountedLookId: 'avli-1',
+      currentStance: '',
+      loadAppearance,
+      sendEvent,
+    });
+
+    expect(reseeded).toBe(false);
+    expect(loadAppearance).not.toHaveBeenCalled();
+    expect(sendEvent).toHaveBeenCalledWith(event);
   });
 });

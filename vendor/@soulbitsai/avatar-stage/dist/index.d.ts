@@ -1,8 +1,100 @@
-import { V as Viseme, e as ViewMetrics, A as AvatarStageState, S as StageEvent, B as BRIDGE_ENVELOPE_VERSION, f as ViewPreset, g as ViewSource, h as StageWarning, i as AutoZoomOptions, j as AvatarStateSnapshot, b as ViewTarget, a as ViewPresets } from './reducer-DmikwxcO.js';
-export { k as ActiveDyad, l as AiExpressionUpdateEvent, m as AppearancePreview, n as AppearanceUpdateEvent, o as AppearanceUpdatePayload, p as AutoZoomDecision, q as AutoZoomInput, r as AutoZoomReason, s as AvatarPresenceRejectedEvent, t as AvatarRegisterEvent, u as AvatarRequestCapabilitiesEvent, C as CANONICAL_VISEMES, v as CharacterAppearanceSync, w as CharacterExpressionPayload, E as ENGINE_EVENT_TYPE, x as EffectiveSet, y as EffectiveSetEntry, z as EngineEventType, D as EntityUtteranceEditEvent, F as EntityUtteranceEvent, G as EnvelopeOptions, H as ExpressionSetEvent, I as ExpressionSetPayload, J as ExpressionSetRef, K as HostPlaybackEvent, L as HostVisemeEvent, M as InitialStateOptions, N as MouthCompositeHooks, O as MouthFrame, P as MouthWriteGuard, Q as NEUTRAL_EXPRESSION_KEY, R as PresenceRejectedPayload, T as PresenceSummary, U as RegisterEntryPayload, W as RegisterPayload, X as RequestCapabilitiesPayload, Y as RmsOptions, Z as STAGE_EVENT_TYPES, _ as STAGE_LOCAL_EVENT_TYPE, $ as SnapshotEvent, a0 as StageAppearanceState, a1 as StageEventBase, a2 as StageEventType, a3 as StageExpressionState, a4 as StageLocalEventType, a5 as StageSpeakingState, a6 as StageState, a7 as StageViewState, a8 as StageVocabulary, a9 as StageWarningCode, aa as SttSpeechEvent, ab as TopEmotionEntry, ac as TypingIndicatorEvent, ad as TypingIndicatorPayload, ae as UtterancePayload, af as VIEW_BODY_NAME, ag as VIEW_DEFAULTS, ah as VIEW_FACE_NAME, ai as VIEW_HOLD_MS, aj as VIEW_SCALE_LIMITS, ak as VIEW_TRANSITION_MS, al as VISEME_ALIASES, am as VRM1_FALLBACK_OF_VISEME, an as VRM1_PRESET_OF_VISEME, ao as VRM1_VISEME_PRESETS, ap as ViewApplyErrorCode, c as ViewApplyOptions, d as ViewApplyResult, aq as ViewBox, ar as ViewChangeEvent, as as ViewChangePayload, at as ViewFitKind, au as ViewPresetIssue, av as ViewPresetParseResult, aw as ViewTransition, ax as VisemeOrderError, ay as Vrm1VisemePreset, az as applySnapshot, aA as clampViewPreset, aB as cloneViewPreset, aC as compositeVisemesLast, aD as createInitialState, aE as createMouthWriteGuard, aF as easeInOutCubic, aG as envelopeFromLevels, aH as envelopeStep, aI as fitContentSize, aJ as fromEngineEvent, aK as isStageEvent, aL as isStageEventType, aM as isViseme, aN as lerpViewPreset, aO as normalizeViseme, aP as panViewBy, aQ as parseKeyList, aR as parseViewPreset, aS as parseViewPresets, aT as pinchView, aU as reduce, aV as reduceAll, aW as resolveViewPresets, aX as resolveViewTarget, aY as rmsAmplitude, aZ as sampleViewTransition, a_ as screenToViewPoint, a$ as selectAutoView, b0 as setViewCurrent, b1 as startViewTransition, b2 as stepViewTransition, b3 as toVrm1Preset, b4 as viewFitKind, b5 as viewFrameForAlign, b6 as viewPointToScreen, b7 as viewPresetsEqual, b8 as viewTransitionProgress, b9 as viewsEqual } from './reducer-DmikwxcO.js';
-import { A as AppearanceManifest, a as AppearanceDocument, c as StageMountTarget, S as StageAdapter } from './adapter-Da9KjkhG.js';
-export { b as AdapterCreateOptions, e as AppearanceAsset, f as AppearanceDocumentForm, D as DuplicateAdapterError, K as KnownStageVariant, R as RegisterAdapterOptions, g as ResolvedLook, h as STAGE_VARIANTS, i as StageAdapterFactory, j as TRANSITION_BUDGETS, k as TRANSITION_BUDGET_RANGE, l as TransitionBudgetName, T as TransitionOptions, d as TransitionReason, m as canRenderDocument, n as documentForm, o as documentLook, p as documentLookId, q as documentRenderRefusal, r as getAdapterFactory, s as hasAdapter, t as isAppearanceDocument, u as isResolvedLook, v as listAdapterVariants, w as parseAppearanceDocument, x as registerAdapter, y as resetAdapterRegistry, z as resolveTransitionMs, B as unregisterAdapter } from './adapter-Da9KjkhG.js';
-export { A as AvatarUserPreferences, C as CAPABILITY_FLAGS, a as CAPABILITY_FLAG_IDS, b as CapabilityFlag, c as CapabilityFlagDefinition, d as CapabilityFlagPhase, D as DEFAULT_STAGE_MODE, M as MODE_SWITCHER_CONTEXTS, e as ModeSwitcherContext, f as ModeSwitcherInputs, g as ModeSwitcherState, S as STAGE_MODES, h as STAGE_MODE_ENTRIES, i as STAGE_TRANSITION_ACTIONS, j as StageHandle, k as StageHost, l as StageMode, m as StageModeEntry, n as StageModeInputs, o as StageModeResolution, p as StageModeResolutionReason, q as StageTransitionAction, r as StoredStageModePreference, s as capabilityFlagsForMode, t as getCapabilityFlag, u as isCapabilityFlag, v as isStageMode, w as requiresStageInstance, x as resolveModeSwitcher, y as resolveStageMode, z as resolveStageModeDetailed, B as stageTransitionAction } from './modes-C5H23oMH.js';
+import { V as Viseme, e as ViewMetrics, A as AvatarStageState, h as StageEvent, B as BRIDGE_ENVELOPE_VERSION, f as ViewPreset, i as ViewSource, j as StageWarning, k as AutoZoomOptions, l as AvatarStateSnapshot, b as ViewTarget, a as ViewPresets, g as SetGarmentsPayload, S as SetBlinkPayload } from './reducer-DHVT-vRF.js';
+export { m as ActiveDyad, n as AiExpressionUpdateEvent, o as AppearancePreview, p as AppearanceUpdateEvent, q as AppearanceUpdatePayload, r as AutoZoomDecision, s as AutoZoomInput, t as AutoZoomReason, u as AvatarPresenceRejectedEvent, v as AvatarRegisterEvent, w as AvatarRequestCapabilitiesEvent, C as CANONICAL_VISEMES, x as CharacterAppearanceSync, y as CharacterExpressionPayload, E as ENGINE_EVENT_TYPE, z as EffectiveSet, D as EffectiveSetEntry, F as EngineEventType, G as EntityUtteranceEditEvent, H as EntityUtteranceEvent, I as EnvelopeOptions, J as ExpressionSetEvent, K as ExpressionSetPayload, L as ExpressionSetRef, M as HostPlaybackEvent, N as HostVisemeEvent, O as InitialStateOptions, P as MouthCompositeHooks, Q as MouthFrame, R as MouthWriteGuard, T as NEUTRAL_EXPRESSION_KEY, U as PresenceRejectedPayload, W as PresenceSummary, X as RegisterEntryPayload, Y as RegisterPayload, Z as RequestCapabilitiesPayload, _ as RmsOptions, $ as STAGE_EVENT_TYPES, a0 as STAGE_LOCAL_EVENT_TYPE, a1 as SetBlinkEvent, a2 as SetGarmentsEvent, a3 as SnapshotEvent, a4 as StageAppearanceState, a5 as StageEventBase, a6 as StageEventType, a7 as StageExpressionState, a8 as StageLocalEventType, a9 as StageSpeakingState, aa as StageState, ab as StageViewState, ac as StageVocabulary, ad as StageWarningCode, ae as SttSpeechEvent, af as TopEmotionEntry, ag as TypingIndicatorEvent, ah as TypingIndicatorPayload, ai as UtterancePayload, aj as VIEW_BODY_NAME, ak as VIEW_DEFAULTS, al as VIEW_FACE_NAME, am as VIEW_HOLD_MS, an as VIEW_SCALE_LIMITS, ao as VIEW_TRANSITION_MS, ap as VISEME_ALIASES, aq as VRM1_FALLBACK_OF_VISEME, ar as VRM1_PRESET_OF_VISEME, as as VRM1_VISEME_PRESETS, at as ViewApplyErrorCode, c as ViewApplyOptions, d as ViewApplyResult, au as ViewBox, av as ViewChangeEvent, aw as ViewChangePayload, ax as ViewFitKind, ay as ViewPresetIssue, az as ViewPresetParseResult, aA as ViewTransition, aB as VisemeOrderError, aC as Vrm1VisemePreset, aD as applySnapshot, aE as clampViewPreset, aF as cloneViewPreset, aG as compositeVisemesLast, aH as createInitialState, aI as createMouthWriteGuard, aJ as easeInOutCubic, aK as envelopeFromLevels, aL as envelopeStep, aM as fitContentSize, aN as fromEngineEvent, aO as isStageEvent, aP as isStageEventType, aQ as isViseme, aR as lerpViewPreset, aS as normalizeViseme, aT as panViewBy, aU as parseKeyList, aV as parseSetBlinkPayload, aW as parseSetGarmentsPayload, aX as parseViewPreset, aY as parseViewPresets, aZ as pinchView, a_ as reduce, a$ as reduceAll, b0 as resolveViewPresets, b1 as resolveViewTarget, b2 as rmsAmplitude, b3 as sampleViewTransition, b4 as screenToViewPoint, b5 as selectAutoView, b6 as setViewCurrent, b7 as startViewTransition, b8 as stepViewTransition, b9 as toVrm1Preset, ba as viewFitKind, bb as viewFrameForAlign, bc as viewPointToScreen, bd as viewPresetsEqual, be as viewTransitionProgress, bf as viewsEqual } from './reducer-DHVT-vRF.js';
+import { A as AppearanceManifest, a as AppearanceDocument, c as StageMountTarget, S as StageAdapter } from './adapter-BjY0GZj3.js';
+export { b as AdapterCreateOptions, e as AppearanceAsset, f as AppearanceDocumentForm, D as DuplicateAdapterError, K as KnownStageVariant, R as RegisterAdapterOptions, g as ResolvedLook, h as STAGE_VARIANTS, i as StageAdapterFactory, j as TRANSITION_BUDGETS, k as TRANSITION_BUDGET_RANGE, l as TransitionBudgetName, T as TransitionOptions, d as TransitionReason, m as canRenderDocument, n as documentForm, o as documentLook, p as documentLookId, q as documentRenderRefusal, r as getAdapterFactory, s as hasAdapter, t as isAppearanceDocument, u as isResolvedLook, v as listAdapterVariants, w as parseAppearanceDocument, x as registerAdapter, y as resetAdapterRegistry, z as resolveTransitionMs, B as unregisterAdapter } from './adapter-BjY0GZj3.js';
+export { A as AvatarUserPreferences, C as CAPABILITY_FLAGS, a as CAPABILITY_FLAG_IDS, b as CapabilityFlag, c as CapabilityFlagDefinition, d as CapabilityFlagPhase, D as DEFAULT_STAGE_MODE, M as MODE_SWITCHER_CONTEXTS, e as ModeSwitcherContext, f as ModeSwitcherInputs, g as ModeSwitcherState, S as STAGE_MODES, h as STAGE_MODE_ENTRIES, i as STAGE_TRANSITION_ACTIONS, j as StageHandle, k as StageHost, l as StageMode, m as StageModeEntry, n as StageModeInputs, o as StageModeResolution, p as StageModeResolutionReason, q as StageTransitionAction, r as StoredStageModePreference, s as capabilityFlagsForMode, t as getCapabilityFlag, u as isCapabilityFlag, v as isStageMode, w as requiresStageInstance, x as resolveModeSwitcher, y as resolveStageMode, z as resolveStageModeDetailed, B as stageTransitionAction } from './modes-BxwRIlFz.js';
+
+/**
+ * One blink scheduler for every avatar (0.6.0): the stage decides when an
+ * avatar blinks, the same for Rive and VRM.
+ *
+ * Timing (ms):
+ *
+ *   - first blink: 1.5 to 4 s after the scheduler starts;
+ *   - after a single blink: uniform 2.5 to 6 s;
+ *   - double blink: probability 0.12, the second blink 280 to 420 ms after the
+ *     first (after the second, the next regular interval starts);
+ *   - the blink curve: close 80 ms, hold 70 ms, open 170 ms (320 ms total).
+ *
+ * Nothing fires while the scheduler is disabled, paused or hidden. The random
+ * source is injectable (`options.random`, default `Math.random`). This module
+ * is pure (no host APIs, no clock): time advances only through `update(dtMs)`.
+ */
+/** Blink curve: close duration in ms (weight 0 -> 1). */
+declare const BLINK_CLOSE_MS = 80;
+/** Blink curve: closed hold duration in ms (weight 1). */
+declare const BLINK_HOLD_MS = 70;
+/** Blink curve: open duration in ms (weight 1 -> 0). */
+declare const BLINK_OPEN_MS = 170;
+/** Whole blink curve in ms (`BLINK_CLOSE_MS + BLINK_HOLD_MS + BLINK_OPEN_MS`). */
+declare const BLINK_DURATION_MS: number;
+/** First blink delay bounds after start/mount, in ms. */
+declare const BLINK_FIRST_MIN_MS = 1500;
+declare const BLINK_FIRST_MAX_MS = 4000;
+/** Regular interval bounds between blinks, in ms. */
+declare const BLINK_INTERVAL_MIN_MS = 2500;
+declare const BLINK_INTERVAL_MAX_MS = 6000;
+/** Probability that a blink is followed by a second one. */
+declare const BLINK_DOUBLE_PROBABILITY = 0.12;
+/** Delay bounds of a double blink's second blink, in ms after the first. */
+declare const BLINK_DOUBLE_GAP_MIN_MS = 280;
+declare const BLINK_DOUBLE_GAP_MAX_MS = 420;
+/** Options for `BlinkScheduler`. */
+interface BlinkSchedulerOptions {
+    /** Uniform random source in `[0, 1]` (default `Math.random`). */
+    random?: () => number;
+    /** Initial switch state (default `true`). */
+    enabled?: boolean;
+}
+/** Per-step state facts for the stage/adapters. */
+interface BlinkUpdateOptions {
+    /** Paused stage: nothing advances and nothing fires. */
+    paused?: boolean;
+    /** Hidden stage/view: nothing advances and nothing fires. */
+    hidden?: boolean;
+}
+/** What one `update()` step produced. */
+interface BlinkUpdate {
+    /** Blink weight at the end of the step: 0 open, 1 closed. */
+    weight: number;
+    /** True on the step a blink starts (fire the Rive trigger). */
+    trigger: boolean;
+    /** Scheduler time (ms) the started blink was scheduled for, else `null`. */
+    triggerAt: number | null;
+}
+/** The blink scheduler: timing, double blinks, weight curve and the switch. */
+declare class BlinkScheduler {
+    private readonly random;
+    private enabled;
+    /** Scheduler time in ms (advanced only by `update` while active). */
+    private nowMs;
+    /** Next scheduled blink start (ms), or null while disabled. */
+    private nextBlinkAtMs;
+    /** Start of the blink currently being rendered, or null. */
+    private activeStartMs;
+    /** The next scheduled blink is the second blink of a double blink. */
+    private secondOfDouble;
+    constructor(options?: BlinkSchedulerOptions);
+    /**
+     * Advance by `dtMs`. Returns the blink weight at the end of the step and
+     * whether a blink starts in this step. While disabled, paused or hidden no
+     * time advances and nothing fires.
+     */
+    update(dtMs: number, options?: BlinkUpdateOptions): BlinkUpdate;
+    /** Turn the scheduler on or off. Disabling stops it at once (no blink). */
+    setEnabled(enabled: boolean): void;
+    /** Is the scheduler enabled? */
+    isEnabled(): boolean;
+    /** Scheduler time in ms (for diagnostics/tests). */
+    getTimeMs(): number;
+    /** Weight at the current scheduler time (0 when no blink is running). */
+    getWeight(): number;
+    private weightAt;
+    private random01;
+    private sampleFirstDelay;
+    private sampleInterval;
+    private sampleDoubleGap;
+}
 
 /**
  * Shared RMS/band → canonical viseme classifier.
@@ -705,6 +797,17 @@ interface Stage {
     setView(view: ViewTarget, options?: StageViewOptions): void;
     /** Resolved view presets of the loaded manifest (defaults before any load). */
     getViews(): Readonly<ViewPresets>;
+    /**
+     * Switch garments of the mounted form B outfit without a remount (0.5.0):
+     * queues a `setGarments` action for the mounted adapter. Unknown ids are
+     * ignored with an adapter warning; forms R and S ignore the action.
+     */
+    setGarments(action: SetGarmentsPayload): void;
+    /**
+     * Turn the stage blink scheduler on or off (0.6.0): queues a `setBlink`
+     * action (`{ enabled: boolean }`) for the mounted adapter without a remount.
+     */
+    setBlink(action: SetBlinkPayload): void;
     /** Stop, release the adapter. Idempotent. */
     destroy(): void;
 }
@@ -721,4 +824,4 @@ declare function defaultFrameScheduler(): FrameScheduler;
  */
 declare function createStage(options: CreateStageOptions): Promise<Stage>;
 
-export { AppearanceDocument, AppearanceManifest, AutoZoomOptions, type AvailableKeyMatch, type AvailableKeyMatchReason, AvatarStageState, AvatarStateSnapshot, BRIDGE_CHANNEL, BRIDGE_ENVELOPE_VERSION, BRIDGE_MESSAGE_TYPE, type BridgeBatcher, type BridgeBatcherOptions, type BridgeBatcherStats, type BridgeChannel, type BridgeEnvelope, type BridgeEnvelopeType, type BridgeMessageType, COMPOUND_KEY_SPLIT, type CreateStageOptions, DEFAULT_BRIDGE_INTERVAL_MS, type DecodeResult, type DropPolicy, type FrameScheduler, type GesturePointerLike, type HostClock, type HostClockEnvelope, type HostClockOptions, PLUGIN_KEY_PREFIX, type PluginKeyParts, SILENCE_VISEME, type Stage, StageAdapter, StageError, type StageErrorCode, StageEvent, type StageEventEnvelope, type StageFetchLike, type StageFetchResponse, StageMountTarget, type StageReadyEnvelope, type StageStateEnvelope, type StageViewOptions, StageWarning, VISEME_CLASSIFIER_TUNING, type ViewGestureController, type ViewGestureElement, type ViewGestureOptions, type ViewGestureStage, ViewMetrics, ViewPreset, ViewPresets, ViewSource, ViewTarget, Viseme, type VisemeBands, type VisemeClassification, type VisemeClassifier, type VisemeClassifierTuning, type WireStageState, attachViewGestures, bareKeyOf, channelOf, classifyViseme, createBridgeBatcher, createHostClock, createStage, createVisemeClassifier, decodeEnvelope, defaultFrameScheduler, encodeEnvelope, hostClockHandshake, matchAvailableKey, parsePluginKey, pluginNamespacedKey, splitCompoundKey, toWireState };
+export { AppearanceDocument, AppearanceManifest, AutoZoomOptions, type AvailableKeyMatch, type AvailableKeyMatchReason, AvatarStageState, AvatarStateSnapshot, BLINK_CLOSE_MS, BLINK_DOUBLE_GAP_MAX_MS, BLINK_DOUBLE_GAP_MIN_MS, BLINK_DOUBLE_PROBABILITY, BLINK_DURATION_MS, BLINK_FIRST_MAX_MS, BLINK_FIRST_MIN_MS, BLINK_HOLD_MS, BLINK_INTERVAL_MAX_MS, BLINK_INTERVAL_MIN_MS, BLINK_OPEN_MS, BRIDGE_CHANNEL, BRIDGE_ENVELOPE_VERSION, BRIDGE_MESSAGE_TYPE, BlinkScheduler, type BlinkSchedulerOptions, type BlinkUpdate, type BlinkUpdateOptions, type BridgeBatcher, type BridgeBatcherOptions, type BridgeBatcherStats, type BridgeChannel, type BridgeEnvelope, type BridgeEnvelopeType, type BridgeMessageType, COMPOUND_KEY_SPLIT, type CreateStageOptions, DEFAULT_BRIDGE_INTERVAL_MS, type DecodeResult, type DropPolicy, type FrameScheduler, type GesturePointerLike, type HostClock, type HostClockEnvelope, type HostClockOptions, PLUGIN_KEY_PREFIX, type PluginKeyParts, SILENCE_VISEME, SetBlinkPayload, SetGarmentsPayload, type Stage, StageAdapter, StageError, type StageErrorCode, StageEvent, type StageEventEnvelope, type StageFetchLike, type StageFetchResponse, StageMountTarget, type StageReadyEnvelope, type StageStateEnvelope, type StageViewOptions, StageWarning, VISEME_CLASSIFIER_TUNING, type ViewGestureController, type ViewGestureElement, type ViewGestureOptions, type ViewGestureStage, ViewMetrics, ViewPreset, ViewPresets, ViewSource, ViewTarget, Viseme, type VisemeBands, type VisemeClassification, type VisemeClassifier, type VisemeClassifierTuning, type WireStageState, attachViewGestures, bareKeyOf, channelOf, classifyViseme, createBridgeBatcher, createHostClock, createStage, createVisemeClassifier, decodeEnvelope, defaultFrameScheduler, encodeEnvelope, hostClockHandshake, matchAvailableKey, parsePluginKey, pluginNamespacedKey, splitCompoundKey, toWireState };

@@ -1,0 +1,219 @@
+# e2e/.maestro/03-import-bundle.yaml
+# Bundle format E2E (plan 7-1): import the Draconia default-outfit bundle
+# through the Avatar library UI, assert the pre-install summary, install, and
+# assert the post-install result and the grouped library listing.
+#
+# PRECONDITIONS (see e2e/docs/local-emulator-runbook.md, bundle flows section)
+#   - Fresh app state: `adb shell pm clear ai.soulbits.chat.dev` before the run.
+#     The fixture files were pushed with e2e/scripts/bundle-push.ps1:
+#       /sdcard/Download/draconia-default.sba  (soulbits.draconia.default.sba)
+#       /sdcard/Download/draconia-update.sba   (changed-card update)
+#       /sdcard/Download/vrm-solid.sba
+#       /sdcard/Download/vrm-clothes.sba
+#   - The host relay (e2e/scripts/bundle-relay.ps1, port 37242) is running; it
+#     auto-discovers the embedded management port when flow 04 first calls it.
+#   - Flows 03..07 run in order in one Maestro invocation; 03 is the first
+#     flow and leaves the app on the Avatar library screen for flow 04.
+#
+# STATUS: plan 7-1 slice A.
+
+appId: ai.soulbits.chat.dev
+tags:
+  - bundle
+
+---
+# Start the app (and its embedded engine) now that the container has installed
+# the APK. Flows 04..07 then use stopApp:false so the engine port stays alive.
+- launchApp
+
+# Race the async self-update dialog against the app shell (01-smoke-boot).
+- extendedWaitUntil:
+    label: "App shell or self-update dialog appears"
+    visible: "My Profile|Update available"
+    timeout: 90000
+
+- runFlow:
+    when:
+      visible: "Update available"
+    commands:
+      - tapOn: "Cancel"
+
+- extendedWaitUntil:
+    label: "App shell renders (tab bar visible)"
+    visible: "My Profile"
+    timeout: 30000
+
+- waitForAnimationToEnd:
+    timeout: 5000
+
+- runFlow:
+    when:
+      visible: "Update available"
+    commands:
+      - tapOn: "Cancel"
+
+# ── Settings → Avatars → Avatar library ────────────────────────────────────
+- tapOn:
+    id: "header-menu-button"
+
+- extendedWaitUntil:
+    label: "Settings screen opens"
+    visible: "Avatars"
+    timeout: 15000
+
+- tapOn: "Avatars"
+
+- extendedWaitUntil:
+    label: "Avatar settings opens"
+    visible:
+      id: "avatar-settings-open-library"
+    timeout: 15000
+
+- tapOn:
+    id: "avatar-settings-open-library"
+
+- extendedWaitUntil:
+    label: "Avatar library opens"
+    visible:
+      id: "avatar-library-import"
+    timeout: 15000
+
+# ── Import the Draconia default bundle ─────────────────────────────────────
+- tapOn:
+    id: "avatar-library-import"
+
+- extendedWaitUntil:
+    label: "Import sheet opens"
+    visible:
+      id: "avatar-import-mode-bundle"
+    timeout: 10000
+
+- tapOn:
+    id: "avatar-import-mode-bundle"
+
+- extendedWaitUntil:
+    label: "Bundle picker button appears"
+    visible:
+      id: "avatar-import-pick-bundle"
+    timeout: 10000
+
+- tapOn:
+    id: "avatar-import-pick-bundle"
+
+- extendedWaitUntil:
+    label: "DocumentsUI opens"
+    visible: "Downloads"
+    timeout: 20000
+
+- scrollUntilVisible:
+    element:
+      text: "^draconia-default\\.sba$"
+    direction: DOWN
+    timeout: 10000
+
+- tapOn: "^draconia-default\\.sba$"
+
+- extendedWaitUntil:
+    label: "Import sheet shows the selected bundle"
+    visible:
+      id: "avatar-import-submit"
+    timeout: 20000
+
+- assertVisible: "draconia-default.sba"
+
+- tapOn:
+    id: "avatar-import-submit"
+
+# ── Summary before install (spec §11) ──────────────────────────────────────
+- extendedWaitUntil:
+    label: "Bundle summary sheet opens"
+    visible:
+      id: "avatar-bundle-summary"
+    timeout: 45000
+
+- assertVisible: "Draconia .* default outfit"
+- assertVisible:
+    id: "avatar-summary-author"
+- assertVisible: "Soulbits"
+- assertVisible:
+    id: "avatar-summary-licence"
+- assertVisible: "proprietary"
+- assertVisible:
+    id: "avatar-summary-card"
+- assertVisible: "Includes a character card"
+- assertVisible:
+    id: "avatar-summary-counts"
+- assertVisible: "1 outfit"
+- assertVisible: "11 looks: 1 main and 10 poses"
+- assertNotVisible: "18\\+"
+- assertNotVisible: "Disabled outfits: 0"
+- assertVisible:
+    id: "avatar-summary-outfit-default"
+- assertVisible: "Default outfit"
+- assertVisible: "1 look · 10 poses"
+- assertVisible:
+    id: "avatar-summary-worn-first"
+- assertVisible: "Worn by default"
+
+# The disabled count lives behind the summary's Details row.
+- tapOn:
+    id: "avatar-summary-details"
+- extendedWaitUntil:
+    label: "Summary details show the disabled outfit count"
+    visible:
+      id: "avatar-summary-details-body"
+    timeout: 10000
+- assertVisible: "Disabled outfits: 0"
+- tapOn:
+    id: "avatar-summary-details"
+- assertNotVisible:
+    id: "avatar-summary-details-body"
+
+- tapOn:
+    id: "avatar-bundle-summary-install"
+
+# ── Result after install (spec §11) ────────────────────────────────────────
+- extendedWaitUntil:
+    label: "Bundle result sheet opens"
+    visible:
+      id: "avatar-bundle-result"
+    timeout: 45000
+
+- assertVisible:
+    id: "avatar-result-bound"
+- assertVisible: "Assigned"
+- assertVisible:
+    id: "avatar-result-worn"
+- assertVisible: "Now wearing Default outfit"
+# avatar-result-already is always rendered; on a first install it carries
+# "The set is in your library." (the already-installed copy is only for a
+# repeat install).
+- assertVisible:
+    id: "avatar-result-already"
+- assertVisible: "The set is in your library."
+- assertNotVisible: "This bundle was already installed\\. Nothing was duplicated\\."
+
+- tapOn:
+    id: "avatar-bundle-result-close"
+
+# ── Library lists the set once with its looks inside ───────────────────────
+- extendedWaitUntil:
+    label: "Library lists the imported set"
+    visible:
+      id: "avatar-library-set-.*"
+    timeout: 30000
+
+- assertVisible:
+    id: "avatar-library-set-look-.*"
+- assertVisible: "Draconia .* default outfit"
+- assertVisible: "Soulbits.*proprietary"
+- assertVisible: "1 look · 1 outfit"
+- assertVisible: "Draconia .* default outfit, front"
+- assertVisible: "^Rive$"
+# Match set cards only (UUID after the prefix): the broader
+# avatar-library-set-.* pattern also matched the nested
+# avatar-library-set-look-<id> rows, so index 1 was the first look row.
+- assertNotVisible:
+    id: "avatar-library-set-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+    index: 1
+- takeScreenshot: 03-import-bundle-complete

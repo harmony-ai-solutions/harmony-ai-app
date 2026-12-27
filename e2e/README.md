@@ -76,6 +76,43 @@ ls e2e/reports/
 
 > **`up` vs `run`:** Use `docker compose up maestro-runner` for the standard re-run — it attaches to the existing deployment and honours `depends_on` conditions (waits for soulbits-engine and android-emulator to be healthy). Use `docker compose run --rm` only when you need to **override** the service's default command (e.g. different Maestro flags, interactive studio).
 
+## Avatar bundle flows (03–08)
+
+The bundle format end-to-end flows live next to the older flows and are tagged
+so they can be selected explicitly:
+
+| Flow | Tags | Covers |
+|---|---|---|
+| `03-import-bundle.yaml` | `bundle` | import Draconia's default set, summary/result sheets, grouped library |
+| `04-stances.yaml` | `bundle` | all ten stances re-seed the stage; clear returns to the front look |
+| `05-outfit-picker.yaml` | `bundle` | one entry per outfit; stance looks are not entries |
+| `06-card-changed.yaml` | `bundle` | changed-card update, overwrite and backup restore |
+| `07-vrm-forms.yaml` | `bundle`, `vrm` | simple VRM solid set, complex VRM clothes set, outfit switching, garment lists, bare body not offered |
+| `08-garment-switches.yaml` | `bundle` | active outfit garment chips, switch top/all garments off and restore, stage checks, moved `Wear` / `Take off` card |
+
+They run **in order 03 → 08 in one Maestro invocation** and each continues the
+state the previous flow leaves (clear the app once with
+`adb shell pm clear ai.soulbits.chat.dev` before the run). On the Windows-host
+path, flows 04/06/07/08 also call the embedded engine through the host relay
+`e2e/scripts/bundle-relay.ps1`; the full fixture push, relay, command and
+API-check procedure is in
+[`docs/local-emulator-runbook.md`](docs/local-emulator-runbook.md#8a-bundle-format-flows-0307-and-host-side-api-check).
+
+```powershell
+# Run only the bundle flows (after the relay is running; see the runbook)
+$env:MAESTRO_INCLUDE_TAGS = 'bundle'
+$env:BUNDLE_API_URL = 'http://host.docker.internal:37242'
+docker compose -f e2e/docker-compose.yml run --rm --no-deps `
+  -v C:/Users/sge20/.android:/root/.android `
+  -e ADB_TARGET=host.docker.internal:5555 `
+  maestro-runner
+```
+
+`--include-tags vrm` selects flow 07 on its own. The host-side format check is
+`e2e/scripts/bundle-api-check.ps1` (run it against the forwarded management
+port on a fresh app state); the push helper is
+`e2e/scripts/bundle-push.ps1`.
+
 ## CI Schedule
 
 | Trigger | Scope | Workflow | Duration |
@@ -113,14 +150,23 @@ e2e/
 ├── .env.e2e                        # Android E2E build config
 ├── .env.e2e.ios                    # iOS Simulator E2E build config
 ├── .maestro/
-│   ├── config.yaml                 # Maestro-wide configuration
-│   ├── 01-smoke-boot.yaml          # Smoke test: boot + connect
-│   ├── 02-happy-path-pull.yaml     # Happy path: server → client sync
-│   ├── 03-conflict-resolution.yaml # Conflict: server wins by timestamp
-│   ├── 04-network-reconnect.yaml   # Resilience: drop → reconnect
-│   └── _shared/
-│       └── navigate-to-sync-settings.yaml
-├── reports/                        # JUnit XML output (gitignored)
+│   ├── config.yaml                 # Maestro-wide configuration + tag notes
+│   ├── 01-smoke-boot.yaml          # Smoke test: boot + tab shell
+│   ├── 02-opening-picker.yaml      # Authored-opening picker
+│   ├── 03-import-bundle.yaml       # Bundle: import, summary, result, library [bundle]
+│   ├── 04-stances.yaml             # Bundle: ten stances re-seed the stage [bundle]
+│   ├── 05-outfit-picker.yaml       # Bundle: outfit picker [bundle]
+│   ├── 06-card-changed.yaml        # Bundle: changed card + backup restore [bundle]
+│   ├── 07-vrm-forms.yaml           # Bundle: VRM solid/clothes forms [bundle, vrm]
+│   └── scripts/                    # Maestro JS helpers for flows 04, 06, 07
+├── scripts/
+│   ├── bundle-push.ps1             # Push a .sba to Downloads + media scan
+│   ├── bundle-relay.ps1            # Host relay to embedded management API
+│   └── bundle-api-check.ps1        # Host-side bundle API checks
+├── docs/
+│   └── local-emulator-runbook.md   # Windows-host emulator runbook
+├── reports/                        # JUnit XML + debug/screenshots (gitignored)
+│   └── bundle/                     # Bundle-format run JUnit + screenshots
 ├── certs/                          # Self-signed CA + server cert (generated)
 └── README.md                       # This file
 ```

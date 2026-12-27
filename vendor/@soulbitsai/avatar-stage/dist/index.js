@@ -1,84 +1,11 @@
 import { VIEW_BODY_NAME, cloneViewPreset, VIEW_DEFAULTS, viewsEqual, VIEW_FACE_NAME, resolveViewTarget, VIEW_SCALE_LIMITS, VIEW_TRANSITION_MS, resolveViewPresets, pinchView, panViewBy, selectAutoView, startViewTransition, stepViewTransition } from './chunk-QGXB5WR5.js';
 export { COMPOUND_KEY_SPLIT, PLUGIN_KEY_PREFIX, VIEW_BODY_NAME, VIEW_DEFAULTS, VIEW_FACE_NAME, VIEW_HOLD_MS, VIEW_SCALE_LIMITS, VIEW_TRANSITION_MS, bareKeyOf, clampViewPreset, cloneViewPreset, easeInOutCubic, fitContentSize, lerpViewPreset, matchAvailableKey, panViewBy, parsePluginKey, parseViewPreset, parseViewPresets, pinchView, pluginNamespacedKey, resolveViewPresets, resolveViewTarget, sampleViewTransition, screenToViewPoint, selectAutoView, splitCompoundKey, startViewTransition, stepViewTransition, viewFitKind, viewFrameForAlign, viewPointToScreen, viewPresetsEqual, viewTransitionProgress, viewsEqual } from './chunk-QGXB5WR5.js';
-import { parseAppearanceDocument, documentLookId, documentRenderRefusal, documentLook } from './chunk-VC5MP2ZC.js';
-export { canRenderDocument, documentForm, documentLook, documentLookId, documentRenderRefusal, isAppearanceDocument, isResolvedLook, parseAppearanceDocument } from './chunk-VC5MP2ZC.js';
-import { normalizeViseme, isViseme } from './chunk-VYEDY5FL.js';
-export { CANONICAL_VISEMES, VISEME_ALIASES, VRM1_FALLBACK_OF_VISEME, VRM1_PRESET_OF_VISEME, VRM1_VISEME_PRESETS, VisemeOrderError, compositeVisemesLast, createMouthWriteGuard, envelopeFromLevels, envelopeStep, isViseme, normalizeViseme, rmsAmplitude, toVrm1Preset } from './chunk-VYEDY5FL.js';
-import { getAdapterFactory, resolveTransitionMs } from './chunk-2GMQCIJ2.js';
-export { DuplicateAdapterError, STAGE_VARIANTS, TRANSITION_BUDGETS, TRANSITION_BUDGET_RANGE, getAdapterFactory, hasAdapter, listAdapterVariants, registerAdapter, resetAdapterRegistry, resolveTransitionMs, unregisterAdapter } from './chunk-2GMQCIJ2.js';
-
-// src/events.ts
-var BRIDGE_ENVELOPE_VERSION = 1;
-var ENGINE_EVENT_TYPE = {
-  AI_EXPRESSION_UPDATE: "AI_EXPRESSION_UPDATE",
-  APPEARANCE_UPDATE: "APPEARANCE_UPDATE",
-  EXPRESSION_SET: "EXPRESSION_SET",
-  ENTITY_UTTERANCE: "ENTITY_UTTERANCE",
-  ENTITY_UTTERANCE_EDIT: "ENTITY_UTTERANCE_EDIT",
-  STT_SPEECH_STARTED: "STT_SPEECH_STARTED",
-  STT_SPEECH_STOPPED: "STT_SPEECH_STOPPED",
-  STT_START_LISTEN: "STT_START_LISTEN",
-  STT_STOP_LISTEN: "STT_STOP_LISTEN",
-  TYPING_INDICATOR: "TYPING_INDICATOR",
-  AVATAR_V1_REQUEST_CAPABILITIES: "AVATAR_V1_REQUEST_CAPABILITIES",
-  AVATAR_V1_REGISTER_EXPRESSIONS: "AVATAR_V1_REGISTER_EXPRESSIONS",
-  AVATAR_V1_REGISTER_STANCES: "AVATAR_V1_REGISTER_STANCES",
-  AVATAR_V1_PRESENCE_REJECTED: "AVATAR_V1_PRESENCE_REJECTED"
-};
-var STAGE_LOCAL_EVENT_TYPE = {
-  /** Replay seed: the `avatar/state` snapshot from the engine REST surface. */
-  SNAPSHOT: "stage/snapshot",
-  /** Host lip-sync path: one canonical viseme + amplitude for this frame. */
-  HOST_VISEME: "host/viseme",
-  /** Host audio playback lifecycle (playback start/end of the TTS utterance). */
-  HOST_PLAYBACK: "host/playback",
-  /** Stage-local view selection: named preset / explicit geometry / gesture (0.2.0). */
-  VIEW_CHANGE: "view_change"
-};
-var STAGE_EVENT_TYPES = [
-  ENGINE_EVENT_TYPE.AI_EXPRESSION_UPDATE,
-  ENGINE_EVENT_TYPE.APPEARANCE_UPDATE,
-  ENGINE_EVENT_TYPE.EXPRESSION_SET,
-  ENGINE_EVENT_TYPE.ENTITY_UTTERANCE,
-  ENGINE_EVENT_TYPE.ENTITY_UTTERANCE_EDIT,
-  ENGINE_EVENT_TYPE.STT_SPEECH_STARTED,
-  ENGINE_EVENT_TYPE.STT_SPEECH_STOPPED,
-  ENGINE_EVENT_TYPE.STT_START_LISTEN,
-  ENGINE_EVENT_TYPE.STT_STOP_LISTEN,
-  ENGINE_EVENT_TYPE.TYPING_INDICATOR,
-  ENGINE_EVENT_TYPE.AVATAR_V1_REQUEST_CAPABILITIES,
-  ENGINE_EVENT_TYPE.AVATAR_V1_REGISTER_EXPRESSIONS,
-  ENGINE_EVENT_TYPE.AVATAR_V1_REGISTER_STANCES,
-  ENGINE_EVENT_TYPE.AVATAR_V1_PRESENCE_REJECTED,
-  STAGE_LOCAL_EVENT_TYPE.SNAPSHOT,
-  STAGE_LOCAL_EVENT_TYPE.HOST_VISEME,
-  STAGE_LOCAL_EVENT_TYPE.HOST_PLAYBACK,
-  STAGE_LOCAL_EVENT_TYPE.VIEW_CHANGE
-];
-function isStageEventType(value) {
-  return typeof value === "string" && STAGE_EVENT_TYPES.includes(value);
-}
-function isStageEvent(value) {
-  if (typeof value !== "object" || value === null) return false;
-  const candidate = value;
-  if (!isStageEventType(candidate.type)) return false;
-  const payload = candidate.payload;
-  if (candidate.type === STAGE_LOCAL_EVENT_TYPE.HOST_PLAYBACK) {
-    return typeof payload === "object" && payload !== null;
-  }
-  return typeof payload === "object" && payload !== null;
-}
-function fromEngineEvent(type, payload, t) {
-  if (!isStageEventType(type)) return null;
-  const event = {
-    type,
-    payload: payload ?? {}
-  };
-  if (t !== void 0) {
-    return { ...event, t };
-  }
-  return event;
-}
+import { parseAppearanceDocument, documentLookId, documentRenderRefusal, documentLook } from './chunk-ULKUB5R4.js';
+export { canRenderDocument, documentForm, documentLook, documentLookId, documentRenderRefusal, isAppearanceDocument, isResolvedLook, parseAppearanceDocument } from './chunk-ULKUB5R4.js';
+import { STAGE_LOCAL_EVENT_TYPE, parseSetBlinkPayload, parseSetGarmentsPayload, normalizeViseme, isViseme, BRIDGE_ENVELOPE_VERSION, STAGE_EVENT_TYPES } from './chunk-OMMEBL3R.js';
+export { BLINK_CLOSE_MS, BLINK_DOUBLE_GAP_MAX_MS, BLINK_DOUBLE_GAP_MIN_MS, BLINK_DOUBLE_PROBABILITY, BLINK_DURATION_MS, BLINK_FIRST_MAX_MS, BLINK_FIRST_MIN_MS, BLINK_HOLD_MS, BLINK_INTERVAL_MAX_MS, BLINK_INTERVAL_MIN_MS, BLINK_OPEN_MS, BRIDGE_ENVELOPE_VERSION, BlinkScheduler, CANONICAL_VISEMES, ENGINE_EVENT_TYPE, STAGE_EVENT_TYPES, STAGE_LOCAL_EVENT_TYPE, VISEME_ALIASES, VRM1_FALLBACK_OF_VISEME, VRM1_PRESET_OF_VISEME, VRM1_VISEME_PRESETS, VisemeOrderError, compositeVisemesLast, createMouthWriteGuard, envelopeFromLevels, envelopeStep, fromEngineEvent, isStageEvent, isStageEventType, isViseme, normalizeViseme, parseSetBlinkPayload, parseSetGarmentsPayload, rmsAmplitude, toVrm1Preset } from './chunk-OMMEBL3R.js';
+import { getAdapterFactory, resolveTransitionMs } from './chunk-LD55T7LT.js';
+export { DuplicateAdapterError, STAGE_VARIANTS, TRANSITION_BUDGETS, TRANSITION_BUDGET_RANGE, getAdapterFactory, hasAdapter, listAdapterVariants, registerAdapter, resetAdapterRegistry, resolveTransitionMs, unregisterAdapter } from './chunk-LD55T7LT.js';
 
 // src/reducer.ts
 var NEUTRAL_EXPRESSION_KEY = "neutral";
@@ -385,6 +312,20 @@ function reduce(state, event) {
     }
     case STAGE_LOCAL_EVENT_TYPE.VIEW_CHANGE:
       return applyViewChange(state, event.payload, at);
+    case STAGE_LOCAL_EVENT_TYPE.SET_GARMENTS: {
+      const action = parseSetGarmentsPayload(event.payload);
+      if (!action) {
+        return warn(state, "unhandled_event", "setGarments without a valid payload", at);
+      }
+      return { ...state, lastEventAt: at };
+    }
+    case STAGE_LOCAL_EVENT_TYPE.SET_BLINK: {
+      const action = parseSetBlinkPayload(event.payload);
+      if (!action) {
+        return warn(state, "unhandled_event", "setBlink without a valid payload", at);
+      }
+      return { ...state, lastEventAt: at };
+    }
     default: {
       return state;
     }
@@ -965,6 +906,8 @@ function channelOf(envelope) {
       case STAGE_LOCAL_EVENT_TYPE.HOST_VISEME:
         return BRIDGE_CHANNEL.VISEME;
       case "APPEARANCE_UPDATE":
+      case STAGE_LOCAL_EVENT_TYPE.SET_GARMENTS:
+      case STAGE_LOCAL_EVENT_TYPE.SET_BLINK:
         return BRIDGE_CHANNEL.APPEARANCE;
       case "AI_EXPRESSION_UPDATE":
       case "EXPRESSION_SET":
@@ -1346,6 +1289,7 @@ async function createStage(options) {
   let trackedSpeaking = state.speaking.active;
   let trackedExpressionKey = state.expression.key;
   let currentVariant = variant;
+  let blinkEnabled = true;
   let adapter = factory({
     target: options.canvas,
     transitionMs,
@@ -1353,12 +1297,16 @@ async function createStage(options) {
     options: options.adapterOptions
   });
   let mountTarget = options.canvas;
-  const createAdapter = (nextFactory) => nextFactory({
-    target: mountTarget,
-    transitionMs,
-    now: clock,
-    options: options.adapterOptions
-  });
+  const createAdapter = (nextFactory) => {
+    const created = nextFactory({
+      target: mountTarget,
+      transitionMs,
+      now: clock,
+      options: options.adapterOptions
+    });
+    if (!blinkEnabled) created.setBlink?.({ enabled: false });
+    return created;
+  };
   const scheduler = options.scheduler ?? defaultFrameScheduler();
   const emit = (event) => {
     if (destroyed) {
@@ -1502,6 +1450,17 @@ async function createStage(options) {
           const hint = event.payload?.durationMs;
           lastViewDuration = typeof hint === "number" && Number.isFinite(hint) ? Math.max(0, hint) : void 0;
           next = reduce(next, resolveQueuedViewEvent(event));
+        } else if (event.type === STAGE_LOCAL_EVENT_TYPE.SET_GARMENTS) {
+          const action = parseSetGarmentsPayload(event.payload);
+          next = reduce(next, event);
+          if (action) adapter?.setGarments?.(action);
+        } else if (event.type === STAGE_LOCAL_EVENT_TYPE.SET_BLINK) {
+          const action = parseSetBlinkPayload(event.payload);
+          next = reduce(next, event);
+          if (action) {
+            blinkEnabled = action.enabled;
+            adapter?.setBlink?.(action);
+          }
         } else {
           next = reduce(next, event);
         }
@@ -1698,6 +1657,20 @@ async function createStage(options) {
       }
       return copy;
     },
+    setGarments: (action) => {
+      emit({
+        type: STAGE_LOCAL_EVENT_TYPE.SET_GARMENTS,
+        payload: action,
+        t: clock()
+      });
+    },
+    setBlink: (action) => {
+      emit({
+        type: STAGE_LOCAL_EVENT_TYPE.SET_BLINK,
+        payload: action,
+        t: clock()
+      });
+    },
     destroy: () => {
       if (destroyed) return;
       destroyed = true;
@@ -1801,6 +1774,6 @@ function capabilityFlagsForMode(mode) {
   return CAPABILITY_FLAGS.filter((flag) => flag.modes.includes(mode));
 }
 
-export { BRIDGE_CHANNEL, BRIDGE_ENVELOPE_VERSION, BRIDGE_MESSAGE_TYPE, CAPABILITY_FLAGS, CAPABILITY_FLAG_IDS, DEFAULT_BRIDGE_INTERVAL_MS, DEFAULT_STAGE_MODE, ENGINE_EVENT_TYPE, MODE_SWITCHER_CONTEXTS, NEUTRAL_EXPRESSION_KEY, SILENCE_VISEME, STAGE_EVENT_TYPES, STAGE_LOCAL_EVENT_TYPE, STAGE_MODES, STAGE_MODE_ENTRIES, STAGE_TRANSITION_ACTIONS, StageError, VISEME_CLASSIFIER_TUNING, applySnapshot, attachViewGestures, capabilityFlagsForMode, channelOf, classifyViseme, createBridgeBatcher, createHostClock, createInitialState, createStage, createVisemeClassifier, decodeEnvelope, defaultFrameScheduler, encodeEnvelope, fromEngineEvent, getCapabilityFlag, hostClockHandshake, isCapabilityFlag, isStageEvent, isStageEventType, isStageMode, parseKeyList, reduce, reduceAll, requiresStageInstance, resolveModeSwitcher, resolveStageMode, resolveStageModeDetailed, setViewCurrent, stageTransitionAction, toWireState };
+export { BRIDGE_CHANNEL, BRIDGE_MESSAGE_TYPE, CAPABILITY_FLAGS, CAPABILITY_FLAG_IDS, DEFAULT_BRIDGE_INTERVAL_MS, DEFAULT_STAGE_MODE, MODE_SWITCHER_CONTEXTS, NEUTRAL_EXPRESSION_KEY, SILENCE_VISEME, STAGE_MODES, STAGE_MODE_ENTRIES, STAGE_TRANSITION_ACTIONS, StageError, VISEME_CLASSIFIER_TUNING, applySnapshot, attachViewGestures, capabilityFlagsForMode, channelOf, classifyViseme, createBridgeBatcher, createHostClock, createInitialState, createStage, createVisemeClassifier, decodeEnvelope, defaultFrameScheduler, encodeEnvelope, getCapabilityFlag, hostClockHandshake, isCapabilityFlag, isStageMode, parseKeyList, reduce, reduceAll, requiresStageInstance, resolveModeSwitcher, resolveStageMode, resolveStageModeDetailed, setViewCurrent, stageTransitionAction, toWireState };
 //# sourceMappingURL=index.js.map
 //# sourceMappingURL=index.js.map

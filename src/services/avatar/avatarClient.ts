@@ -289,6 +289,12 @@ export interface BindSetResult {
   outfits: BindSetOutfit[];
 }
 
+/** One garment listed on an outfit's snapshot appearance (form B, outfit order). */
+export interface AvatarAppearanceGarment {
+  libraryItemId: string;
+  name: string;
+}
+
 /** One appearance binding, including the outfit-row fields (bundle format). */
 export interface AvatarAppearance extends VendorAvatarAppearance {
   outfitRowId: string | null;
@@ -297,7 +303,20 @@ export interface AvatarAppearance extends VendorAvatarAppearance {
   stanceLooks: Record<string, string>;
   nsfw: boolean;
   disabled: boolean;
+  /** Garment library item ids switched off (`[]` = every garment on). */
+  garmentsOff: string[];
+  /**
+   * The outfit's garments in snapshot order (present once merged with the
+   * entity snapshot; list/update responses carry only the off ids).
+   */
+  garments?: AvatarAppearanceGarment[];
 }
+
+/** Appearance update input plus the phase 8-1 garment switch list. */
+export type AvatarAppearanceUpdateInput = AppearanceUpdateInput & {
+  /** Library item ids of the outfit's garments that should be off. */
+  garmentsOff?: string[];
+};
 
 /** Create input: an outfit row (bundle format) or a loose library item. */
 export type AvatarAppearanceCreateInput = Omit<
@@ -690,6 +709,27 @@ function mapLibraryItemWithDescription(
   };
 }
 
+function parseAppearanceGarments(
+  raw: unknown,
+): AvatarAppearanceGarment[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: AvatarAppearanceGarment[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const record = entry as Record<string, unknown>;
+    const id =
+      typeof record.library_item_id === 'string'
+        ? record.library_item_id.trim()
+        : '';
+    if (id === '') continue;
+    out.push({
+      libraryItemId: id,
+      name: typeof record.name === 'string' ? record.name : '',
+    });
+  }
+  return out;
+}
+
 function mapAppearance(wire: Record<string, unknown>): AvatarAppearance {
   const rawVisibility = wire.visibility;
   const visibility: AvatarVisibility =
@@ -698,6 +738,7 @@ function mapAppearance(wire: Record<string, unknown>): AvatarAppearance {
     rawVisibility === 'public'
       ? rawVisibility
       : '';
+  const garments = parseAppearanceGarments(wire.garments);
   return {
     id: stringValue(wire.id),
     characterProfileId: stringValue(wire.character_profile_id),
@@ -708,6 +749,8 @@ function mapAppearance(wire: Record<string, unknown>): AvatarAppearance {
     stanceLooks: parseStringRecord(wire.stance_looks),
     nsfw: boolValue(wire.nsfw),
     disabled: boolValue(wire.disabled),
+    garmentsOff: parseStringArray(wire.garments_off_json),
+    ...(garments !== undefined ? { garments } : {}),
     label: stringValue(wire.label),
     gatingText: stringValue(wire.gating_text),
     visibility,
@@ -1355,11 +1398,11 @@ export async function createAppearance(
   return mapAppearance(expectRecordBody(response, request));
 }
 
-/** Update one binding (label/gating/visibility/keys/active/sort order). */
+/** Update one binding (label/gating/visibility/keys/active/sort order/garments). */
 export async function updateAppearance(
   profileId: string,
   appearanceId: string,
-  input: AppearanceUpdateInput,
+  input: AvatarAppearanceUpdateInput,
 ): Promise<AvatarAppearance> {
   const body: Record<string, unknown> = {};
   if (input.label !== undefined) body.label = input.label;
@@ -1371,6 +1414,7 @@ export async function updateAppearance(
   if (input.stanceKeys !== undefined) {
     body.stance_keys_json = input.stanceKeys;
   }
+  if (input.garmentsOff !== undefined) body.garments_off = input.garmentsOff;
   if (input.isActive !== undefined) body.is_active = input.isActive;
   if (input.sortOrder !== undefined) body.sort_order = input.sortOrder;
   const request: TransportRequest = {

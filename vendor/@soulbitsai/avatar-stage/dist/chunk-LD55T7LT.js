@@ -55,5 +55,5 @@ function resolveTransitionMs(budget, options = {}) {
 }
 
 export { DuplicateAdapterError, STAGE_VARIANTS, TRANSITION_BUDGETS, TRANSITION_BUDGET_RANGE, getAdapterFactory, hasAdapter, listAdapterVariants, registerAdapter, resetAdapterRegistry, resolveTransitionMs, unregisterAdapter };
-//# sourceMappingURL=chunk-2GMQCIJ2.js.map
-//# sourceMappingURL=chunk-2GMQCIJ2.js.map
+//# sourceMappingURL=chunk-LD55T7LT.js.map
+//# sourceMappingURL=chunk-LD55T7LT.js.map

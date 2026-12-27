@@ -421,10 +421,14 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
               .then(async () => {
                 if (cancelled) return;
                 await dispatchStageEventWithStanceReseed(event, {
+                  entityId,
                   profileId: seed.profileId,
                   appearanceId: mountedAppearanceIdRef.current,
                   mountedLookId: mountedLookIdRef.current,
                   currentStance: mountedStanceRef.current,
+                  onSnapshotRefreshed: refreshed => {
+                    avatarStageActions.setEntityAvatarState(entityId, refreshed);
+                  },
                   fetchDocument: fetchStageStanceDocument,
                   loadAppearance: document => {
                     const script = buildStageLoadAppearanceScript(document);
@@ -470,6 +474,12 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
         };
         handleRef.current = handle;
         avatarStageActions.registerStageHandle(entityId, handle);
+        // The global blink switch applies to every mounted stage (13-3):
+        // send the current value once ready, without re-seeding the document.
+        bridge.sendEvent({
+          type: 'setBlink',
+          payload: { enabled: avatarStageActions.getState().blinkEnabled },
+        });
         // Lip sync (5-3) joins only now: dispatching 30 Hz frames during
         // hydration would crowd the bounded pending-event queue. Registering
         // also seeds an already-open speaking window.

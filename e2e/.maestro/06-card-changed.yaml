@@ -1,0 +1,249 @@
+# e2e/.maestro/06-card-changed.yaml
+# Bundle format E2E (plan 7-1): install the changed-card update over the same
+# set. The engine reports card_changed and the app warns that nothing changes
+# on the character until the user chooses; assert the character card is still
+# the base card, choose overwrite, assert the profile now carries the postwar
+# card, then find the kept backup on the appearances screen and restore it,
+# asserting the previous card is back.
+
+appId: ai.soulbits.chat.dev
+tags:
+  - bundle
+
+---
+- launchApp:
+    stopApp: false
+
+# The appearances screen was pushed from the Characters list.
+- pressKey: Back
+
+- extendedWaitUntil:
+    label: "Characters screen is back"
+    visible: "Draconia Malfoy"
+    timeout: 20000
+
+- tapOn:
+    id: "header-menu-button"
+
+- extendedWaitUntil:
+    label: "Settings screen opens"
+    visible: "Avatars"
+    timeout: 15000
+
+- tapOn: "Avatars"
+
+- extendedWaitUntil:
+    label: "Avatar settings opens"
+    visible:
+      id: "avatar-settings-open-library"
+    timeout: 15000
+
+# New Avatars settings copy: Draconia's row offers Outfits and the
+# Chat / Split / Call modes. Capture this state for the owner's UI contact sheet.
+- scrollUntilVisible:
+    element:
+      id: "avatar-settings-appearances-.*"
+    direction: DOWN
+    timeout: 10000
+- assertVisible: "^Outfits$"
+- assertVisible: "^Chat$"
+- assertVisible: "^Split$"
+- assertVisible: "^Call$"
+- takeScreenshot: 06-avatars-settings
+- scrollUntilVisible:
+    element:
+      id: "avatar-settings-open-library"
+    direction: UP
+    timeout: 10000
+
+- tapOn:
+    id: "avatar-settings-open-library"
+
+- extendedWaitUntil:
+    label: "Avatar library opens"
+    visible:
+      id: "avatar-library-import"
+    timeout: 15000
+
+# ── Import the changed-card update bundle ──────────────────────────────────
+- tapOn:
+    id: "avatar-library-import"
+
+- extendedWaitUntil:
+    label: "Import sheet opens"
+    visible:
+      id: "avatar-import-mode-bundle"
+    timeout: 10000
+
+- tapOn:
+    id: "avatar-import-mode-bundle"
+
+- extendedWaitUntil:
+    label: "Bundle picker button appears"
+    visible:
+      id: "avatar-import-pick-bundle"
+    timeout: 10000
+
+- tapOn:
+    id: "avatar-import-pick-bundle"
+
+- extendedWaitUntil:
+    label: "DocumentsUI opens"
+    visible: "Downloads"
+    timeout: 20000
+
+- scrollUntilVisible:
+    element:
+      text: "^draconia-update\\.sba$"
+    direction: DOWN
+    timeout: 10000
+
+- tapOn: "^draconia-update\\.sba$"
+
+- extendedWaitUntil:
+    label: "Import sheet shows the selected update bundle"
+    visible:
+      id: "avatar-import-submit"
+    timeout: 20000
+
+- assertVisible: "draconia-update.sba"
+
+- tapOn:
+    id: "avatar-import-submit"
+
+- extendedWaitUntil:
+    label: "Bundle summary sheet opens"
+    visible:
+      id: "avatar-bundle-summary"
+    timeout: 45000
+
+- assertVisible: "Draconia .* default outfit"
+- tapOn:
+    id: "avatar-bundle-summary-install"
+
+- extendedWaitUntil:
+    label: "Updated bundle result sheet opens"
+    visible:
+      id: "avatar-bundle-result"
+    timeout: 45000
+
+- assertVisible: "The character card was updated"
+- assertVisible: "The outfits are installed\\. Nothing changes on the character until you choose\\."
+- assertVisible:
+    id: "avatar-card-options"
+- assertVisible:
+    id: "avatar-card-option-overwrite"
+- assertVisible: "Use the new card"
+- assertVisible: "Replaces the character's description, greetings and lorebook with the updated card\\. A backup of the current card is kept\\."
+- assertVisible:
+    id: "avatar-card-option-copy"
+- assertVisible: "Add the new card as a separate character"
+- assertVisible: "Creates a second character from the updated card\\..*"
+
+# The engine warning is inside the collapsed Details row; open it once,
+# assert the warning, then close it again.
+- assertNotVisible:
+    id: "avatar-result-warning-card_changed"
+- assertVisible:
+    id: "avatar-card-changed-details-toggle"
+- tapOn:
+    id: "avatar-card-changed-details-toggle"
+- extendedWaitUntil:
+    label: "Card-changed Details row shows the engine warning"
+    visible:
+      id: "avatar-result-warning-card_changed"
+    timeout: 10000
+- assertVisible: "The engine reported: card_changed"
+- tapOn:
+    id: "avatar-card-changed-details-toggle"
+- assertNotVisible:
+    id: "avatar-result-warning-card_changed"
+
+# The profile still carries the base card before the user chooses.
+- runScript:
+    file: scripts/assert-card-state.js
+    env:
+      stateName: "base"
+
+- takeScreenshot: 06-card-options-before
+
+- tapOn:
+    id: "avatar-card-option-overwrite"
+
+- extendedWaitUntil:
+    label: "Overwrite confirms the card update and the kept backup"
+    visible:
+      id: "avatar-card-action-done"
+    timeout: 20000
+
+- assertVisible: "The character card was updated\\. A backup was kept\\."
+
+- runScript:
+    file: scripts/assert-card-state.js
+    env:
+      stateName: "postwar"
+
+- takeScreenshot: 06-card-options-overwritten
+
+- tapOn:
+    id: "avatar-bundle-result-close"
+
+- extendedWaitUntil:
+    label: "Library is back after closing the result"
+    visible:
+      id: "avatar-library-set-.*"
+    timeout: 20000
+
+# ── Appearances screen: backup listed and restored ─────────────────────────
+- pressKey: Back
+- pressKey: Back
+- pressKey: Back
+
+- extendedWaitUntil:
+    label: "Characters screen is back"
+    visible:
+      id: "tab-characters"
+    timeout: 15000
+
+- longPressOn: "Draconia Malfoy"
+
+- extendedWaitUntil:
+    label: "Character context menu shows Avatar appearances"
+    visible:
+      id: "character-menu-appearances"
+    timeout: 15000
+
+- tapOn:
+    id: "character-menu-appearances"
+
+- extendedWaitUntil:
+    label: "Avatar appearances screen opens"
+    visible:
+      id: "appearances-add"
+    timeout: 20000
+
+- scrollUntilVisible:
+    element:
+      id: "avatar-card-backups"
+    direction: DOWN
+    timeout: 15000
+
+- assertVisible: "Card backups"
+- assertVisible: "Before a card update"
+- assertVisible:
+    id: "avatar-card-backup-restore-.*"
+
+- tapOn:
+    id: "avatar-card-backup-restore-.*"
+
+- waitForAnimationToEnd:
+    timeout: 3000
+
+# The profile carries the base card again after the restore (the script polls
+# while the restore request settles; the toast is too brief to assert on).
+- runScript:
+    file: scripts/assert-card-state.js
+    env:
+      stateName: "base"
+
+- takeScreenshot: 06-card-backup-restored

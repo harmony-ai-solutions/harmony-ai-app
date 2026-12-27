@@ -79,7 +79,7 @@ import type { LanSyncPairingPayload, SyncPairingPayload } from '../../sync/syncC
  * otherwise (bumping one side without the other is the deliberate-drift canary
  * the plan asks for).
  */
-export const FIXTURE_CONTRACT_VERSION = '1.21.0';
+export const FIXTURE_CONTRACT_VERSION = '1.22.0';
 
 /** 1.21.0 additions on the library item wire shape. */
 export type AvatarLibraryItemFixture = AvatarLibraryItemDto & {
@@ -88,10 +88,11 @@ export type AvatarLibraryItemFixture = AvatarLibraryItemDto & {
   role?: string | null;
 };
 
-/** 1.21.0 additions on the appearance wire shape. */
+/** 1.21.0/1.22.0 additions on the appearance wire shape. */
 export type AvatarAppearanceFixture = AvatarAppearanceDto & {
   outfit_row_id?: string | null;
   gating_json?: string;
+  garments_off_json?: string;
 };
 
 const CREATED = '2026-10-12T09:00:00Z';
@@ -1179,6 +1180,7 @@ export const avatarAppearanceFixture: AvatarAppearanceFixture = {
   visibility: 'public',
   expression_keys_json: 'null',
   stance_keys_json: 'null',
+  garments_off_json: '[]',
   is_active: 1,
   sort_order: 0,
   created_at: '2026-11-22T10:00:00Z',
@@ -1388,6 +1390,7 @@ export const avatarAppearanceDocumentFixture = {
   },
   body: null,
   garments: [],
+  garments_off: [],
   state: null,
 };
 

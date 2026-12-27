@@ -16,6 +16,8 @@ import {
   pickStageAppearance,
   posterUrlFromManifest,
   riveManifestWarnings,
+  type AvatarStageSnapshot,
+  type AvatarStageSnapshotAppearance,
   type ResolvedAvatarManifest,
 } from '../../store/avatarStageUtils';
 import { engineApiClient } from '../engine/EngineApiClient';
@@ -29,8 +31,8 @@ import {
   documentLookId,
   type AppearanceDocument,
   type AvatarStateSnapshot,
-  type CharacterAppearanceSync,
   type ResolvedLook,
+  type SetGarmentsPayload,
   type StageEvent,
 } from '@soulbitsai/avatar-stage';
 import { fetchAppearanceDocument } from './avatarClient';
@@ -64,15 +66,7 @@ export interface AvatarStageSeed {
   connection: AvatarAssetConnection;
 }
 
-/** Snapshot appearance with the outfit-row fields the state endpoint adds. */
-export interface AvatarStageSnapshotAppearance extends CharacterAppearanceSync {
-  set_id?: string | null;
-  outfit_id?: string | null;
-  outfit_row_id?: string | null;
-  stance_looks?: Record<string, string>;
-  nsfw?: boolean;
-  disabled?: boolean;
-}
+export type { AvatarStageSnapshotAppearance };
 
 /** The current loopback connection, or empty values when the engine is down. */
 export function getAvatarAssetConnection(): AvatarAssetConnection {
@@ -222,16 +216,22 @@ export interface StageStanceReseedContext {
   profileId: string | null;
   /** Active appearance id (null when no appearance is mounted). */
   appearanceId: string | null;
-  /** Library item id of the currently mounted look. */
+  /** Library item id of the currently mounted look (body id in form B). */
   mountedLookId: string | null;
   /** The stance the mounted look was resolved for (default ''). */
   currentStance?: string;
+  /** Entity whose stage is mounted (for the garment event snapshot refresh). */
+  entityId?: string | null;
   /** Test seam; defaults to the avatar client's document fetch. */
   fetchDocument?: (
     profileId: string,
     appearanceId: string,
     stance: string,
   ) => Promise<AppearanceDocument>;
+  /** Test seam; defaults to `getEntityAvatarState`. */
+  fetchSnapshot?: (entityId: string) => Promise<unknown>;
+  /** Called after a garment event refreshed the snapshot (store cache update). */
+  onSnapshotRefreshed?: (snapshot: AvatarStageSnapshot) => void;
 }
 
 /** What one AI_EXPRESSION_UPDATE stance resolution found. */
@@ -279,6 +279,45 @@ export function stageEventAppearanceBindingId(
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return '';
   const bindingId = (payload as Record<string, unknown>).binding_id;
   return typeof bindingId === 'string' ? bindingId.trim() : '';
+}
+
+/** The design id an `APPEARANCE_UPDATE` carries (`appearance_id`), or `''`. */
+export function stageEventAppearanceDesignId(
+  event: StageEvent | null | undefined,
+): string | null {
+  if (!event || typeof event !== 'object' || event.type !== 'APPEARANCE_UPDATE') {
+    return null;
+  }
+  const payload = (event as unknown as { payload?: unknown }).payload;
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return '';
+  const designId = (payload as Record<string, unknown>).appearance_id;
+  return typeof designId === 'string' ? designId.trim() : '';
+}
+
+/** The reason an `APPEARANCE_UPDATE` carries (`activated`, `garments`, …). */
+export function stageEventAppearanceReason(
+  event: StageEvent | null | undefined,
+): string | null {
+  if (!event || typeof event !== 'object' || event.type !== 'APPEARANCE_UPDATE') {
+    return null;
+  }
+  const payload = (event as unknown as { payload?: unknown }).payload;
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return '';
+  const reason = (payload as Record<string, unknown>).reason;
+  return typeof reason === 'string' ? reason.trim() : '';
+}
+
+/** The entity id an `APPEARANCE_UPDATE` carries, or `''`. */
+function stageEventAppearanceEntityId(
+  event: StageEvent | null | undefined,
+): string {
+  if (!event || typeof event !== 'object' || event.type !== 'APPEARANCE_UPDATE') {
+    return '';
+  }
+  const payload = (event as unknown as { payload?: unknown }).payload;
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return '';
+  const entityId = (payload as Record<string, unknown>).entity_id;
+  return typeof entityId === 'string' ? entityId.trim() : '';
 }
 
 /**
@@ -345,6 +384,134 @@ export async function planStageAppearanceReseed(
   };
 }
 
+/** What one `APPEARANCE_UPDATE` reason `garments` resolved to. */
+export type StageGarmentEventPlan =
+  | { mode: 'setGarments'; action: SetGarmentsPayload }
+  | (StageAppearanceReseedPlan & { mode: 'reseed' });
+
+function splitSnapshotGarments(appearance: AvatarStageSnapshotAppearance): {
+  on: string[];
+  off: string[];
+} {
+  const all: string[] = [];
+  for (const garment of Array.isArray(appearance.garments)
+    ? appearance.garments
+    : []) {
+    const id =
+      garment && typeof garment.library_item_id === 'string'
+        ? garment.library_item_id.trim()
+        : '';
+    if (id !== '' && !all.includes(id)) all.push(id);
+  }
+  const offSet = new Set(
+    (Array.isArray(appearance.garments_off)
+      ? appearance.garments_off
+      : []
+    )
+      .map(id => (typeof id === 'string' ? id.trim() : ''))
+      .filter(id => id !== ''),
+  );
+  return {
+    on: all.filter(id => !offSet.has(id)),
+    off: all.filter(id => offSet.has(id)),
+  };
+}
+
+/**
+ * Resolve one `APPEARANCE_UPDATE` with reason `garments` (phase 8-1/8-3).
+ *
+ * The snapshot is refreshed first. When the event names the mounted appearance
+ * and the refreshed body id still equals the mounted one, the host sends a
+ * `setGarments` action without reloading the body; otherwise it re-seeds from
+ * the resolved document. A snapshot fetch failure rejects so the caller can
+ * fail open.
+ */
+export async function planStageGarmentsEvent(
+  event: StageEvent,
+  context: StageStanceReseedContext,
+): Promise<StageGarmentEventPlan | null> {
+  if (!event || event.type !== 'APPEARANCE_UPDATE') return null;
+  if (stageEventAppearanceReason(event) !== 'garments') return null;
+  const mountedAppearanceId = (context.appearanceId ?? '').trim();
+  if (mountedAppearanceId === '') return null;
+  const entityId =
+    (typeof context.entityId === 'string' && context.entityId.trim() !== ''
+      ? context.entityId.trim()
+      : stageEventAppearanceEntityId(event));
+  if (entityId === '') return null;
+
+  const fetchSnapshot = context.fetchSnapshot ?? getEntityAvatarState;
+  const rawSnapshot = await fetchSnapshot(entityId);
+  const snapshot = normalizeAvatarStateSnapshot(rawSnapshot, entityId);
+  context.onSnapshotRefreshed?.(snapshot);
+  const active = snapshot.active_appearance;
+  const bindingId = stageEventAppearanceBindingId(event) ?? '';
+  const designId = stageEventAppearanceDesignId(event) ?? '';
+  const mountedBodyId = (context.mountedLookId ?? '').trim();
+  const activeBindingId = active?.id?.trim() ?? '';
+  const activeBodyId = active?.library_item_id?.trim() ?? '';
+  const activeOutfitRowId =
+    typeof active?.outfit_row_id === 'string'
+      ? active.outfit_row_id.trim()
+      : '';
+  const activeDesignId =
+    activeOutfitRowId !== ''
+      ? activeOutfitRowId
+      : active?.library_item_id?.trim() ?? '';
+  const designMatches =
+    designId === '' ||
+    designId === activeDesignId ||
+    designId === activeBindingId ||
+    designId === mountedAppearanceId ||
+    designId === activeBodyId;
+  const eventMatchesMountedBinding =
+    bindingId !== ''
+      ? bindingId === mountedAppearanceId
+      : designMatches;
+  const snapshotActiveMatches =
+    active !== null && activeBindingId === mountedAppearanceId;
+  const bodyMatches =
+    mountedBodyId === '' ? activeBodyId === '' : activeBodyId === mountedBodyId;
+  if (
+    active &&
+    eventMatchesMountedBinding &&
+    snapshotActiveMatches &&
+    designMatches &&
+    bodyMatches
+  ) {
+    const { on, off } = splitSnapshotGarments(active);
+    return {
+      mode: 'setGarments',
+      action: {
+        appearance_id: mountedAppearanceId,
+        garments: on,
+        garments_off: off,
+      },
+    };
+  }
+
+  if (!context.profileId) return null;
+  const targetAppearanceId =
+    bindingId !== '' && bindingId !== mountedAppearanceId
+      ? bindingId
+      : activeBindingId !== '' && activeBindingId !== mountedAppearanceId
+        ? activeBindingId
+        : mountedAppearanceId || bindingId || activeBindingId;
+  if (targetAppearanceId === '') return null;
+  const fetchDocument = context.fetchDocument ?? fetchAppearanceDocument;
+  const document = await fetchDocument(
+    context.profileId,
+    targetAppearanceId,
+    context.currentStance ?? '',
+  );
+  return {
+    mode: 'reseed',
+    appearanceId: targetAppearanceId,
+    document,
+    lookId: documentLookId(document),
+  };
+}
+
 /** Side-effect seams for {@link dispatchStageEventWithStanceReseed}. */
 export interface StageStanceReseedDispatchOptions extends StageStanceReseedContext {
   /** Queue the engine event into the stage bridge. */
@@ -368,6 +535,35 @@ export async function dispatchStageEventWithStanceReseed(
   event: StageEvent,
   options: StageStanceReseedDispatchOptions,
 ): Promise<boolean> {
+  if (stageEventAppearanceReason(event) === 'garments') {
+    let garmentPlan: StageGarmentEventPlan | null = null;
+    try {
+      garmentPlan = await planStageGarmentsEvent(event, options);
+    } catch (error) {
+      log.warn(
+        `garments event snapshot refresh failed; dispatching without switch: ${String(error)}`,
+      );
+    }
+    if (garmentPlan?.mode === 'setGarments') {
+      options.sendEvent(event);
+      options.sendEvent({ type: 'setGarments', payload: garmentPlan.action });
+      return false;
+    }
+    if (garmentPlan?.mode === 'reseed') {
+      try {
+        options.loadAppearance(garmentPlan.document);
+      } catch (error) {
+        log.warn(`stage re-seed injection failed: ${String(error)}`);
+      }
+      options.sendEvent(event);
+      options.onAppearanceResolved?.({
+        appearanceId: garmentPlan.appearanceId,
+        document: garmentPlan.document,
+        lookId: garmentPlan.lookId,
+      });
+      return true;
+    }
+  }
   let plan: StageStanceReseedPlan | null = null;
   try {
     plan = await planStageStanceReseed(event, options);

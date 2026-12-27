@@ -48,6 +48,14 @@ function parseAppearanceDocument(value) {
       garments.push(garment);
     }
   }
+  const garmentsOff = [];
+  if (decoded.garments_off !== void 0 && decoded.garments_off !== null) {
+    if (!Array.isArray(decoded.garments_off)) return null;
+    for (const garment of decoded.garments_off) {
+      if (!isResolvedLook(garment)) return null;
+      garmentsOff.push(garment);
+    }
+  }
   const stateRaw = decoded.state;
   if (stateRaw !== void 0 && stateRaw !== null && typeof stateRaw !== "string") return null;
   const state = typeof stateRaw === "string" && stateRaw.trim() !== "" ? stateRaw : null;
@@ -62,6 +70,7 @@ function parseAppearanceDocument(value) {
     look,
     body,
     garments,
+    garments_off: garmentsOff,
     state
   };
 }
@@ -106,5 +115,5 @@ function canRenderDocument(doc, variant) {
 }
 
 export { canRenderDocument, documentForm, documentLook, documentLookId, documentRenderRefusal, isAppearanceDocument, isResolvedLook, parseAppearanceDocument };
-//# sourceMappingURL=chunk-VC5MP2ZC.js.map
-//# sourceMappingURL=chunk-VC5MP2ZC.js.map
+//# sourceMappingURL=chunk-ULKUB5R4.js.map
+//# sourceMappingURL=chunk-ULKUB5R4.js.map

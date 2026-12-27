@@ -8,10 +8,28 @@
 # command in docker-compose.yml sets both explicitly:
 #   maestro test /app/.maestro --format junit --output /app/reports/junit-report.xml
 #
-# Tags (when flows are redesigned and ready) enable selective runs:
-#   maestro test --include-tags smoke /app/.maestro
+# Workspace tags used by the avatar bundle flows (tags are declared in each
+# flow's own YAML header; Maestro's workspace config keys are includeTags /
+# excludeTags, which the CLI overrides here):
+#   bundle — flows 03-08: bundle format end to end (import, stances, picker,
+#            changed card, VRM forms, garment switches)
+#   vrm    — flow 07 only: the VRM solid/clothes forms
+#
+# Run only the bundle flows (host-emulator path; see docs/local-emulator-runbook.md):
+#   $env:MAESTRO_INCLUDE_TAGS = 'bundle'
+#   docker compose -f e2e/docker-compose.yml run --rm --no-deps `
+#     -v C:/Users/sge20/.android:/root/.android `
+#     -e ADB_TARGET=host.docker.internal:5555 maestro-runner
+#
+# Flow tags:
+#   03-import-bundle.yaml   [bundle]
+#   04-stances.yaml         [bundle]
+#   05-outfit-picker.yaml   [bundle]
+#   06-card-changed.yaml    [bundle]
+#   07-vrm-forms.yaml       [bundle, vrm]
+#   08-garment-switches.yaml [bundle]
 
-# tags: [smoke, sync, conflict]
+# tags: [bundle, vrm]
 
 # Maestro requires a non-null YAML document (a comments-only file parses as
 # null and throws "Failed to parse file"). An empty env map is inert.
