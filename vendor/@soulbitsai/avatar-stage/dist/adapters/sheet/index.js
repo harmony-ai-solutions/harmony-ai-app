@@ -1,5 +1,5 @@
-import { resolveViewPresets, matchAvailableKey, splitCompoundKey } from '../../chunk-QGXB5WR5.js';
-import { hasAdapter, registerAdapter, TRANSITION_BUDGET_RANGE, DuplicateAdapterError } from '../../chunk-LD55T7LT.js';
+import { matchAvailableKey, splitCompoundKey } from '../../chunk-3JTCZWOB.js';
+import { hasAdapter, registerAdapter, resolveViewPresets, TRANSITION_BUDGET_RANGE, DuplicateAdapterError } from '../../chunk-YQPIJCGB.js';
 
 // src/adapters/sheet/manifest.ts
 var SHEET_VARIANT = "sheet";
@@ -1595,6 +1595,12 @@ var SheetAdapter = class {
   /** The sheet has no mouth channel: clips carry their own baked animation. */
   setSpeaking(_viseme, _amplitude) {
     this.player.setSpeaking();
+  }
+  /**
+   * Render settings (0.7.0) belong to the VRM renderer; a sheet look ignores
+   * `render` and answers `setRender` without an error.
+   */
+  setRender(_action) {
   }
   /**
    * Views are **explicitly unsupported** on the sheet adapter: its media are

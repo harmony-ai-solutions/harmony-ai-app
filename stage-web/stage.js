@@ -510,6 +510,11 @@ async function boot() {
     adapterOptions = buildAdapterOptions();
   }
 
+  const stageEntityId =
+    typeof init.entityId === 'string' && init.entityId.trim() !== ''
+      ? init.entityId.trim()
+      : null;
+
   try {
     const created = await createStage({
       variant,
@@ -528,8 +533,36 @@ async function boot() {
           warning && warning.code ? warning.code : warning,
         );
       },
+      // Stage 0.8.0 host-directed callbacks: the shared bridge envelopes do
+      // not carry them, so forward them as private marker frames for the RN
+      // host's onMessage handler (same pattern as avatar-stage/reseed-*).
+      onEvent: hostEvent => {
+        postRaw(
+          JSON.stringify({
+            type: 'avatar-stage/host-event',
+            entityId: stageEntityId,
+            event: hostEvent,
+          }),
+        );
+      },
       onError: error => {
         console.error('[avatar-stage] tick error', error);
+        const code =
+          error && typeof error === 'object' && typeof error.code === 'string'
+            ? error.code
+            : null;
+        const message =
+          error && typeof error === 'object' && typeof error.message === 'string'
+            ? error.message
+            : String(error);
+        postRaw(
+          JSON.stringify({
+            type: 'avatar-stage/error',
+            entityId: stageEntityId,
+            code,
+            message,
+          }),
+        );
       },
       onState: state => {
         queue({

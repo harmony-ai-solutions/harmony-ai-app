@@ -1,6 +1,255 @@
-import { c as StageMountTarget, A as AppearanceManifest, S as StageAdapter, b as AdapterCreateOptions, a as AppearanceDocument, T as TransitionOptions, R as RegisterAdapterOptions } from '../../adapter-DxPQH29d.cjs';
-export { D as DuplicateAdapterError } from '../../adapter-DxPQH29d.cjs';
-import { V as Viseme, A as AvatarStageState, S as SetBlinkPayload, b as ViewTarget, c as ViewApplyOptions, d as ViewApplyResult, g as SetGarmentsPayload } from '../../reducer-DHVT-vRF.cjs';
+import { c as StageMountTarget, A as AppearanceManifest, S as StageAdapter, b as AdapterCreateOptions, e as TextureImageInfo, f as StageHostEvent, a as AppearanceDocument, T as TransitionOptions, g as TextureQuality, h as TextureQualityReason, R as RegisterAdapterOptions } from '../../adapter-CnMn8SLe.cjs';
+export { D as DuplicateAdapterError } from '../../adapter-CnMn8SLe.cjs';
+import { g as ViewPreset, R as ResolvedRenderSettings, h as RenderSettings, V as Viseme, A as AvatarStageState, S as SetBlinkPayload, b as SetRenderPayload, c as ViewTarget, d as ViewApplyOptions, e as ViewApplyResult, i as SetGarmentsPayload } from '../../reducer-DisYnm3T.cjs';
+import * as THREE from 'three';
+
+/**
+ * Pure VRM camera framing for the Face / Body view (D295, 0.9.0 follow-up).
+ *
+ * The runtime owns `Box3`/`Vector3` and the camera; this module only turns a
+ * model box (and an optional head-bone world position) plus a view request into
+ * the camera position and target. Keeping the math pure makes the Face view
+ * deterministic and testable without a GL context.
+ */
+
+/** Canonical request passed from the VRM adapter to its viewport. */
+type VrmViewRequest = {
+    kind: "body";
+} | {
+    kind: "face";
+} | {
+    kind: "preset";
+    preset: ViewPreset;
+};
+
+/** Name of the GLTFLoader plugin that caps texture decoding. */
+declare const TEXTURE_CAP_PLUGIN_NAME = "AVATAR_STAGE_TEXTURE_CAP";
+/** Minimal glTF parser surface used by the plugin. */
+interface GltfTextureParserLike {
+    json: {
+        images?: Array<{
+            name?: unknown;
+            mimeType?: unknown;
+            uri?: unknown;
+            bufferView?: unknown;
+            extras?: unknown;
+        }>;
+        textures?: Array<{
+            name?: unknown;
+            source?: unknown;
+            sampler?: unknown;
+        }>;
+        samplers?: Array<{
+            magFilter?: unknown;
+            minFilter?: unknown;
+            wrapS?: unknown;
+            wrapT?: unknown;
+        }>;
+    };
+    options?: {
+        path?: string;
+    };
+    loadTexture(textureIndex: number): unknown;
+    getDependency(type: string, index: number): unknown;
+    associations?: {
+        set?: (object: unknown, association: unknown) => void;
+    };
+}
+interface TextureCapPluginOptions {
+    /** Longest-edge cap in pixels (positive finite number). */
+    cap: number;
+}
+/**
+ * Build the GLTFLoader plugin that decodes textures above `cap` straight to
+ * the capped dimensions. `THREE` is the live module imported by `runtime.ts`.
+ */
+declare function createTextureCapPlugin(three: typeof THREE, parser: GltfTextureParserLike, options: TextureCapPluginOptions): {
+    name: string;
+    loadTexture(textureIndex: number): Promise<THREE.Texture> | null;
+};
+/** One actual texture size after a model loaded (from the scene's materials). */
+interface VrmTextureSize {
+    name: string;
+    width: number;
+    height: number;
+}
+/**
+ * Collect the unique textures on a loaded scene root and their actual decoded
+ * dimensions (for diagnostics and the scratch-page proof). Works on the
+ * structural node graph and tolerates partial fakes.
+ */
+declare function collectVrmTextures(root: VrmNodeLike | null | undefined): VrmTextureSize[];
+
+/** Material kinds of VRM meshes. */
+type VrmMaterialKind = "skin" | "face" | "hair" | "eyes" | "cloth" | "other";
+/** Per-kind outline/shading rules. */
+interface VrmMaterialKindRule {
+    kind: VrmMaterialKind;
+    /** Draw the inverted-hull outline for this kind (opaque meshes only). */
+    outline: boolean;
+    /** Multiplier on `shading.depth` (thin alpha-cut parts get a lighter shadow). */
+    shadeScale: number;
+    /** Multiplier on `shading.rim`. */
+    rimScale: number;
+}
+declare const VRM_MATERIAL_RULES: Readonly<Record<VrmMaterialKind, VrmMaterialKindRule>>;
+/** Scale used to derive a Toon outline colour from a part's colour. */
+declare const TOON_OUTLINE_DERIVE_SCALE = 0.04;
+/**
+ * Classify one material by its material name and node name (the Anime card
+ * naming rules observed in the Draconia VRMs and garment GLBs).
+ */
+declare function classifyVrmMaterial(materialName?: string | null, nodeName?: string | null): VrmMaterialKind;
+type MToonMaterialConstructor = new (parameters?: Record<string, unknown>) => THREE.Material & Record<string, unknown>;
+interface SourceMaterial {
+    name?: string;
+    visible?: boolean;
+    color?: THREE.Color;
+    map?: THREE.Texture | null;
+    normalMap?: THREE.Texture | null;
+    normalScale?: THREE.Vector2;
+    emissive?: THREE.Color;
+    emissiveIntensity?: number;
+    emissiveMap?: THREE.Texture | null;
+    transparent?: boolean;
+    opacity?: number;
+    alphaTest?: number;
+    depthWrite?: boolean;
+    depthTest?: boolean;
+    side?: THREE.Side;
+    blending?: THREE.Blending;
+    vertexColors?: boolean;
+    isMToonMaterial?: boolean;
+    isOutline?: boolean;
+    clone?: () => THREE.Material;
+    shadeMultiplyTexture?: THREE.Texture | null;
+    shadeColorFactor?: THREE.Color;
+    shadingToonyFactor?: number;
+    shadingShiftFactor?: number;
+    parametricRimColorFactor?: THREE.Color;
+    rimLightingMixFactor?: number;
+    parametricRimFresnelPowerFactor?: number;
+    parametricRimLiftFactor?: number;
+    outlineWidthMode?: string;
+    outlineWidthFactor?: number;
+    outlineColorFactor?: THREE.Color;
+    outlineLightingMixFactor?: number;
+    uniforms?: Record<string, {
+        value: unknown;
+    }>;
+    fragmentShader?: string;
+    needsUpdate?: boolean;
+}
+/**
+ * `shading.softness` 0 (crisp) .. 1 (smooth) mapped to MToon's toony factor.
+ * The exponent keeps the default 0.3 edge distinct while 1 stays fully smooth
+ * and 0 approaches MToon's crispest legal factor (0.985, not 1.0: MToon's
+ * linearstep divides by `1 - factor`).
+ */
+declare function toonToonyFactor(softness: number): number;
+/**
+ * The MToon parameters for one original material (Toon style). Pure (no GL, no
+ * mutation of `original`): the returned object can be passed to
+ * `new MToonMaterial(...)`.
+ */
+declare function buildToonParameters(original: SourceMaterial, kind: VrmMaterialKind, settings: ResolvedRenderSettings, THREE: typeof THREE): Record<string, unknown>;
+/**
+ * The glTF-core PBR parameters for an MToon material (Soft style on a file
+ * that carries `VRMC_materials_mtoon`, 0.9.0). Pure: no mutation of original.
+ */
+declare function buildPbrParameters(original: SourceMaterial, THREE: typeof THREE): Record<string, unknown>;
+interface VrmRenderResolution {
+    width: number;
+    height: number;
+}
+interface VrmRenderApplierOptions {
+    /** Warning sink (Anime fallback). Defaults to console.warn. */
+    warn?: (message: string) => void;
+}
+/** Apply Soft/Toon/Anime materials and the outline to a live VRM root. */
+declare class VrmRenderApplier {
+    private readonly three;
+    private readonly mtoonCtor;
+    private readonly outline;
+    private readonly warn;
+    private readonly warnedRoots;
+    private readonly entries;
+    private root;
+    constructor(three: typeof THREE, mtoonCtor: MToonMaterialConstructor | null, options?: VrmRenderApplierOptions);
+    /** Current number of attached outline meshes (diagnostics/tests). */
+    get outlineCount(): number;
+    setResolution(width: number, height: number): void;
+    /**
+     * Apply resolved settings to `root`. Soft restores originals (or builds PBR
+     * from MToon core properties); Toon converts every mesh (garments included
+     * when attached under the root) and adds stage outlines; Anime uses the
+     * file's MToon materials as authored and falls back to Toon if none exist.
+     */
+    apply(root: THREE.Object3D | null, settings: ResolvedRenderSettings, resolution: VrmRenderResolution): void;
+    /** Restore every mesh's original material and remove all outlines. */
+    clear(): void;
+    dispose(): void;
+    private collectMeshes;
+    private isOutlineEligible;
+    private meshKind;
+    private clearEntryOutline;
+    private attachEntryOutline;
+    private assignDerived;
+    private derivePbr;
+    private makePbr;
+    private deriveToon;
+    private deriveAnime;
+    private convertOne;
+    private convertMToonAnime;
+    private applyAnimeOutline;
+    private restoreAll;
+    private restoreEntry;
+    private disposeMaterial;
+}
+
+/** Canvas pixels of outline at `outline.width = 1`. */
+declare const OUTLINE_PIXELS_PER_WIDTH = 5;
+/** Outline width in pixels for the table's 0..1 width. */
+declare function outlinePixelWidth(width: number): number;
+interface VrmOutlineOptions {
+    /** Outline colour, `#rrggbb`. */
+    color: string;
+    /** Canvas pixels (from `outlinePixelWidth`). */
+    pixelWidth: number;
+    /** 0..1 outline opacity; omitted is 1. */
+    density?: number;
+    /** Optional per-mesh colour resolver (0.9.0: model/part outline colour). */
+    colorFor?: (mesh: THREE.Mesh) => string | undefined;
+}
+/** The manager of outline meshes for one attached root. */
+declare class VrmOutlineManager {
+    private readonly three;
+    private entries;
+    private materials;
+    private resolutionUniform;
+    private resolutionWidth;
+    private resolutionHeight;
+    constructor(three: typeof THREE);
+    /** Number of outline meshes currently attached (for diagnostics/tests). */
+    get count(): number;
+    setResolution(width: number, height: number): void;
+    /**
+     * Rebuild outlines under `root`: one child per eligible mesh. Clears any
+     * previous outlines first; with `pixelWidth <= 0` or `density <= 0` only
+     * clears. Meshes may resolve distinct model colours (0.9.0).
+     */
+    apply(root: THREE.Object3D | null, options: VrmOutlineOptions, eligible: (mesh: THREE.Mesh) => boolean): void;
+    /** Remove every outline mesh and dispose its material (geometry is shared). */
+    clear(): void;
+    dispose(): void;
+    private createOutlineMesh;
+}
+/**
+ * Create an overlay mesh that shares `mesh`'s geometry, skeleton, bind matrix
+ * and morph targets, marked as an outline so material/outline traversals skip
+ * it. Outlines never cast or receive shadows.
+ */
+declare function createHullMesh(three: typeof THREE, mesh: THREE.Mesh, material: THREE.Material): THREE.Mesh | null;
 
 /**
  * The VRM runtime seam: three.js + `@pixiv/three-vrm` loading and the minimal
@@ -23,6 +272,13 @@ import { V as Viseme, A as AvatarStageState, S as SetBlinkPayload, b as ViewTarg
  * renderer, camera/lighting defaults, idle motion and the device-tier presets
  * are the VRM adapter's rendering work (phases 7-1 and 7-2).
  */
+
+/** Cast-shadow map edge in pixels (1024 × 1024). */
+declare const VRM_SHADOW_MAP_SIZE = 1024;
+/** Depth bias in the shadow pass (tuned against face acne). */
+declare const VRM_SHADOW_BIAS = -0.0005;
+/** Normal bias in world units in the shadow pass (tuned against face acne). */
+declare const VRM_SHADOW_NORMAL_BIAS = 0.02;
 
 /** Minimal scene-node surface (three's `Object3D` / `Mesh` / `SkinnedMesh` / `Bone`). */
 interface VrmNodeLike {
@@ -55,10 +311,21 @@ interface VrmBoneNodeLike {
     quaternion?: {
         set?(x: number, y: number, z: number, w: number): void;
     };
+    position?: {
+        x?: number;
+        y?: number;
+        z?: number;
+    };
+    matrixWorld?: {
+        elements?: ArrayLike<number>;
+    };
+    getWorldPosition?(target: unknown): unknown;
+    updateWorldMatrix?(updateParents?: boolean, updateChildren?: boolean): void;
 }
-/** Minimal three-vrm humanoid surface (normalized bones). */
+/** Minimal three-vrm humanoid surface (normalized and raw bones). */
 interface VrmHumanoidLike {
     getNormalizedBoneNode?(name: string): VrmBoneNodeLike | null | undefined;
+    getRawBoneNode?(name: string): VrmBoneNodeLike | null | undefined;
 }
 /** Minimal three-vrm expression manager surface. */
 interface VrmExpressionManagerLike {
@@ -81,11 +348,22 @@ interface LoadedVrmModel {
     root: VrmNodeLike;
     /** The three-vrm `VRM` instance when a `.vrm` was loaded (null for a `.glb`). */
     vrm?: VrmLike | null;
+    /** Actual decoded texture sizes after loading (0.8.0), when collected. */
+    textures?: VrmTextureSize[];
     /** Release GPU resources (geometries, materials, textures). */
     dispose?: () => void;
 }
+/** Per-load options passed to a model loader (0.8.0: texture cap + bytes). */
+interface VrmModelLoadOptions {
+    /** Longest-edge texture cap in pixels; omitted = no cap. */
+    textureCap?: number;
+    /** Model bytes already fetched by the adapter's texture pre-scan. */
+    buffer?: ArrayBuffer;
+    /** Authenticated bytes fetch, when the default loader should fetch itself. */
+    fetchBytes?: VrmBytesFetch;
+}
 /** Loads one model URL. Injected in tests; defaults to three + three-vrm. */
-type VrmModelLoader = (url: string, format: VrmModelFormat) => Promise<LoadedVrmModel>;
+type VrmModelLoader = (url: string, format: VrmModelFormat, options?: VrmModelLoadOptions) => Promise<LoadedVrmModel>;
 /**
  * An authenticated bytes fetch for model URLs (the shape the Rive adapter's
  * `fetchBytes` takes): returns the `fetch` `Response` for the URL. A host whose
@@ -96,8 +374,40 @@ type VrmModelLoader = (url: string, format: VrmModelFormat) => Promise<LoadedVrm
 type VrmBytesFetch = (url: string) => Promise<Response>;
 /** The minimal renderer shell: draws the current root. */
 interface VrmViewport {
-    /** Draw one frame of `root` (a no-op when there is nothing to draw). */
-    render(root: VrmNodeLike | null, dtSeconds: number): void;
+    /**
+     * Draw one frame of `root` (a no-op when there is nothing to draw). The
+     * optional `headBone` is the loaded VRM's humanoid head bone (D295, 0.9.0):
+     * used by the Face view when present; models without one keep the box-based
+     * fallback framing.
+     */
+    render(root: VrmNodeLike | null, dtSeconds: number, headBone?: VrmBoneNodeLike | null): void;
+    /**
+     * Apply resolved render settings without a remount (0.7.0). Optional: a
+     * host-provided viewport that draws the scene itself may ignore it.
+     */
+    setRender?(settings: ResolvedRenderSettings): void;
+    /**
+     * Frame a view (D295, 0.9.0): `body`, `face`, or explicit geometry. Optional:
+     * a host-provided viewport that draws the scene itself may ignore it.
+     */
+    setView?(view: VrmViewRequest | string | {
+        center: [number, number];
+        scale: number;
+    } | null, options?: {
+        durationMs?: number;
+    }): void;
+    /**
+     * Register the graphics-memory shortage handler (0.8.0): called on a lost
+     * WebGL context or an out-of-memory error from the graphics interface. The
+     * adapter steps down a texture level and reloads. Optional on host-provided
+     * viewports.
+     */
+    onGraphicsMemoryError?(handler: (error: unknown) => void): void;
+    /**
+     * Register the adapter's warning sink (0.9.0): render-style warnings such as
+     * the Anime fallback are forwarded to it. Optional on host viewports.
+     */
+    onWarning?(handler: (message: string) => void): void;
     dispose(): void;
 }
 /** Creates the renderer shell for a mount target; `null` when the target has no GL. */
@@ -113,9 +423,12 @@ declare class VrmRuntimeLoadError extends Error {
 /**
  * Load one `.vrm` or `.glb` model with three's GLTFLoader.
  *
- * A `.vrm` registers three-vrm's `VRMLoaderPlugin` on the loader and yields
- * the `VRM` instance (`gltf.userData.vrm`); its `scene` is the root. A garment
- * `.glb` is plain glTF (no VRM plugin) and its `gltf.scene` is the root.
+ * Every model registers three-vrm's `VRMLoaderPlugin` on the loader: a `.vrm`
+ * yields the `VRM` instance (`gltf.userData.vrm`) and its `scene` is the root;
+ * a garment `.glb` stays plain glTF (no `gltf.userData.vrm`) and its
+ * `gltf.scene` is the root, but its `VRMC_materials_mtoon` materials are
+ * applied by three-vrm's MToon material loader (0.9.0). A garment GLB
+ * therefore needs no `extras` conversion in the stage.
  *
  * When `options.fetchBytes` is given, the model bytes are fetched through it
  * and parsed with `loader.parseAsync(buffer, "")` (asset routes that need an
@@ -124,9 +437,31 @@ declare class VrmRuntimeLoadError extends Error {
  */
 declare function loadVrmModel(url: string, format: VrmModelFormat, options?: {
     fetchBytes?: VrmBytesFetch;
+    buffer?: ArrayBuffer;
+    textureCap?: number;
 }): Promise<LoadedVrmModel>;
 /** The default model loader (three + three-vrm, lazily imported). */
 declare const defaultVrmModelLoader: VrmModelLoader;
+/** A fitted orthographic directional shadow camera. */
+interface DirectionalShadowCameraFit {
+    left: number;
+    right: number;
+    top: number;
+    bottom: number;
+    near: number;
+    far: number;
+}
+/**
+ * Fit the directional shadow's orthographic frustum to the avatar bounds
+ * while the shadow camera looks from `lightPosition` toward the origin (three
+ * positions the shadow camera at the light and aims it at the light target).
+ * The frustum is widened by the box centre's offset from that axis so the
+ * whole avatar lies inside it at any light direction or height.
+ */
+declare function fitDirectionalShadowCamera(lightPosition: readonly [number, number, number], bounds: {
+    min: [number, number, number];
+    max: [number, number, number];
+} | null): DirectionalShadowCameraFit;
 /**
  * The default renderer shell: a three `WebGLRenderer` when a WebGL2 canvas is
  * available, `null` otherwise (no GL in CI, or a host that renders the scene
@@ -224,7 +559,7 @@ interface VrmModelSource {
     format: VrmModelFormat;
 }
 /** Structured issue codes (never thrown). */
-type VrmManifestIssueCode = "not_an_object" | "missing_source" | "malformed_outfit_state" | "malformed_armature" | "malformed_hides" | "malformed_attach";
+type VrmManifestIssueCode = "not_an_object" | "missing_source" | "malformed_outfit_state" | "malformed_armature" | "malformed_hides" | "malformed_attach" | "malformed_render";
 /** One structured parse/validation note. */
 interface VrmManifestIssue {
     code: VrmManifestIssueCode;
@@ -258,6 +593,12 @@ interface VrmManifest {
     attach: string | null;
     /** Garment node names hidden while this garment is worn. */
     hides: string[];
+    /**
+     * Authored render settings (`manifest.render`, 0.7.0): the body's in form B,
+     * the look's own in forms R/S. `null` when absent (or null); invalid fields
+     * are dropped with `malformed_render` issues.
+     */
+    render: RenderSettings | null;
     /** Structured parse/validation notes (never thrown). */
     issues: VrmManifestIssue[];
     /** The untouched input document, for diagnostics/forward compatibility. */
@@ -552,13 +893,32 @@ declare class VrmMotionRig {
  */
 
 /** Error codes `VrmAdapter` raises. */
-type VrmAdapterErrorCode = "unsupported_document" | "missing_source" | "model_load_failed" | "garment_load_failed" | "mount_failed" | "destroyed";
+type VrmAdapterErrorCode = "unsupported_document" | "missing_source" | "model_load_failed" | "garment_load_failed" | "mount_failed" | "texture_memory_exhausted" | "destroyed";
 /** Typed adapter error (the stage surfaces `loadAppearance`/`mount` failures). */
 declare class VrmAdapterError extends Error {
     readonly code: VrmAdapterErrorCode;
     constructor(code: VrmAdapterErrorCode, message: string, options?: {
         cause?: unknown;
     });
+}
+/** Pre-scan of one model file's texture dimensions (tests / custom loaders). */
+type VrmModelInspector = (url: string, format: VrmModelFormat) => Promise<readonly TextureImageInfo[]>;
+/** Texture-quality diagnostics reported by `getDiagnostics().textureQuality`. */
+interface VrmTextureQualityDiagnostics {
+    /** The requested/document quality (`auto` stays `auto`). */
+    quality: TextureQuality;
+    /** The actual longest-edge cap used. */
+    cap: number;
+    /** Number of textures whose longest edge exceeds `cap`. */
+    shrunk: number;
+    /** Estimated bytes at `cap`. */
+    estimatedBytes: number;
+    /** Estimated bytes at the original dimensions. */
+    originalEstimatedBytes: number;
+    /** The resolved budget in bytes (document override or device formula). */
+    budgetBytes: number;
+    /** Why the cap was chosen (`level`, `auto`, or `shortage`). */
+    reason: TextureQualityReason;
 }
 /** Variant-owned options hosts pass through `createStage({adapterOptions})`. */
 interface VrmAdapterOptions {
@@ -572,6 +932,15 @@ interface VrmAdapterOptions {
      * routes that need a token).
      */
     fetchBytes?: VrmBytesFetch;
+    /**
+     * Optional texture-size pre-scan for custom/injected model loaders (0.8.0).
+     * The default loader pre-scans the `.vrm`/`.glb` bytes itself.
+     */
+    inspectModel?: VrmModelInspector;
+    /** Host-directed stage events (0.8.0): `texture_quality` notices. */
+    onEvent?: (event: StageHostEvent) => void;
+    /** Async adapter error sink (0.8.0): `texture_memory_exhausted`. */
+    onError?: (error: unknown) => void;
     /** Override the renderer shell (tests, or a host that renders the scene itself). */
     createViewport?: VrmViewportFactory;
     /** Debug/warning sink. Defaults to `console.warn` when available, else silence. */
@@ -611,12 +980,21 @@ interface VrmAdapterDiagnostics {
     issues: VrmManifestIssue[];
     /** Motion rig diagnostics (rest pose, active expression, blink). */
     motion: VrmMotionDiagnostics;
+    /** Current resolved render settings (0.7.0; defaults are Soft / today's look). */
+    render: ResolvedRenderSettings;
+    /** Texture quality plan of the loaded model (0.8.0), or null before a load. */
+    textureQuality: VrmTextureQualityDiagnostics | null;
 }
 /** The `vrm` adapter. Exported so tests can construct it without the registry. */
 declare class VrmAdapter implements StageAdapter {
     readonly variant = "vrm";
     private readonly log;
     private readonly loadModel;
+    private readonly usingDefaultLoader;
+    private readonly fetchBytes;
+    private readonly inspectModel;
+    private readonly emitHostEvent;
+    private readonly reportAdapterError;
     private readonly viewportFactory;
     private readonly motion;
     /** The stage's transition budget (ms): the crossfade used when no transition was requested. */
@@ -625,6 +1003,10 @@ declare class VrmAdapter implements StageAdapter {
     private lastCrossfadeMs;
     /** Blink switch (0.6.0): default on; applied to every rig the adapter creates. */
     private blinkEnabled;
+    /** Current resolved render settings (0.7.0); defaults are Soft / today's look. */
+    private renderSettings;
+    /** Current camera view request (D295, 0.9.0); kept across garment/stance changes. */
+    private viewRequest;
     private session;
     private viewport;
     private mounted;
@@ -635,6 +1017,13 @@ declare class VrmAdapter implements StageAdapter {
     private issues;
     private readonly warnings;
     private readonly logged;
+    /** Texture quality context of the mounted/last load (0.8.0). */
+    private textureContext;
+    /** Actual cap of the currently ready model (longest edge, px). */
+    private textureCap;
+    /** Why the current cap was chosen (level / auto / shortage). */
+    private textureReason;
+    private retryingTextureShortage;
     constructor(createOptions: AdapterCreateOptions, options?: VrmAdapterOptions);
     mount(target: StageMountTarget, _state: AvatarStageState): Promise<void>;
     update(state: AvatarStageState, dtMs: number): void;
@@ -650,10 +1039,21 @@ declare class VrmAdapter implements StageAdapter {
      */
     setBlink(action: SetBlinkPayload): void;
     /**
-     * The view transform belongs to the VRM renderer work (phase 7-1): the
-     * adapter reports `unsupported` instead of throwing, like the sheet adapter.
+     * Apply render settings without a remount (0.7.0): `{ render }` latest wins,
+     * `null` (like `{}`) returns to the built-in Soft look. Invalid fields are
+     * dropped with a warning and the rest applies; garments and the live root
+     * receive the style immediately.
      */
-    setView(_view: ViewTarget, _options?: ViewApplyOptions): ViewApplyResult;
+    setRender(action: SetRenderPayload): void;
+    /**
+     * Answer the core view selection (D295, 0.9.0): `face` frames the head and
+     * shoulders (head ~60 % of the view height, upper part, centred); `body`,
+     * `null` or an empty name restore today's full-model 10 %-margin framing;
+     * other named manifest views use their geometry when it validates. An
+     * unknown or malformed view changes nothing and warns once (the deduped log
+     * keeps repeated identical unknowns to one warning).
+     */
+    setView(view: ViewTarget | null, options?: ViewApplyOptions): ViewApplyResult;
     destroy(): void;
     /**
      * Remove one worn garment from the current form B scene: detach its root,
@@ -677,9 +1077,34 @@ declare class VrmAdapter implements StageAdapter {
     /** Diagnostics for tests and host debug panels. */
     getDiagnostics(): VrmAdapterDiagnostics;
     private resolveTarget;
-    private loadLook;
-    private loadFormB;
+    /** Form S state switch on an already-loaded look: no model reload (6-2). */
+    private tryReuseLook;
+    /**
+     * Read the model's texture sizes before any decode and resolve the quality
+     * and budget. The default loader fetches each model file once here and
+     * passes the bytes to parsing; an injected loader may supply `inspectModel`.
+     */
+    private prepareTextureLoad;
+    private modelSourcesForTarget;
+    private prefetchModelBuffers;
+    private fetchModelBuffer;
+    private loadTargetWithRetries;
+    private loadTargetAtCap;
+    private loadLookAtCap;
+    private loadFormBAtCap;
     private loadModelOrThrow;
+    private emitTextureNotice;
+    private notifyAdapterError;
+    private textureDiagnostics;
+    private bindViewport;
+    /**
+     * Step down one texture level and reload when drawing reports a lost context
+     * or graphics out-of-memory. At the 256 px floor it stops and reports
+     * `texture_memory_exhausted`.
+     */
+    private handleGraphicsMemoryShortage;
+    private retryAtLowerCap;
+    private failTextureMemory;
     private applyLookVisibility;
     private applyGarmentHides;
     private replaceSession;
@@ -690,7 +1115,21 @@ declare class VrmAdapter implements StageAdapter {
      * A plain glTF / garment has neither and gets no rig.
      */
     private createRig;
-    private render;
+    /**
+     * Validate and remember `document.render` at mount (0.7.0). Absent/null is
+     * the built-in default (Soft, today's look); invalid fields are dropped with
+     * a warning and the rest applies.
+     */
+    private setDocumentRender;
+    /** Hand the current resolved render settings to the viewport (if it takes them). */
+    private pushRender;
+    /** Hand the current view request to the viewport (if it takes one). */
+    private pushView;
+    /** The loaded VRM's head bone (normalized first, then raw, then a `head` node). */
+    private headBoneForSession;
+    /** Resolve manifest-declared views for direct `setView` names (D295). */
+    private sessionViewPresets;
+    private draw;
     private recordIssues;
     private warn;
     private assertAlive;
@@ -811,4 +1250,4 @@ declare function attachGarment(bodyRoot: VrmNodeLike, garmentRoot: VrmNodeLike, 
 /** Detach a garment root from the body root (used when a garment is removed). */
 declare function detachGarment(bodyRoot: VrmNodeLike, garmentRoot: VrmNodeLike): boolean;
 
-export { ARMATURE_HEIGHT_TOLERANCE_M, ARMATURE_SCALE_TOLERANCE, type ArmatureComparison, type ArmatureSignature, type GarmentAttachResult, type HidesResult, type LoadedVrmModel, type OutfitState, type ParseVrmManifestOptions, type ParsedVrmAppearance, VRM_EMOTION_ALIASES, VRM_EMOTION_PRESETS, VRM_IDLE_MOTION, VRM_REST_POSE, VRM_VARIANT, type VisibilityResult, VrmAdapter, type VrmAdapterDiagnostics, VrmAdapterError, type VrmAdapterErrorCode, type VrmAdapterOptions, type VrmAdapterStatus, type VrmBoneLike, type VrmBoneNodeLike, type VrmBytesFetch, type VrmExpressionManagerLike, type VrmHumanoidLike, type VrmIdleMotionEntry, type VrmLike, type VrmLog, type VrmManifest, type VrmManifestIssue, type VrmManifestIssueCode, type VrmModelFormat, type VrmModelLoader, type VrmModelSource, type VrmMotionDiagnostics, type VrmMotionOptions, VrmMotionRig, type VrmNodeLike, type VrmRestPoseEntry, type VrmRotationAxis, VrmRuntimeLoadError, type VrmSkeletonLike, type VrmViewport, type VrmViewportFactory, applyHides, applyOutfitState, attachGarment, compareArmatures, createVrmAdapter, defaultVrmModelLoader, defaultVrmViewportFactory, detachGarment, findSkeleton, fitsBodyArmature, loadVrmModel, parseArmatureSignature, parseVrmAppearance, parseVrmAppearanceManifest, parseVrmManifest, registerVrmAdapter, setGarmentVisible, vrmAppearanceRefusal, walkNodes };
+export { ARMATURE_HEIGHT_TOLERANCE_M, ARMATURE_SCALE_TOLERANCE, type ArmatureComparison, type ArmatureSignature, type DirectionalShadowCameraFit, type GarmentAttachResult, type GltfTextureParserLike, type HidesResult, type LoadedVrmModel, type MToonMaterialConstructor, OUTLINE_PIXELS_PER_WIDTH, type OutfitState, type ParseVrmManifestOptions, type ParsedVrmAppearance, TEXTURE_CAP_PLUGIN_NAME, TOON_OUTLINE_DERIVE_SCALE, type TextureCapPluginOptions, VRM_EMOTION_ALIASES, VRM_EMOTION_PRESETS, VRM_IDLE_MOTION, VRM_MATERIAL_RULES, VRM_REST_POSE, VRM_SHADOW_BIAS, VRM_SHADOW_MAP_SIZE, VRM_SHADOW_NORMAL_BIAS, VRM_VARIANT, type VisibilityResult, VrmAdapter, type VrmAdapterDiagnostics, VrmAdapterError, type VrmAdapterErrorCode, type VrmAdapterOptions, type VrmAdapterStatus, type VrmBoneLike, type VrmBoneNodeLike, type VrmBytesFetch, type VrmExpressionManagerLike, type VrmHumanoidLike, type VrmIdleMotionEntry, type VrmLike, type VrmLog, type VrmManifest, type VrmManifestIssue, type VrmManifestIssueCode, type VrmMaterialKind, type VrmMaterialKindRule, type VrmModelFormat, type VrmModelInspector, type VrmModelLoadOptions, type VrmModelLoader, type VrmModelSource, type VrmMotionDiagnostics, type VrmMotionOptions, VrmMotionRig, type VrmNodeLike, VrmOutlineManager, VrmRenderApplier, type VrmRenderApplierOptions, type VrmRestPoseEntry, type VrmRotationAxis, VrmRuntimeLoadError, type VrmSkeletonLike, type VrmTextureQualityDiagnostics, type VrmTextureSize, type VrmViewport, type VrmViewportFactory, applyHides, applyOutfitState, attachGarment, buildPbrParameters, buildToonParameters, classifyVrmMaterial, collectVrmTextures, compareArmatures, createHullMesh, createTextureCapPlugin, createVrmAdapter, defaultVrmModelLoader, defaultVrmViewportFactory, detachGarment, findSkeleton, fitDirectionalShadowCamera, fitsBodyArmature, loadVrmModel, outlinePixelWidth, parseArmatureSignature, parseVrmAppearance, parseVrmAppearanceManifest, parseVrmManifest, registerVrmAdapter, setGarmentVisible, toonToonyFactor, vrmAppearanceRefusal, walkNodes };

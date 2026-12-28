@@ -1,7 +1,7 @@
-import { resolveViewPresets, cloneViewPreset, VIEW_DEFAULTS, VIEW_BODY_NAME, resolveViewTarget, clampViewPreset, VIEW_SCALE_LIMITS, viewsEqual, startViewTransition, viewFitKind, fitContentSize, stepViewTransition, viewFrameForAlign, parseViewPresets, matchAvailableKey, splitCompoundKey } from '../../chunk-QGXB5WR5.js';
-import { BlinkScheduler, parseSetBlinkPayload, normalizeViseme } from '../../chunk-OMMEBL3R.js';
-import { hasAdapter, registerAdapter, DuplicateAdapterError } from '../../chunk-LD55T7LT.js';
-export { DuplicateAdapterError } from '../../chunk-LD55T7LT.js';
+import { matchAvailableKey, splitCompoundKey } from '../../chunk-3JTCZWOB.js';
+import { BlinkScheduler, parseSetBlinkPayload, normalizeViseme } from '../../chunk-B7EZJCSY.js';
+import { hasAdapter, registerAdapter, resolveViewPresets, cloneViewPreset, VIEW_DEFAULTS, VIEW_BODY_NAME, resolveViewTarget, clampViewPreset, VIEW_SCALE_LIMITS, viewsEqual, startViewTransition, viewFitKind, fitContentSize, stepViewTransition, viewFrameForAlign, parseViewPresets, DuplicateAdapterError } from '../../chunk-YQPIJCGB.js';
+export { DuplicateAdapterError } from '../../chunk-YQPIJCGB.js';
 
 // src/adapters/rive/manifest.ts
 var RIVE_VARIANT = "rive";
@@ -669,6 +669,12 @@ var RiveAdapter = class {
     const parsed = parseSetBlinkPayload(action);
     if (!parsed) return;
     this.blinkScheduler.setEnabled(parsed.enabled);
+  }
+  /**
+   * Render settings (0.7.0) belong to the VRM renderer; a Rive look ignores
+   * `render` and answers `setRender` without an error.
+   */
+  setRender(_action) {
   }
   /**
    * The mouth channel. Writes the mapped viseme input (or `sil`) — always after

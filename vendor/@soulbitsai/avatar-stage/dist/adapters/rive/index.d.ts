@@ -1,6 +1,6 @@
-import { A as AppearanceManifest, a as AppearanceDocument, S as StageAdapter, b as AdapterCreateOptions, c as StageMountTarget, T as TransitionOptions, R as RegisterAdapterOptions } from '../../adapter-BjY0GZj3.js';
-export { D as DuplicateAdapterError } from '../../adapter-BjY0GZj3.js';
-import { V as Viseme, a as ViewPresets, A as AvatarStageState, S as SetBlinkPayload, b as ViewTarget, c as ViewApplyOptions, d as ViewApplyResult, e as ViewMetrics, f as ViewPreset } from '../../reducer-DHVT-vRF.js';
+import { A as AppearanceManifest, a as AppearanceDocument, S as StageAdapter, b as AdapterCreateOptions, c as StageMountTarget, T as TransitionOptions, R as RegisterAdapterOptions } from '../../adapter-B5OGiinW.js';
+export { D as DuplicateAdapterError } from '../../adapter-B5OGiinW.js';
+import { V as Viseme, a as ViewPresets, A as AvatarStageState, S as SetBlinkPayload, b as SetRenderPayload, c as ViewTarget, d as ViewApplyOptions, e as ViewApplyResult, f as ViewMetrics, g as ViewPreset } from '../../reducer-DisYnm3T.js';
 
 /**
  * `rive` variant manifest: artboard/state-machine names, state-machine input
@@ -574,6 +574,11 @@ declare class RiveAdapter implements StageAdapter {
      * stance and idle are untouched.
      */
     setBlink(action: SetBlinkPayload): void;
+    /**
+     * Render settings (0.7.0) belong to the VRM renderer; a Rive look ignores
+     * `render` and answers `setRender` without an error.
+     */
+    setRender(_action: SetRenderPayload): void;
     /**
      * The mouth channel. Writes the mapped viseme input (or `sil`) — always after
      * `update()` in the stage's frame order, which is what makes the mouth win.

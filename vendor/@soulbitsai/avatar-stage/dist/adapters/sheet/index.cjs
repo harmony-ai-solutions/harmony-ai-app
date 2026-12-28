@@ -1745,6 +1745,12 @@ var SheetAdapter = class {
     this.player.setSpeaking();
   }
   /**
+   * Render settings (0.7.0) belong to the VRM renderer; a sheet look ignores
+   * `render` and answers `setRender` without an error.
+   */
+  setRender(_action) {
+  }
+  /**
    * Views are **explicitly unsupported** on the sheet adapter: its media are
    * HTML `<img>`/`<video>` layers positioned with `object-fit: cover` inside a
    * DOM container, so there is no artboard coordinate space to anchor a

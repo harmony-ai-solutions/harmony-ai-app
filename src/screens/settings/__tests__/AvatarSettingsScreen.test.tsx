@@ -100,6 +100,49 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
+describe('AvatarSettingsScreen — Texture quality', () => {
+  it('renders the row under Blinking with all choices and the stored value', async () => {
+    avatarStageActions.setTextureQuality('low');
+    const view = await render(<AvatarSettingsScreen />);
+
+    expect(view.getByTestId('avatar-settings-texture-quality')).toBeTruthy();
+    expect(view.getByText('settings.textureQuality')).toBeTruthy();
+    expect(view.getByText('settings.textureQualityHint')).toBeTruthy();
+    for (const choice of ['auto', 'high', 'medium', 'low']) {
+      expect(view.getByTestId(`avatar-settings-texture-quality-${choice}`)).toBeTruthy();
+    }
+    expect(
+      view.getByTestId('avatar-settings-texture-quality-low').props
+        .accessibilityState.selected,
+    ).toBe(true);
+    expect(
+      view.getByTestId('avatar-settings-texture-quality-auto').props
+        .accessibilityState.selected,
+    ).toBe(false);
+  });
+
+  it('writes the chosen level to the store', async () => {
+    const view = await render(<AvatarSettingsScreen />);
+    expect(avatarStageActions.getState().textureQuality).toBe('auto');
+    expect(
+      view.getByTestId('avatar-settings-texture-quality-auto').props
+        .accessibilityState.selected,
+    ).toBe(true);
+
+    await act(async () => {
+      fireEvent.press(view.getByTestId('avatar-settings-texture-quality-high'));
+    });
+
+    expect(avatarStageActions.getState().textureQuality).toBe('high');
+    await waitFor(() =>
+      expect(
+        view.getByTestId('avatar-settings-texture-quality-high').props
+          .accessibilityState.selected,
+      ).toBe(true),
+    );
+  });
+});
+
 describe('AvatarSettingsScreen — Blinking', () => {
   it('renders the row and switch with the stored value', async () => {
     avatarStageActions.setBlinkEnabled(false);

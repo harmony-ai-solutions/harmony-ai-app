@@ -1,4 +1,325 @@
 /**
+ * Render settings (0.7.0): the style, outline, toon shading, light rig and
+ * tone mapping a host sends to the VRM adapter.
+ *
+ * Every field is optional. No `render`, `{}` or `null` means the built-in
+ * defaults, which equal the 0.6.0 look exactly (Soft style, two lights).
+ *
+ * Two ways in:
+ *
+ *   - `document.render` carries the effective settings at mount;
+ *   - the host action `setRender` carries `{ render: RenderSettings | null }`
+ *     later (latest wins, no remount).
+ *
+ * The host merges an avatar's authored settings (`authoredRender(document)`)
+ * with the user's choices using `mergeRender(base, overrides)` and sends the
+ * result. This module is renderer-free: no three, no host APIs.
+ */
+/** The three styles: Soft (`pbr`), Toon, and Anime (the file's own toon materials). */
+type RenderStyle = "pbr" | "toon" | "anime";
+/** The ten shadow types: the game's seven looks and the mod's three deep-smooth variants. */
+type RenderShadowType = "perfectSmooth" | "deepSharp" | "deepSmooth" | "boundary" | "slightSmooth" | "slightSharp" | "none" | "deepSmooth1" | "deepSmooth2" | "deepSmooth3";
+/** How an outline takes its colour: the model/part (default) or `outline.color`. */
+type RenderOutlineColorMode = "model" | "fixed";
+/** The key light's cast-shadow strength: off (no shadow map), soft, or strong. */
+type RenderShadowMode = "off" | "soft" | "strong";
+/** The five light directions, left to right in 30 degree steps. */
+type RenderLightDirection = "left" | "frontLeft" | "front" | "frontRight" | "right";
+/** The renderer tone-mapping modes. */
+type RenderToneMode = "none" | "neutral" | "agx" | "aces";
+declare const RENDER_STYLES: readonly RenderStyle[];
+declare const RENDER_SHADOW_TYPES: readonly RenderShadowType[];
+declare const RENDER_OUTLINE_COLOR_MODES: readonly RenderOutlineColorMode[];
+declare const RENDER_SHADOW_MODES: readonly RenderShadowMode[];
+declare const RENDER_LIGHT_DIRECTIONS: readonly RenderLightDirection[];
+declare const RENDER_TONE_MODES: readonly RenderToneMode[];
+/** Outline settings: width 0..1, colour, density 0..1 and colour mode. */
+interface RenderOutlineSettings {
+    width?: number;
+    color?: string;
+    /** 0..1 outline opacity; 1 is the full outline. */
+    density?: number;
+    /** `"model"` uses the file/part line colour; `"fixed"` uses `outline.color`. */
+    colorMode?: RenderOutlineColorMode;
+}
+/** Shading settings: Toon uses softness/depth/tint/rim; Anime uses type/density/reach/rim. */
+interface RenderShadingSettings {
+    /** 0 is a crisp edge, 1 the softest gradient. */
+    softness?: number;
+    /** 0 is no shadow, 1 the full tinted shadow. */
+    depth?: number;
+    /** The `#rrggbb` colour the shadow leans to. */
+    tint?: string;
+    /** 0..1 rim light strength. */
+    rim?: number;
+    /** The game's shadow looks and the mod's three variants (Anime). */
+    type?: RenderShadowType;
+    /** 0..1 shadow density: 1 the shaded texture in full, 0 no shadow (Anime). */
+    density?: number;
+    /** 0..2 multiplier on the model's own shadow reach (Anime). */
+    reach?: number;
+    /** `#rrggbb` shadow colour override; absent keeps the model's own colour. */
+    colorOverride?: string;
+}
+/** Light rig settings. */
+interface RenderLightSettings {
+    direction?: RenderLightDirection;
+    /** Key light elevation above the horizon, in degrees, 5..85. */
+    height?: number;
+    color?: string;
+    /** 1 is today's 1.4 key intensity. */
+    strength?: number;
+    /** 1 is today's 1.6 ambient intensity. */
+    ambient?: number;
+    /** Key-light cast shadows: `"off"` (default), `"soft"` or `"strong"`. */
+    shadows?: RenderShadowMode;
+}
+/** Tone mapping settings. */
+interface RenderToneSettings {
+    /** Renderer exposure, 0.5..2. */
+    exposure?: number;
+    mode?: RenderToneMode;
+}
+/** The host-facing render settings: every field optional. */
+interface RenderSettings {
+    style?: RenderStyle;
+    outline?: RenderOutlineSettings;
+    shading?: RenderShadingSettings;
+    light?: RenderLightSettings;
+    tone?: RenderToneSettings;
+}
+/** Resolved outline settings. */
+interface ResolvedRenderOutlineSettings {
+    width: number;
+    color: string;
+    density: number;
+    colorMode: RenderOutlineColorMode;
+}
+/** Resolved shading settings. */
+interface ResolvedRenderShadingSettings {
+    softness: number;
+    depth: number;
+    tint: string;
+    rim: number;
+    type: RenderShadowType;
+    density: number;
+    reach: number;
+    colorOverride: string | null;
+}
+/** Resolved light rig settings. */
+interface ResolvedRenderLightSettings {
+    direction: RenderLightDirection;
+    height: number;
+    color: string;
+    strength: number;
+    ambient: number;
+    shadows: RenderShadowMode;
+}
+/** Resolved tone mapping settings. */
+interface ResolvedRenderToneSettings {
+    exposure: number;
+    mode: RenderToneMode;
+}
+/** Every field resolved to a concrete value. */
+interface ResolvedRenderSettings {
+    style: RenderStyle;
+    outline: ResolvedRenderOutlineSettings;
+    shading: ResolvedRenderShadingSettings;
+    light: ResolvedRenderLightSettings;
+    tone: ResolvedRenderToneSettings;
+}
+/** One validation warning: a field dropped because of type/range. */
+interface RenderIssue {
+    /** Path such as `outline.width`. */
+    path: string;
+    /** Human-readable explanation. */
+    message: string;
+}
+/** Result of validating raw render settings. */
+interface RenderSettingsValidation {
+    /** The valid fields only; unknown keys are ignored. */
+    settings: RenderSettings;
+    /** One issue per dropped field. */
+    issues: RenderIssue[];
+}
+/** The built-in values (non-style-dependent part of the table). */
+declare const RENDER_DEFAULTS: {
+    readonly style: "pbr";
+    readonly outline: {
+        readonly color: "#1f1a2e";
+        readonly density: 1;
+        readonly colorMode: "model";
+    };
+    readonly shading: {
+        readonly softness: 0.3;
+        readonly depth: 0.5;
+        readonly tint: "#c08a9a";
+        readonly rim: 0.3;
+        readonly type: "perfectSmooth";
+        readonly density: 1;
+        readonly reach: 1;
+        readonly colorOverride: null;
+    };
+    readonly light: {
+        readonly direction: "frontRight";
+        readonly height: 40;
+        readonly color: "#ffffff";
+        readonly strength: 1;
+        readonly ambient: 1;
+        readonly shadows: "off";
+    };
+    readonly tone: {
+        readonly exposure: 1;
+        readonly mode: "none";
+    };
+};
+/**
+ * Style-dependent built-in defaults (D294 for Toon, D300 for Anime).
+ * Soft keeps the 0.8.0 look (`frontRight`, no shadows, no tone change); Toon's
+ * picked defaults are the thin outline, crisp shadow edge and light from the
+ * left; Anime's picked defaults (D300, proposal B) are `outline.width` 0.2,
+ * `tone.mode` neutral, `light.shadows` strong and `shading.type` deepSmooth3,
+ * with `light.height` left at the built-in 40 and everything else as before.
+ */
+declare const RENDER_STYLE_DEFAULTS: {
+    readonly pbr: {
+        readonly outline: {
+            readonly width: 0;
+        };
+        readonly shading: {
+            readonly softness: 0.3;
+            readonly type: "perfectSmooth";
+        };
+        readonly light: {
+            readonly direction: "frontRight";
+            readonly height: 40;
+            readonly shadows: "off";
+        };
+        readonly tone: {
+            readonly mode: "none";
+        };
+    };
+    readonly toon: {
+        readonly outline: {
+            readonly width: 0.25;
+        };
+        readonly shading: {
+            readonly softness: 0;
+            readonly type: "perfectSmooth";
+        };
+        readonly light: {
+            readonly direction: "left";
+            readonly height: 40;
+            readonly shadows: "off";
+        };
+        readonly tone: {
+            readonly mode: "none";
+        };
+    };
+    readonly anime: {
+        readonly outline: {
+            readonly width: 0.2;
+        };
+        readonly shading: {
+            readonly softness: 0.3;
+            readonly type: "deepSmooth3";
+        };
+        readonly light: {
+            readonly direction: "frontRight";
+            readonly height: 40;
+            readonly shadows: "strong";
+        };
+        readonly tone: {
+            readonly mode: "neutral";
+        };
+    };
+};
+/** `outline.width` default depends on the style. */
+declare const RENDER_OUTLINE_WIDTH_DEFAULTS: Readonly<Record<RenderStyle, number>>;
+/** Built-in defaults for soft shading depth/tint/rim stay shared. */
+/**
+ * Shadow looks measured from the game's 256-pixel half-Lambert ramps
+ * (`u = dot * 0.5 + 0.5`: 0 is the shade end, 1 the lit end). A ramp's shape
+ * is a smoothstep edge over a span around its 50 % boundary:
+ *
+ * - `boundary` is the measured 50 % crossing in u;
+ * - `width` is the measured 10-90 % crossing width in u;
+ * - `span` is the shader span, `width / 0.61` (a smoothstep's 10-90 % width
+ *   is 0.61 of its span), clamped to 0.01..1;
+ * - `boundary` is the exception: the game's ramp has a black line and a mid
+ *   plateau that one edge cannot draw, so it keeps the 15-2 approximation (a
+ *   crisp thin band at 0.5 with the per-material reach halved);
+ * - `none` stays lit only (density forced to zero).
+ *
+ * The type sets the boundary and softness for every material; each material's
+ * authored shift and `shading.reach` still shift its boundary.
+ */
+interface RenderShadowTypeRule {
+    /** 50 % crossing in half-Lambert u (0 shade, 1 lit). */
+    boundary: number;
+    /** Measured 10-90 % crossing width in u. */
+    width: number;
+    /** Smoothstep edge span in u: `width / 0.61`, clamped to 0.01..1. */
+    span: number;
+    /** No shadow at all (density forced to zero). */
+    noShadow?: boolean;
+    /** Multiplier on the per-material reach shift (the boundary approximation). */
+    reachScale?: number;
+}
+declare const RENDER_SHADOW_TYPE_RULES: Readonly<Record<RenderShadowType, RenderShadowTypeRule>>;
+/** Cast-shadow strength per mode: 0 off, about 0.6 soft, 1 strong. */
+declare const RENDER_SHADOW_STRENGTHS: Readonly<Record<RenderShadowMode, number>>;
+/** One fixed PCF filter softness for the cast shadow map (in shadow-map texels). */
+declare const RENDER_SHADOW_RADIUS = 2;
+/** Fully resolved defaults for Soft (today's look). */
+declare const DEFAULT_RENDER_SETTINGS: ResolvedRenderSettings;
+/**
+ * Validate raw render settings. Unknown keys are ignored; a field of the wrong
+ * type or outside its range is dropped with one issue; every other valid field
+ * still applies. Top-level `null` / `undefined` is the empty settings.
+ */
+declare function validateRenderSettings(value: unknown): RenderSettingsValidation;
+/**
+ * Resolve validated/partial settings against the built-in defaults. Invalid
+ * fields are dropped silently here (use `validateRenderSettings` for issues).
+ */
+declare function resolveRenderSettings(settings?: RenderSettings | null | unknown): ResolvedRenderSettings;
+/**
+ * Deep-merge two render settings: every defined field of `overrides` replaces
+ * the same field of `base`; nested objects merge field by field. Neither input
+ * is mutated; `null`/`undefined` is the empty settings. Unknown/invalid fields
+ * are dropped (use `validateRenderSettings` for warning details).
+ */
+declare function mergeRender(base?: RenderSettings | null | unknown, overrides?: RenderSettings | null | unknown): RenderSettings;
+/**
+ * The authored render settings of an appearance document (or legacy resolved
+ * look): `body.manifest.render` in form B, `look.manifest.render` in forms R/S.
+ * A missing or invalid one yields `{}`; issues (if an array is passed) receive
+ * the dropped-field warnings. `document.render` is the host's effective
+ * settings, not authored, and is not read here.
+ */
+declare function authoredRender(document: unknown, issues?: RenderIssue[]): RenderSettings;
+/** Built-in elevation of every style's key light above the horizon, in degrees. */
+declare const LIGHT_ELEVATION_DEG = 40;
+/** Valid `light.height` range in degrees above the horizon. */
+declare const LIGHT_HEIGHT_MIN_DEG = 5;
+declare const LIGHT_HEIGHT_MAX_DEG = 85;
+/** Horizontal angle of each direction from front (+Z), positive to the right (+X). */
+declare const LIGHT_DIRECTION_ANGLES_DEG: Readonly<Record<RenderLightDirection, number>>;
+/** The key light radius: `|(1, 2, 2)|` = 3. */
+declare const LIGHT_RADIUS = 3;
+/** `frontRight` is exactly today's `(1, 2, 2)` position. */
+declare const FRONT_RIGHT_LIGHT_POSITION: readonly [1, 2, 2];
+/**
+ * The key light position for a direction: radius 3 at the requested elevation
+ * (default 40 degrees above the horizon) and the table's horizontal angle;
+ * `frontRight` at the default elevation is exactly today's `(1, 2, 2)`.
+ */
+declare function lightDirectionPosition(direction: RenderLightDirection, heightDegrees?: number): readonly [number, number, number];
+/** The mirrored direction on the other side of the front (used for the fill). */
+declare function oppositeLightDirection(direction: RenderLightDirection): RenderLightDirection;
+
+/**
  * The shared **view contract**: zoom/pan focus presets, the view transform
  * math every adapter implements, the pure auto-zoom selector and the
  * gesture helpers used by hosts (WebView stage).
@@ -393,6 +714,8 @@ declare const STAGE_LOCAL_EVENT_TYPE: {
     readonly SET_GARMENTS: "setGarments";
     /** Host blink switch: enables or disables the stage blink scheduler (0.6.0). */
     readonly SET_BLINK: "setBlink";
+    /** Host render settings: style, outline, shading, light and tone (0.7.0). */
+    readonly SET_RENDER: "setRender";
 };
 type StageLocalEventType = (typeof STAGE_LOCAL_EVENT_TYPE)[keyof typeof STAGE_LOCAL_EVENT_TYPE];
 /** `cognition.ActiveDyad` (one active Plutchik dyad). */
@@ -732,11 +1055,33 @@ interface SetBlinkEvent extends StageEventBase {
     type: "setBlink";
     payload: SetBlinkPayload;
 }
+/**
+ * The host render settings action (0.7.0): `{ render: RenderSettings | null }`.
+ * Latest wins, no remount; `null` (like `{}` or absent) means the built-in
+ * defaults (today's Soft look). The host merges authored settings with the
+ * user's choices and sends the result; the stage only applies.
+ */
+interface SetRenderPayload {
+    render: RenderSettings | null;
+}
+/** `setRender` (host, stage-local): apply render settings to the mounted adapter. */
+interface SetRenderEvent extends StageEventBase {
+    type: "setRender";
+    payload: SetRenderPayload;
+}
 /** Every event the stage reducer consumes or the stage emits toward the engine. */
-type StageEvent = AiExpressionUpdateEvent | AppearanceUpdateEvent | ExpressionSetEvent | EntityUtteranceEvent | EntityUtteranceEditEvent | SttSpeechEvent | TypingIndicatorEvent | AvatarRequestCapabilitiesEvent | AvatarRegisterEvent | AvatarPresenceRejectedEvent | SnapshotEvent | HostVisemeEvent | HostPlaybackEvent | ViewChangeEvent | SetGarmentsEvent | SetBlinkEvent;
+type StageEvent = AiExpressionUpdateEvent | AppearanceUpdateEvent | ExpressionSetEvent | EntityUtteranceEvent | EntityUtteranceEditEvent | SttSpeechEvent | TypingIndicatorEvent | AvatarRequestCapabilitiesEvent | AvatarRegisterEvent | AvatarPresenceRejectedEvent | SnapshotEvent | HostVisemeEvent | HostPlaybackEvent | ViewChangeEvent | SetGarmentsEvent | SetBlinkEvent | SetRenderEvent;
 type StageEventType = StageEvent["type"];
 /** All event type strings the stage understands (engine + stage-local). */
 declare const STAGE_EVENT_TYPES: readonly StageEventType[];
+/**
+ * Validate a `setRender` action payload: an object carrying `render`, which is
+ * `null` or a render-settings object. `null` means a malformed payload (the
+ * reducer warns `unhandled_event`); fields of the wrong type or outside range
+ * inside `render` are dropped and reported through `issues` (when given), and
+ * the rest applies.
+ */
+declare function parseSetRenderPayload(value: unknown, issues?: RenderIssue[]): SetRenderPayload | null;
 /** Validate a `setBlink` action payload: `{ enabled: boolean }`, else `null`. */
 declare function parseSetBlinkPayload(value: unknown): SetBlinkPayload | null;
 /**
@@ -916,7 +1261,7 @@ declare function compositeVisemesLast<TState>(hooks: MouthCompositeHooks<TState>
 /** `neutral` is the only key every appearance must implement (decision #4). */
 declare const NEUTRAL_EXPRESSION_KEY = "neutral";
 /** Warning codes surfaced through `state.warnings` (the host may log them). */
-type StageWarningCode = "unknown_expression_key" | "unknown_stance_key" | "malformed_expression_keys" | "malformed_stance_keys" | "foreign_entity" | "invalid_amplitude" | "unknown_viseme" | "unknown_view" | "invalid_view" | "unhandled_event";
+type StageWarningCode = "unknown_expression_key" | "unknown_stance_key" | "malformed_expression_keys" | "malformed_stance_keys" | "foreign_entity" | "invalid_amplitude" | "unknown_viseme" | "unknown_view" | "invalid_view" | "invalid_render" | "unhandled_event";
 /** One warning. `count` is intentionally absent: dedupe keeps replay idempotent. */
 interface StageWarning {
     code: StageWarningCode;
@@ -1031,4 +1376,4 @@ declare function reduceAll(state: AvatarStageState, events: readonly StageEvent[
  */
 declare function applySnapshot(state: AvatarStageState, snapshot: AvatarStateSnapshot | undefined | null, at: number | null): AvatarStageState;
 
-export { STAGE_EVENT_TYPES as $, type AvatarStageState as A, BRIDGE_ENVELOPE_VERSION as B, CANONICAL_VISEMES as C, type EffectiveSetEntry as D, ENGINE_EVENT_TYPE as E, type EngineEventType as F, type EntityUtteranceEditEvent as G, type EntityUtteranceEvent as H, type EnvelopeOptions as I, type ExpressionSetEvent as J, type ExpressionSetPayload as K, type ExpressionSetRef as L, type HostPlaybackEvent as M, type HostVisemeEvent as N, type InitialStateOptions as O, type MouthCompositeHooks as P, type MouthFrame as Q, type MouthWriteGuard as R, type SetBlinkPayload as S, NEUTRAL_EXPRESSION_KEY as T, type PresenceRejectedPayload as U, type Viseme as V, type PresenceSummary as W, type RegisterEntryPayload as X, type RegisterPayload as Y, type RequestCapabilitiesPayload as Z, type RmsOptions as _, type ViewPresets as a, reduceAll as a$, STAGE_LOCAL_EVENT_TYPE as a0, type SetBlinkEvent as a1, type SetGarmentsEvent as a2, type SnapshotEvent as a3, type StageAppearanceState as a4, type StageEventBase as a5, type StageEventType as a6, type StageExpressionState as a7, type StageLocalEventType as a8, type StageSpeakingState as a9, type ViewTransition as aA, VisemeOrderError as aB, type Vrm1VisemePreset as aC, applySnapshot as aD, clampViewPreset as aE, cloneViewPreset as aF, compositeVisemesLast as aG, createInitialState as aH, createMouthWriteGuard as aI, easeInOutCubic as aJ, envelopeFromLevels as aK, envelopeStep as aL, fitContentSize as aM, fromEngineEvent as aN, isStageEvent as aO, isStageEventType as aP, isViseme as aQ, lerpViewPreset as aR, normalizeViseme as aS, panViewBy as aT, parseKeyList as aU, parseSetBlinkPayload as aV, parseSetGarmentsPayload as aW, parseViewPreset as aX, parseViewPresets as aY, pinchView as aZ, reduce as a_, type StageState as aa, type StageViewState as ab, type StageVocabulary as ac, type StageWarningCode as ad, type SttSpeechEvent as ae, type TopEmotionEntry as af, type TypingIndicatorEvent as ag, type TypingIndicatorPayload as ah, type UtterancePayload as ai, VIEW_BODY_NAME as aj, VIEW_DEFAULTS as ak, VIEW_FACE_NAME as al, VIEW_HOLD_MS as am, VIEW_SCALE_LIMITS as an, VIEW_TRANSITION_MS as ao, VISEME_ALIASES as ap, VRM1_FALLBACK_OF_VISEME as aq, VRM1_PRESET_OF_VISEME as ar, VRM1_VISEME_PRESETS as as, type ViewApplyErrorCode as at, type ViewBox as au, type ViewChangeEvent as av, type ViewChangePayload as aw, type ViewFitKind as ax, type ViewPresetIssue as ay, type ViewPresetParseResult as az, type ViewTarget as b, resolveViewPresets as b0, resolveViewTarget as b1, rmsAmplitude as b2, sampleViewTransition as b3, screenToViewPoint as b4, selectAutoView as b5, setViewCurrent as b6, startViewTransition as b7, stepViewTransition as b8, toVrm1Preset as b9, viewFitKind as ba, viewFrameForAlign as bb, viewPointToScreen as bc, viewPresetsEqual as bd, viewTransitionProgress as be, viewsEqual as bf, type ViewApplyOptions as c, type ViewApplyResult as d, type ViewMetrics as e, type ViewPreset as f, type SetGarmentsPayload as g, type StageEvent as h, type ViewSource as i, type StageWarning as j, type AutoZoomOptions as k, type AvatarStateSnapshot as l, type ActiveDyad as m, type AiExpressionUpdateEvent as n, type AppearancePreview as o, type AppearanceUpdateEvent as p, type AppearanceUpdatePayload as q, type AutoZoomDecision as r, type AutoZoomInput as s, type AutoZoomReason as t, type AvatarPresenceRejectedEvent as u, type AvatarRegisterEvent as v, type AvatarRequestCapabilitiesEvent as w, type CharacterAppearanceSync as x, type CharacterExpressionPayload as y, type EffectiveSet as z };
+export { type MouthCompositeHooks as $, type AvatarStageState as A, BRIDGE_ENVELOPE_VERSION as B, CANONICAL_VISEMES as C, type CharacterExpressionPayload as D, DEFAULT_RENDER_SETTINGS as E, ENGINE_EVENT_TYPE as F, type EffectiveSet as G, type EffectiveSetEntry as H, type EngineEventType as I, type EntityUtteranceEditEvent as J, type EntityUtteranceEvent as K, type EnvelopeOptions as L, type ExpressionSetEvent as M, type ExpressionSetPayload as N, type ExpressionSetRef as O, FRONT_RIGHT_LIGHT_POSITION as P, type HostPlaybackEvent as Q, type ResolvedRenderSettings as R, type SetBlinkPayload as S, type HostVisemeEvent as T, type InitialStateOptions as U, type Viseme as V, LIGHT_DIRECTION_ANGLES_DEG as W, LIGHT_ELEVATION_DEG as X, LIGHT_HEIGHT_MAX_DEG as Y, LIGHT_HEIGHT_MIN_DEG as Z, LIGHT_RADIUS as _, type ViewPresets as a, VIEW_SCALE_LIMITS as a$, type MouthFrame as a0, type MouthWriteGuard as a1, NEUTRAL_EXPRESSION_KEY as a2, type PresenceRejectedPayload as a3, type PresenceSummary as a4, RENDER_DEFAULTS as a5, RENDER_LIGHT_DIRECTIONS as a6, RENDER_OUTLINE_COLOR_MODES as a7, RENDER_OUTLINE_WIDTH_DEFAULTS as a8, RENDER_SHADOW_MODES as a9, type ResolvedRenderToneSettings as aA, type RmsOptions as aB, STAGE_EVENT_TYPES as aC, STAGE_LOCAL_EVENT_TYPE as aD, type SetBlinkEvent as aE, type SetGarmentsEvent as aF, type SetRenderEvent as aG, type SnapshotEvent as aH, type StageAppearanceState as aI, type StageEventBase as aJ, type StageEventType as aK, type StageExpressionState as aL, type StageLocalEventType as aM, type StageSpeakingState as aN, type StageState as aO, type StageViewState as aP, type StageVocabulary as aQ, type StageWarningCode as aR, type SttSpeechEvent as aS, type TopEmotionEntry as aT, type TypingIndicatorEvent as aU, type TypingIndicatorPayload as aV, type UtterancePayload as aW, VIEW_BODY_NAME as aX, VIEW_DEFAULTS as aY, VIEW_FACE_NAME as aZ, VIEW_HOLD_MS as a_, RENDER_SHADOW_RADIUS as aa, RENDER_SHADOW_STRENGTHS as ab, RENDER_SHADOW_TYPES as ac, RENDER_SHADOW_TYPE_RULES as ad, RENDER_STYLES as ae, RENDER_STYLE_DEFAULTS as af, RENDER_TONE_MODES as ag, type RegisterEntryPayload as ah, type RegisterPayload as ai, type RenderIssue as aj, type RenderLightDirection as ak, type RenderLightSettings as al, type RenderOutlineColorMode as am, type RenderOutlineSettings as an, type RenderSettingsValidation as ao, type RenderShadingSettings as ap, type RenderShadowMode as aq, type RenderShadowType as ar, type RenderShadowTypeRule as as, type RenderStyle as at, type RenderToneMode as au, type RenderToneSettings as av, type RequestCapabilitiesPayload as aw, type ResolvedRenderLightSettings as ax, type ResolvedRenderOutlineSettings as ay, type ResolvedRenderShadingSettings as az, type SetRenderPayload as b, VIEW_TRANSITION_MS as b0, VISEME_ALIASES as b1, VRM1_FALLBACK_OF_VISEME as b2, VRM1_PRESET_OF_VISEME as b3, VRM1_VISEME_PRESETS as b4, type ViewApplyErrorCode as b5, type ViewBox as b6, type ViewChangeEvent as b7, type ViewChangePayload as b8, type ViewFitKind as b9, parseKeyList as bA, parseSetBlinkPayload as bB, parseSetGarmentsPayload as bC, parseSetRenderPayload as bD, parseViewPreset as bE, parseViewPresets as bF, pinchView as bG, reduce as bH, reduceAll as bI, resolveRenderSettings as bJ, resolveViewPresets as bK, resolveViewTarget as bL, rmsAmplitude as bM, sampleViewTransition as bN, screenToViewPoint as bO, selectAutoView as bP, setViewCurrent as bQ, startViewTransition as bR, stepViewTransition as bS, toVrm1Preset as bT, validateRenderSettings as bU, viewFitKind as bV, viewFrameForAlign as bW, viewPointToScreen as bX, viewPresetsEqual as bY, viewTransitionProgress as bZ, viewsEqual as b_, type ViewPresetIssue as ba, type ViewPresetParseResult as bb, type ViewTransition as bc, VisemeOrderError as bd, type Vrm1VisemePreset as be, applySnapshot as bf, authoredRender as bg, clampViewPreset as bh, cloneViewPreset as bi, compositeVisemesLast as bj, createInitialState as bk, createMouthWriteGuard as bl, easeInOutCubic as bm, envelopeFromLevels as bn, envelopeStep as bo, fitContentSize as bp, fromEngineEvent as bq, isStageEvent as br, isStageEventType as bs, isViseme as bt, lerpViewPreset as bu, lightDirectionPosition as bv, mergeRender as bw, normalizeViseme as bx, oppositeLightDirection as by, panViewBy as bz, type ViewTarget as c, type ViewApplyOptions as d, type ViewApplyResult as e, type ViewMetrics as f, type ViewPreset as g, type RenderSettings as h, type SetGarmentsPayload as i, type StageEvent as j, type ViewSource as k, type StageWarning as l, type AutoZoomOptions as m, type AvatarStateSnapshot as n, type ActiveDyad as o, type AiExpressionUpdateEvent as p, type AppearancePreview as q, type AppearanceUpdateEvent as r, type AppearanceUpdatePayload as s, type AutoZoomDecision as t, type AutoZoomInput as u, type AutoZoomReason as v, type AvatarPresenceRejectedEvent as w, type AvatarRegisterEvent as x, type AvatarRequestCapabilitiesEvent as y, type CharacterAppearanceSync as z };

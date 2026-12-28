@@ -23,6 +23,7 @@ import {
   stageTransitionAction,
   STAGE_MODES,
   isStageMode,
+  parseTextureQuality,
   type AppearanceManifest,
   type AvatarStageState,
   type AvatarStateSnapshot,
@@ -33,14 +34,19 @@ import {
   type StageMode,
   type StageModeResolution,
   type StageTransitionAction,
+  type TextureQuality,
 } from '@soulbitsai/avatar-stage';
 import {
   validateRiveManifest,
   type RiveManifestIssue,
   type RiveManifestValidation,
 } from '@soulbitsai/avatar-stage/adapters/rive';
+import {
+  sanitizeRenderMap,
+  type RenderByEntity,
+} from '../utils/avatarRenderUtils';
 
-/** AsyncStorage key holding `{ modeByEntity, avatarsOff, blinkEnabled }` (desktop-shared name). */
+/** AsyncStorage key holding `{ modeByEntity, avatarsOff, blinkEnabled, renderByEntity, textureQuality }` (desktop-shared name). */
 export const AVATAR_STAGE_STORAGE_KEY = 'hl.avatar.stagePrefs';
 
 /** Surfaces a stage may be hosted on, mirroring the dock contexts. */
@@ -66,6 +72,10 @@ export interface AvatarStagePreferences {
   avatarsOff: boolean;
   /** Global stage blink switch (phase 13-3); default on. */
   blinkEnabled: boolean;
+  /** Per character entity, per avatar key partial RenderSettings (phase 14-3). */
+  renderByEntity: RenderByEntity;
+  /** Device-wide texture quality for 3D (VRM) avatars (stage 0.8.0); default auto. */
+  textureQuality: TextureQuality;
 }
 
 /** The minimal storage surface the persistence helpers need (AsyncStorage-shaped). */
@@ -97,6 +107,8 @@ export async function loadAvatarPreferences(
     modeByEntity: {},
     avatarsOff: false,
     blinkEnabled: true,
+    renderByEntity: {},
+    textureQuality: parseTextureQuality(undefined).quality,
   };
   try {
     const raw = await storage.getItem(AVATAR_STAGE_STORAGE_KEY);
@@ -105,11 +117,15 @@ export async function loadAvatarPreferences(
       modeByEntity?: unknown;
       avatarsOff?: unknown;
       blinkEnabled?: unknown;
+      renderByEntity?: unknown;
+      textureQuality?: unknown;
     };
     return {
       modeByEntity: sanitizeModeMap(parsed?.modeByEntity),
       avatarsOff: parsed?.avatarsOff === true,
       blinkEnabled: parsed?.blinkEnabled !== false,
+      renderByEntity: sanitizeRenderMap(parsed?.renderByEntity),
+      textureQuality: parseTextureQuality(parsed?.textureQuality).quality,
     };
   } catch {
     return empty;
@@ -128,6 +144,8 @@ export async function persistAvatarPreferences(
         modeByEntity: sanitizeModeMap(preferences?.modeByEntity),
         avatarsOff: preferences?.avatarsOff === true,
         blinkEnabled: preferences?.blinkEnabled !== false,
+        renderByEntity: sanitizeRenderMap(preferences?.renderByEntity),
+        textureQuality: parseTextureQuality(preferences?.textureQuality).quality,
       }),
     );
   } catch {
@@ -212,8 +230,14 @@ export function capabilityFlagsForStageMode(mode: StageMode): readonly Capabilit
 }
 
 /** Re-exported so callers do not need a second import for the guard/registry. */
-export { CAPABILITY_FLAGS, STAGE_MODES, isStageMode };
-export type { ModeSwitcherState, StageMode, StageModeResolution, StageTransitionAction };
+export { CAPABILITY_FLAGS, STAGE_MODES, isStageMode, sanitizeRenderMap };
+export type {
+  ModeSwitcherState,
+  RenderByEntity,
+  StageMode,
+  StageModeResolution,
+  StageTransitionAction,
+};
 
 // ---------------------------------------------------------------------------
 // Engine state → stage seed

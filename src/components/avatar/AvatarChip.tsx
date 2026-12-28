@@ -7,7 +7,7 @@
  */
 
 import React from 'react';
-import { StyleSheet, TouchableOpacity } from 'react-native';
+import { StyleSheet, TouchableOpacity, View } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 
 import { useAppTheme } from '../../contexts/ThemeContext';
@@ -27,6 +27,11 @@ export interface AvatarChipProps {
   showCheck?: boolean;
   /** testID for the check icon (garment switch tests). */
   checkTestID?: string;
+  /**
+   * Secondary (legacy) testID on a non-interactive inner view. Presses bubble
+   * to the chip and the selected/disabled state mirrors on both nodes.
+   */
+  aliasTestID?: string;
 }
 
 export const AvatarChip: React.FC<AvatarChipProps> = ({
@@ -39,6 +44,7 @@ export const AvatarChip: React.FC<AvatarChipProps> = ({
   accessibilityLabel,
   showCheck = false,
   checkTestID,
+  aliasTestID,
 }) => {
   const { theme } = useAppTheme();
   const accent = theme?.colors.accent.primary;
@@ -49,6 +55,29 @@ export const AvatarChip: React.FC<AvatarChipProps> = ({
     : theme?.colors.border.default
       ? theme.colors.border.default + '66'
       : undefined;
+  const content = (
+    <>
+      {showCheck ? (
+        <Icon
+          name="check"
+          size={16}
+          color={accent ?? theme?.colors.text.primary}
+          testID={checkTestID}
+        />
+      ) : null}
+      <ThemedText
+        size={13}
+        numberOfLines={1}
+        style={{
+          color: selected
+            ? accent
+            : theme?.colors.text.secondary ?? theme?.colors.text.primary,
+        }}
+      >
+        {label}
+      </ThemedText>
+    </>
+  );
   return (
     <TouchableOpacity
       onPress={() => {
@@ -71,25 +100,19 @@ export const AvatarChip: React.FC<AvatarChipProps> = ({
         },
       ]}
     >
-      {showCheck ? (
-        <Icon
-          name="check"
-          size={16}
-          color={accent ?? theme?.colors.text.primary}
-          testID={checkTestID}
-        />
-      ) : null}
-      <ThemedText
-        size={13}
-        numberOfLines={1}
-        style={{
-          color: selected
-            ? accent
-            : theme?.colors.text.secondary ?? theme?.colors.text.primary,
-        }}
-      >
-        {label}
-      </ThemedText>
+      {aliasTestID ? (
+        <View
+          testID={aliasTestID}
+          accessible={false}
+          accessibilityState={{ selected, disabled }}
+          pointerEvents="none"
+          style={styles.alias}
+        >
+          {content}
+        </View>
+      ) : (
+        content
+      )}
     </TouchableOpacity>
   );
 };
@@ -106,6 +129,11 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     paddingHorizontal: 12,
     paddingVertical: 10,
+  },
+  alias: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
   },
 });
 

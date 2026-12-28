@@ -34,15 +34,25 @@ import { useSyncExternalStore } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   DEFAULT_STAGE_MODE,
+  DEFAULT_TEXTURE_QUALITY,
+  isTextureQuality,
+  validateRenderSettings,
   type AvatarStateSnapshot,
   type CharacterAppearanceSync,
   type CharacterExpressionPayload,
   type ExpressionSetPayload,
+  type RenderSettings,
   type SetGarmentsPayload,
   type StageEvent,
   type StageHandle,
   type StageMode,
+  type TextureQuality,
 } from '@soulbitsai/avatar-stage';
+import {
+  effectiveRenderSettings,
+  hasRenderSettings,
+  type RenderByEntity,
+} from '../utils/avatarRenderUtils';
 import {
   AVATAR_SURFACES,
   STAGE_STATUS,
@@ -80,6 +90,9 @@ export interface AvatarSpeakingFrame {
   t: number;
 }
 
+/** Where a live stage handle lives: the chat stage or the screen preview. */
+export type StageHandleScope = 'main' | 'preview';
+
 /** The engine-composed reveal note carried on `APPEARANCE_UPDATE.note`. */
 export interface AvatarRevealNote {
   key: string;
@@ -108,6 +121,12 @@ export interface AvatarStageState {
   avatarsOff: boolean;
   /** Global blink switch applied to every mounted stage (default on). */
   blinkEnabled: boolean;
+  /** Per character entity + avatar key render overrides (phase 14-3). */
+  renderByEntity: RenderByEntity;
+  /** Authored render settings of the mounted avatar per entity + key (runtime only). */
+  authoredRenderByEntity: RenderByEntity;
+  /** Device-wide texture quality for 3D (VRM) avatars (stage 0.8.0). */
+  textureQuality: TextureQuality;
   /** Mode the entity was in before the current one (ESC / "back to previous"). */
   previousModeByEntity: Record<string, StageMode>;
   /** Normalised `GET /api/avatar/entities/:id/state` snapshots. */
@@ -138,6 +157,9 @@ const INITIAL_STATE: AvatarStageState = {
   modeByEntity: {},
   avatarsOff: false,
   blinkEnabled: true,
+  renderByEntity: {},
+  authoredRenderByEntity: {},
+  textureQuality: DEFAULT_TEXTURE_QUALITY,
   previousModeByEntity: {},
   snapshotCache: {},
   activeAppearanceByEntity: {},
@@ -155,6 +177,8 @@ const listeners = new Set<() => void>();
 
 /** Live stage handles, per entity. Module-level so a dispatch never re-renders. */
 const handlesByEntity = new Map<string, StageHandle>();
+/** Live preview stage handles (the appearances screen preview), per entity. */
+const previewHandlesByEntity = new Map<string, StageHandle>();
 /** Events dispatched while a stage is hydrating, per entity (bounded). */
 const pendingEventsByEntity = new Map<string, StageEvent[]>();
 /** In-flight `GET …/state` requests, per entity (coalescing, not state). */
@@ -197,6 +221,8 @@ export function hydrateAvatarStageStore(): Promise<void> {
       modeByEntity: prefs.modeByEntity,
       avatarsOff: prefs.avatarsOff,
       blinkEnabled: prefs.blinkEnabled,
+      renderByEntity: prefs.renderByEntity,
+      textureQuality: prefs.textureQuality,
       hydrated: true,
     });
   })();
@@ -211,7 +237,10 @@ export function resetAvatarStageStore(options: {
   storage?: AvatarPreferenceStorage;
   hydrate?: boolean;
 } = {}): Promise<void> | void {
-  for (const handle of handlesByEntity.values()) {
+  for (const handle of [
+    ...handlesByEntity.values(),
+    ...previewHandlesByEntity.values(),
+  ]) {
     try {
       handle.destroy();
     } catch {
@@ -219,6 +248,7 @@ export function resetAvatarStageStore(options: {
     }
   }
   handlesByEntity.clear();
+  previewHandlesByEntity.clear();
   pendingEventsByEntity.clear();
   inFlightAvatarState.clear();
   state = INITIAL_STATE;
@@ -269,6 +299,8 @@ export const avatarStageActions = {
         modeByEntity,
         avatarsOff: state.avatarsOff,
         blinkEnabled: state.blinkEnabled,
+        renderByEntity: state.renderByEntity,
+        textureQuality: state.textureQuality,
       },
       preferenceStorage,
     );
@@ -288,6 +320,8 @@ export const avatarStageActions = {
         modeByEntity: state.modeByEntity,
         avatarsOff,
         blinkEnabled: state.blinkEnabled,
+        renderByEntity: state.renderByEntity,
+        textureQuality: state.textureQuality,
       },
       preferenceStorage,
     );
@@ -308,6 +342,8 @@ export const avatarStageActions = {
         modeByEntity: state.modeByEntity,
         avatarsOff: state.avatarsOff,
         blinkEnabled,
+        renderByEntity: state.renderByEntity,
+        textureQuality: state.textureQuality,
       },
       preferenceStorage,
     );
@@ -316,9 +352,153 @@ export const avatarStageActions = {
       type: 'setBlink',
       payload: { enabled: blinkEnabled },
     };
-    for (const entityId of Array.from(handlesByEntity.keys())) {
-      avatarStageActions.dispatchStageEvent(entityId, event);
+    for (const handle of [
+      ...handlesByEntity.values(),
+      ...previewHandlesByEntity.values(),
+    ]) {
+      try {
+        handle.dispatch(event);
+      } catch {
+        /* a destroyed handle must not break the broadcast */
+      }
     }
+  },
+
+  /**
+   * Set the device-wide texture quality for 3D (VRM) avatars (stage 0.8.0).
+   * Persists at once; live stages observe this state and re-seed their mounted
+   * document (it must be known before textures decode; there is no stage
+   * action for it). Rive and sheet avatars are untouched.
+   */
+  setTextureQuality(value: TextureQuality): boolean {
+    if (!isTextureQuality(value)) return false;
+    const textureQuality = value;
+    setState({ textureQuality });
+    void persistAvatarPreferences(
+      {
+        modeByEntity: state.modeByEntity,
+        avatarsOff: state.avatarsOff,
+        blinkEnabled: state.blinkEnabled,
+        renderByEntity: state.renderByEntity,
+        textureQuality,
+      },
+      preferenceStorage,
+    );
+    return true;
+  },
+
+  /**
+   * Store one avatar's render overrides and push the effective settings to the
+   * character's live stages (phase 14-3). An empty/null override set clears
+   * this avatar's changes (the avatar's own authored settings apply again).
+   *
+   * The persisted shape is `renderByEntity[entityId][avatarKey]`; the stage
+   * receives `setRender` with `mergeRender(authored, overrides)` (or `null`
+   * when both are empty, restoring Soft). No remount.
+   */
+  setRenderOverrides(
+    entityId: string,
+    avatarKey: string,
+    overrides: RenderSettings | null | undefined,
+    authored?: RenderSettings | null,
+  ): boolean {
+    if (typeof entityId !== 'string' || entityId.trim() === '') return false;
+    if (typeof avatarKey !== 'string' || avatarKey.trim() === '') return false;
+    const cleaned = validateRenderSettings(overrides ?? null).settings;
+    const nextEntity: Record<string, RenderSettings> = {
+      ...(state.renderByEntity[entityId] ?? {}),
+    };
+    if (Object.keys(cleaned).length > 0) nextEntity[avatarKey] = cleaned;
+    else delete nextEntity[avatarKey];
+    const renderByEntity: RenderByEntity = { ...state.renderByEntity };
+    if (Object.keys(nextEntity).length > 0) renderByEntity[entityId] = nextEntity;
+    else delete renderByEntity[entityId];
+    setState({ renderByEntity });
+    void persistAvatarPreferences(
+      {
+        modeByEntity: state.modeByEntity,
+        avatarsOff: state.avatarsOff,
+        blinkEnabled: state.blinkEnabled,
+        renderByEntity,
+        textureQuality: state.textureQuality,
+      },
+      preferenceStorage,
+    );
+    const authoredSettings =
+      authored !== undefined && authored !== null
+        ? authored
+        : state.authoredRenderByEntity[entityId]?.[avatarKey] ?? {};
+    const effective = effectiveRenderSettings(authoredSettings, cleaned);
+    const event: StageEvent = {
+      type: 'setRender',
+      payload: { render: hasRenderSettings(effective) ? effective : null },
+    };
+    // Main handle (or the bounded hydration queue), then the preview handle.
+    avatarStageActions.dispatchStageEvent(entityId, event);
+    const previewHandle = previewHandlesByEntity.get(entityId);
+    if (previewHandle) {
+      try {
+        previewHandle.dispatch(event);
+      } catch {
+        previewHandlesByEntity.delete(entityId);
+      }
+    }
+    return true;
+  },
+
+  /** Clear one avatar's stored changes (same as an empty override set). */
+  clearRenderOverrides(entityId: string, avatarKey: string): boolean {
+    return avatarStageActions.setRenderOverrides(entityId, avatarKey, null);
+  },
+
+  /** The stored override set for one entity + avatar key (`{}` when none). */
+  renderOverridesFor(entityId: string, avatarKey: string): RenderSettings {
+    if (typeof entityId !== 'string' || typeof avatarKey !== 'string') return {};
+    return state.renderByEntity[entityId]?.[avatarKey] ?? {};
+  },
+
+  /** Remember the authored settings of the avatar a stage mounted (runtime). */
+  rememberAuthoredRender(
+    entityId: string,
+    avatarKey: string,
+    authored: RenderSettings | null | undefined,
+  ): void {
+    if (typeof entityId !== 'string' || entityId.trim() === '') return;
+    if (typeof avatarKey !== 'string' || avatarKey.trim() === '') return;
+    const cleaned = validateRenderSettings(authored ?? null).settings;
+    const previous = state.authoredRenderByEntity[entityId]?.[avatarKey] ?? {};
+    if (JSON.stringify(previous) === JSON.stringify(cleaned)) return;
+    const nextEntity: Record<string, RenderSettings> = {
+      ...(state.authoredRenderByEntity[entityId] ?? {}),
+    };
+    if (Object.keys(cleaned).length > 0) nextEntity[avatarKey] = cleaned;
+    else delete nextEntity[avatarKey];
+    const authoredRenderByEntity: RenderByEntity = {
+      ...state.authoredRenderByEntity,
+    };
+    if (Object.keys(nextEntity).length > 0) {
+      authoredRenderByEntity[entityId] = nextEntity;
+    } else {
+      delete authoredRenderByEntity[entityId];
+    }
+    setState({ authoredRenderByEntity });
+  },
+
+  /** Effective settings = authored (cached or passed) + stored overrides. */
+  effectiveRenderFor(
+    entityId: string,
+    avatarKey: string,
+    authored?: RenderSettings | null,
+  ): RenderSettings {
+    if (typeof entityId !== 'string' || typeof avatarKey !== 'string') return {};
+    const base =
+      authored !== undefined && authored !== null
+        ? authored
+        : state.authoredRenderByEntity[entityId]?.[avatarKey] ?? {};
+    return effectiveRenderSettings(
+      base,
+      state.renderByEntity[entityId]?.[avatarKey] ?? {},
+    );
   },
 
   /**
@@ -578,10 +758,20 @@ export const avatarStageActions = {
   },
 
   // ── stage handle registry + dispatch seam ────────────────────────────
-  /** Register the live stage handle, flushing events queued while hydrating. */
-  registerStageHandle(entityId: string, handle: StageHandle): void {
+  /**
+   * Register the live stage handle, flushing events queued while hydrating.
+   * `scope` is `main` for the chat stage and `preview` for the appearances
+   * screen preview, so opening the preview never evicts the chat handle.
+   */
+  registerStageHandle(
+    entityId: string,
+    handle: StageHandle,
+    scope: StageHandleScope = 'main',
+  ): void {
     if (!handle || typeof handle.dispatch !== 'function') return;
-    handlesByEntity.set(entityId, handle);
+    const map = scope === 'preview' ? previewHandlesByEntity : handlesByEntity;
+    map.set(entityId, handle);
+    if (scope !== 'main') return;
     const queued = pendingEventsByEntity.get(entityId);
     if (queued && queued.length > 0) {
       pendingEventsByEntity.delete(entityId);
@@ -599,16 +789,21 @@ export const avatarStageActions = {
    * Unregister a handle (teardown). Only removes it when it is still the
    * registered one, so a late teardown cannot evict its replacement.
    */
-  unregisterStageHandle(entityId: string, handle?: StageHandle): void {
-    const current = handlesByEntity.get(entityId);
+  unregisterStageHandle(
+    entityId: string,
+    handle?: StageHandle,
+    scope: StageHandleScope = 'main',
+  ): void {
+    const map = scope === 'preview' ? previewHandlesByEntity : handlesByEntity;
+    const current = map.get(entityId);
     if (!handle || current === handle) {
-      handlesByEntity.delete(entityId);
-      pendingEventsByEntity.delete(entityId);
+      map.delete(entityId);
+      if (scope === 'main') pendingEventsByEntity.delete(entityId);
     }
   },
 
   /**
-   * Forward a garment switch to the live stage only when the switched binding
+   * Forward a garment switch to the live stages only when the switched binding
    * is the one mounted there. A missing handle (chat-only / not mounted) or a
    * different active binding is a no-op.
    */
@@ -618,29 +813,38 @@ export const avatarStageActions = {
     const appearanceId =
       typeof action.appearance_id === 'string' ? action.appearance_id.trim() : '';
     if (appearanceId === '') return false;
-    const handle = handlesByEntity.get(entityId);
-    if (!handle) return false;
+    const handles = [
+      handlesByEntity.get(entityId),
+      previewHandlesByEntity.get(entityId),
+    ].filter((handle): handle is StageHandle => Boolean(handle));
+    if (handles.length === 0) return false;
     const active = state.activeAppearanceByEntity[entityId];
     if (active && active.id !== appearanceId) return false;
-    try {
-      const snapshot = handle.snapshot?.() as
-        | { appearance?: { bindingId?: string | null } }
-        | undefined;
-      const mountedBinding = snapshot?.appearance?.bindingId;
-      if (
-        typeof mountedBinding === 'string' &&
-        mountedBinding !== '' &&
-        mountedBinding !== appearanceId
-      ) {
-        return false;
+    let sent = false;
+    for (const handle of handles) {
+      try {
+        const snapshot = handle.snapshot?.() as
+          | { appearance?: { bindingId?: string | null } }
+          | undefined;
+        const mountedBinding = snapshot?.appearance?.bindingId;
+        if (
+          typeof mountedBinding === 'string' &&
+          mountedBinding !== '' &&
+          mountedBinding !== appearanceId
+        ) {
+          continue;
+        }
+      } catch {
+        /* readback is diagnostic; the cached active binding already decided */
       }
-    } catch {
-      /* readback is diagnostic; the cached active binding already decided */
+      try {
+        handle.dispatch({ type: 'setGarments', payload: action });
+        sent = true;
+      } catch {
+        /* a destroyed handle must not break the loop */
+      }
     }
-    return avatarStageActions.dispatchStageEvent(entityId, {
-      type: 'setGarments',
-      payload: action,
-    });
+    return sent;
   },
 
   /**
@@ -675,13 +879,22 @@ export const avatarStageActions = {
   },
 
   /** Is a live stage handle registered for this entity? */
-  hasStageHandle(entityId: string): boolean {
-    return handlesByEntity.has(entityId);
+  hasStageHandle(entityId: string, scope: StageHandleScope = 'main'): boolean {
+    return (scope === 'preview' ? previewHandlesByEntity : handlesByEntity).has(
+      entityId,
+    );
   },
 
   /** Read the registered handle without exposing the map. */
-  getStageHandle(entityId: string): StageHandle | null {
-    return handlesByEntity.get(entityId) ?? null;
+  getStageHandle(
+    entityId: string,
+    scope: StageHandleScope = 'main',
+  ): StageHandle | null {
+    return (
+      (scope === 'preview' ? previewHandlesByEntity : handlesByEntity).get(
+        entityId,
+      ) ?? null
+    );
   },
 
   /** Pending (queued) event count for an entity — tests + diagnostics. */

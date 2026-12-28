@@ -38,20 +38,30 @@ import { WebView as RNWebView, type WebViewMessageEvent } from 'react-native-web
 import * as RNFS from 'react-native-fs';
 import Config from 'react-native-config';
 import { useTranslation } from 'react-i18next';
-import type {
-  AppearanceDocument,
-  AvatarStageState,
-  StageEvent,
-  StageHandle,
-  StageMode,
+import {
+  authoredRender,
+  type AppearanceDocument,
+  type AvatarStageState,
+  type StageEvent,
+  type StageHandle,
+  type StageMode,
 } from '@soulbitsai/avatar-stage';
 
+import { useAppTheme } from '../../contexts/ThemeContext';
 import {
   avatarStageActions,
   useAvatarStageStore,
   STAGE_STATUS,
   type StageStatus,
 } from '../../store/avatarStageStore';
+import {
+  documentWithStageSettings,
+  documentWithTextureQuality,
+  effectiveRenderSettings,
+  hasRenderSettings,
+  isVrmAppearanceDocument,
+  renderAvatarKeyFromDocument,
+} from '../../utils/avatarRenderUtils';
 import { appearanceCountOf, absoluteAvatarUrl } from '../../store/avatarStageUtils';
 import {
   dispatchStageEventWithStanceReseed,
@@ -67,6 +77,11 @@ import {
   logStageConsole,
   stageConsoleEnabled,
 } from '../../services/avatar/stageConsole';
+import {
+  isStageHostFrame,
+  parseStageHostFrame,
+  TEXTURE_MEMORY_EXHAUSTED_CODE,
+} from '../../services/avatar/stageHostEvents';
 import { isLipSyncDriving, registerLipSyncStage } from '../../services/avatar/lipSyncApp';
 import { isWatermarkedManifest } from '../../utils/avatarRiveWatermark';
 import { WatermarkBadge } from './WatermarkBadge';
@@ -209,6 +224,59 @@ export function mountedLookLabelEnabled(): boolean {
   );
 }
 
+/** How long the subtle "texture quality lowered" notice stays on screen. */
+export const TEXTURE_QUALITY_NOTICE_MS = 4_000;
+
+/** Avatar keys whose lowered-texture notice was already shown this run. */
+const textureQualityNoticeShownForRun = new Set<string>();
+
+/** Test seam: forget the per-run notices shown (never called by app code). */
+export function resetTextureQualityNoticesForTests(): void {
+  textureQualityNoticeShownForRun.clear();
+}
+
+function textureNoticeAvatarKey(
+  document: AppearanceDocument | null,
+  entityId: string,
+): string {
+  const key = document ? renderAvatarKeyFromDocument(document) : '';
+  if (key !== '') return key;
+  const appearanceId = document?.appearance_id;
+  if (typeof appearanceId === 'string' && appearanceId.trim() !== '') {
+    return appearanceId.trim();
+  }
+  return entityId;
+}
+
+/**
+ * Prepare one appearance document for the stage: effective render settings
+ * (authored defaults + stored overrides) and, for a VRM document, the
+ * device-wide texture quality. Rive and sheet documents are not given a
+ * textureQuality. Also refreshes the runtime authored-settings cache.
+ */
+function buildStageDocumentForEntity(
+  entityId: string,
+  document: AppearanceDocument,
+): AppearanceDocument {
+  const avatarKey = renderAvatarKeyFromDocument(document);
+  const authored = authoredRender(document);
+  if (avatarKey !== '') {
+    avatarStageActions.rememberAuthoredRender(entityId, avatarKey, authored);
+  }
+  const effective =
+    avatarKey !== ''
+      ? effectiveRenderSettings(
+          authored,
+          avatarStageActions.renderOverridesFor(entityId, avatarKey),
+        )
+      : {};
+  return documentWithStageSettings(
+    document,
+    effective,
+    avatarStageActions.getState().textureQuality,
+  );
+}
+
 export interface AvatarStageWebViewProps {
   /** The entity whose avatar is rendered. */
   entityId: string;
@@ -222,6 +290,11 @@ export interface AvatarStageWebViewProps {
   backgrounded?: boolean;
   /** Cross-fade budget handed to the stage core (phone class = 200 ms). */
   transitionMs?: number;
+  /**
+   * The appearances-screen preview: mounts regardless of the chat stage mode
+   * and registers a preview handle (so the chat stage handle stays intact).
+   */
+  preview?: boolean;
   style?: ViewStyle;
   testID?: string;
 }
@@ -236,20 +309,24 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
   posterUrl = null,
   backgrounded = false,
   transitionMs = 200,
+  preview = false,
   style,
   testID = 'avatar-stage-webview',
 }) => {
   const { t } = useTranslation('avatar');
+  const { theme } = useAppTheme();
   const avatarsOff = useAvatarStageStore(state => state.avatarsOff);
   const snapshot = useAvatarStageStore(state => state.snapshotCache[entityId]);
+  const textureQuality = useAvatarStageStore(state => state.textureQuality);
   const appearanceCount = appearanceCountOf(snapshot);
 
-  const allowed =
-    !!entityId &&
-    surface === 'chat' &&
-    !avatarsOff &&
-    appearanceCount > 0 &&
-    (mode === 'side-by-side' || mode === 'fullscreen');
+  const allowed = preview
+    ? !!entityId
+    : !!entityId &&
+      surface === 'chat' &&
+      !avatarsOff &&
+      appearanceCount > 0 &&
+      (mode === 'side-by-side' || mode === 'fullscreen');
 
   const webviewRef = React.useRef<any>(null);
   const bridgeRef = React.useRef<StageBridge | null>(null);
@@ -273,6 +350,35 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
   const [appActive, setAppActive] = React.useState(!backgrounded);
   /** Retry/failure entry point owned by the active mount effect (load errors). */
   const failAttemptRef = React.useRef<((reason: string) => void) | null>(null);
+  /** Cancel the mount watchdog/retry (texture_memory_exhausted is terminal). */
+  const cancelMountRef = React.useRef<(() => void) | null>(null);
+  /** Raw appearance document currently mounted (for live texture-quality re-seeds). */
+  const rawDocumentRef = React.useRef<AppearanceDocument | null>(null);
+  /** Latest store texture quality, for notch-free change detection. */
+  const textureQualityRef = React.useRef(textureQuality);
+  /** Subtle "texture quality lowered" notice state + auto-dismiss timer. */
+  const [textureNoticeVisible, setTextureNoticeVisible] = React.useState(false);
+  const textureNoticeTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** Stage area message when even the 256 px floor runs out of memory. */
+  const [textureExhausted, setTextureExhausted] = React.useState(false);
+  const textureExhaustedRef = React.useRef(false);
+
+  const clearTextureNoticeTimer = React.useCallback(() => {
+    if (textureNoticeTimerRef.current !== null) {
+      clearTimeout(textureNoticeTimerRef.current);
+      textureNoticeTimerRef.current = null;
+    }
+  }, []);
+
+  React.useEffect(
+    () => () => {
+      if (textureNoticeTimerRef.current !== null) {
+        clearTimeout(textureNoticeTimerRef.current);
+        textureNoticeTimerRef.current = null;
+      }
+    },
+    [],
+  );
 
   // ── AppState: background tears the stage down (step 6) ──────────────────
   React.useEffect(() => {
@@ -291,6 +397,11 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
 
   // ── Seed (snapshot + manifest) before the first paint ───────────────────
   React.useEffect(() => {
+    rawDocumentRef.current = null;
+    textureExhaustedRef.current = false;
+    setTextureExhausted(false);
+    clearTextureNoticeTimer();
+    setTextureNoticeVisible(false);
     if (!allowed || !appActive) {
       setSeed(null);
       setMountError(null);
@@ -310,20 +421,29 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
         avatarStageActions.setEntityAvatarState(entityId, loaded.snapshot);
         if (!loaded.document) {
           // Nothing to render: a valid answer (no appearance), not an error.
+          rawDocumentRef.current = null;
           setMountedLookId(null);
           mountedLookIdRef.current = null;
           setStatus(STAGE_STATUS.IDLE);
           avatarStageActions.setStageStatus(STAGE_STATUS.IDLE, null);
           return;
         }
+        rawDocumentRef.current = loaded.document;
         mountedLookIdRef.current = loaded.mountedLookId;
         mountedStanceRef.current = loaded.document.stance ?? snapshotStanceKey(loaded.snapshot);
         setMountedLookId(loaded.mountedLookId);
+        // Seed the effective render settings (`document.render`, stage 0.7.0)
+        // and, for a 3D document, the device-wide texture quality
+        // (`document.textureQuality`, stage 0.8.0).
+        const seeded: AvatarStageSeed = {
+          ...loaded,
+          document: buildStageDocumentForEntity(entityId, loaded.document),
+        };
         log.info(
           `stage seed for ${entityId}: appearance ${loaded.appearanceId ?? '-'} ` +
             `stance "${loaded.document.stance || 'default'}" look ${loaded.mountedLookId ?? '-'}`,
         );
-        setSeed(loaded);
+        setSeed(seeded);
       })
       .catch(error => {
         if (cancelled) return;
@@ -337,7 +457,7 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [allowed, appActive, entityId]);
+  }, [allowed, appActive, entityId, clearTextureNoticeTimer]);
 
   // ── Bridge + handle registry + teardown ────────────────────────────────
   React.useEffect(() => {
@@ -373,7 +493,7 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
      * visible failure state. Never retries without a limit.
      */
     const scheduleRetryOrFail = (reason: string) => {
-      if (cancelled || handleRef.current) return;
+      if (cancelled || handleRef.current || textureExhaustedRef.current) return;
       clearMountTimers();
       const failedAttempt = mountAttempt + 1;
       if (failedAttempt < MAX_MOUNT_ATTEMPTS) {
@@ -401,6 +521,13 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
       avatarStageActions.setStageStatus(STAGE_STATUS.ERROR, reason);
     };
     failAttemptRef.current = scheduleRetryOrFail;
+    const cancelMount = () => {
+      clearMountTimers();
+      if (failAttemptRef.current === scheduleRetryOrFail) {
+        failAttemptRef.current = null;
+      }
+    };
+    cancelMountRef.current = cancelMount;
 
     const bridge = createStageBridge({
       post: encoded => {
@@ -412,6 +539,8 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
         failAttemptRef.current = null;
         if (stageConsoleEnabled()) logStageConsole('info', `stage ready for ${entityId}`);
         reseedFailureRef.current = false;
+        textureExhaustedRef.current = false;
+        setTextureExhausted(false);
         setMountError(null);
         setStatus(STAGE_STATUS.READY);
         avatarStageActions.setStageStatus(STAGE_STATUS.READY, null);
@@ -431,13 +560,18 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
                   },
                   fetchDocument: fetchStageStanceDocument,
                   loadAppearance: document => {
-                    const script = buildStageLoadAppearanceScript(document);
+                    // Every re-seed (stance, appearance, texture quality) carries
+                    // the current render settings and, for VRM, texture quality.
+                    rawDocumentRef.current = document;
+                    const prepared = buildStageDocumentForEntity(entityId, document);
+                    const script = buildStageLoadAppearanceScript(prepared);
                     webviewRef.current?.injectJavaScript(script);
                   },
                   sendEvent: nextEvent => {
                     bridge.sendEvent(nextEvent);
                   },
                   onResolved: plan => {
+                    rawDocumentRef.current = plan.document;
                     mountedStanceRef.current = plan.stance;
                     if (plan.reseed && plan.lookId) {
                       mountedLookIdRef.current = plan.lookId;
@@ -449,6 +583,7 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
                     }
                   },
                   onAppearanceResolved: plan => {
+                    rawDocumentRef.current = plan.document;
                     mountedAppearanceIdRef.current = plan.appearanceId;
                     mountedLookIdRef.current = plan.lookId;
                     setMountedLookId(plan.lookId);
@@ -473,13 +608,45 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
           },
         };
         handleRef.current = handle;
-        avatarStageActions.registerStageHandle(entityId, handle);
+        const scope = preview ? 'preview' : 'main';
+        avatarStageActions.registerStageHandle(entityId, handle, scope);
         // The global blink switch applies to every mounted stage (13-3):
         // send the current value once ready, without re-seeding the document.
         bridge.sendEvent({
           type: 'setBlink',
           payload: { enabled: avatarStageActions.getState().blinkEnabled },
         });
+        // setBlink and setRender share the appearance channel (latest wins):
+        // deliver the blink value before queuing the render settings.
+        bridge.flush({ force: true });
+        // Latest effective render settings (covers changes made during
+        // hydration; the mount seed already carried the settings at load).
+        const mountedRenderKey = seed.document
+          ? renderAvatarKeyFromDocument(seed.document)
+          : '';
+        if (mountedRenderKey !== '') {
+          const effectiveRender = avatarStageActions.effectiveRenderFor(
+            entityId,
+            mountedRenderKey,
+          );
+          bridge.sendEvent({
+            type: 'setRender',
+            payload: {
+              render: hasRenderSettings(effectiveRender) ? effectiveRender : null,
+            },
+          });
+        }
+        // Texture quality changed while hydrating: the stage loaded the mount
+        // document, so re-seed it once now that it is ready (stage 0.8.0 has
+        // no live action for textureQuality).
+        const rawDocument = rawDocumentRef.current;
+        if (rawDocument && isVrmAppearanceDocument(rawDocument)) {
+          const mountedQuality = seed.document?.textureQuality ?? 'auto';
+          if (avatarStageActions.getState().textureQuality !== mountedQuality) {
+            const prepared = buildStageDocumentForEntity(entityId, rawDocument);
+            webviewRef.current?.injectJavaScript(buildStageLoadAppearanceScript(prepared));
+          }
+        }
         // Lip sync (5-3) joins only now: dispatching 30 Hz frames during
         // hydration would crowd the bounded pending-event queue. Registering
         // also seeds an already-open speaking window.
@@ -512,6 +679,7 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
     return () => {
       cancelled = true;
       reseedFailureRef.current = false;
+      if (cancelMountRef.current === cancelMount) cancelMountRef.current = null;
       if (failAttemptRef.current === scheduleRetryOrFail) failAttemptRef.current = null;
       clearMountTimers();
       if (lipSyncUnregisterRef.current) {
@@ -519,7 +687,11 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
         lipSyncUnregisterRef.current = null;
       }
       if (handleRef.current) {
-        avatarStageActions.unregisterStageHandle(entityId, handleRef.current);
+        avatarStageActions.unregisterStageHandle(
+          entityId,
+          handleRef.current,
+          preview ? 'preview' : 'main',
+        );
         handleRef.current = null;
       }
       bridge.dispose();
@@ -528,10 +700,62 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
       avatarStageActions.clearEntitySpeaking(entityId);
       avatarStageActions.setStageStatus(STAGE_STATUS.IDLE, null);
     };
-  }, [seed, entityId, mountAttempt]);
+  }, [seed, entityId, mountAttempt, preview]);
+
+  // ── Device-wide texture quality: re-seed live 3D stage on change ───────
+  React.useEffect(() => {
+    if (textureQualityRef.current === textureQuality) return;
+    textureQualityRef.current = textureQuality;
+    const rawDocument = rawDocumentRef.current;
+    if (!rawDocument || !isVrmAppearanceDocument(rawDocument)) return;
+    if (!handleRef.current || !webviewRef.current) return;
+    const prepared = buildStageDocumentForEntity(entityId, rawDocument);
+    const script = buildStageLoadAppearanceScript(prepared);
+    webviewRef.current.injectJavaScript(script);
+  }, [textureQuality, entityId]);
 
   const handleMessage = React.useCallback((event: WebViewMessageEvent) => {
     const raw = event?.nativeEvent?.data;
+    // Stage 0.8.0 host events/errors travel as private marker frames outside
+    // the shared bridge codec (see stageHostEvents.ts).
+    if (isStageHostFrame(raw)) {
+      const frame = parseStageHostFrame(raw);
+      if (!frame) return;
+      if (frame.entityId !== null && frame.entityId !== entityId) return;
+      if (frame.kind === 'event') {
+        if (frame.event.payload.shrunk > 0) {
+          if (textureExhaustedRef.current) {
+            textureExhaustedRef.current = false;
+            setTextureExhausted(false);
+          }
+          const avatarKey = textureNoticeAvatarKey(rawDocumentRef.current, entityId);
+          if (!textureQualityNoticeShownForRun.has(avatarKey)) {
+            textureQualityNoticeShownForRun.add(avatarKey);
+            setTextureNoticeVisible(true);
+            clearTextureNoticeTimer();
+            textureNoticeTimerRef.current = setTimeout(() => {
+              textureNoticeTimerRef.current = null;
+              setTextureNoticeVisible(false);
+            }, TEXTURE_QUALITY_NOTICE_MS);
+          }
+        }
+        return;
+      }
+      if (frame.code === TEXTURE_MEMORY_EXHAUSTED_CODE) {
+        clearTextureNoticeTimer();
+        setTextureNoticeVisible(false);
+        textureExhaustedRef.current = true;
+        setTextureExhausted(true);
+        cancelMountRef.current?.();
+        setMountError(null);
+        setStatus(STAGE_STATUS.ERROR);
+        avatarStageActions.setStageStatus(STAGE_STATUS.ERROR, frame.code);
+        log.warn(`stage texture memory exhausted for ${entityId}: ${frame.message}`);
+        return;
+      }
+      log.warn(`stage error for ${entityId} (${frame.code}): ${frame.message}`);
+      return;
+    }
     // Live re-seed outcomes come from the page hooks: a failure surfaces the
     // unavailable state directly (retrying would re-create the stage from the
     // old seed), and a later success clears only that re-seed failure state.
@@ -561,6 +785,16 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
         }
         if (frame && frame.type === 'avatar-stage/reseed-ok') {
           if (frame.entityId !== entityId) return;
+          if (textureExhaustedRef.current) {
+            textureExhaustedRef.current = false;
+            reseedFailureRef.current = false;
+            setTextureExhausted(false);
+            setMountError(null);
+            setStatus(STAGE_STATUS.READY);
+            avatarStageActions.setStageStatus(STAGE_STATUS.READY, null);
+            log.info(`stage recovered from texture memory failure for ${entityId}`);
+            return;
+          }
           if (
             status === STAGE_STATUS.ERROR &&
             mountError !== null &&
@@ -582,7 +816,7 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
     // them before the bridge sees them (release builds swallow + drop).
     if (forwardStageConsoleFrame(raw)) return;
     bridgeRef.current?.handleMessage(raw);
-  }, [entityId, mountError, status]);
+  }, [clearTextureNoticeTimer, entityId, mountError, status]);
 
   const handleLoadError = React.useCallback((reason: string) => {
     log.warn(`stage load error: ${reason}`);
@@ -601,11 +835,22 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
     seed?.document?.look ?? seed?.document?.body ?? null,
   );
   const showMountedLook = mountedLookLabelEnabled();
-  const showFailure = status === STAGE_STATUS.ERROR && (seedError !== null || mountError !== null);
-  const injectedStageScript = seed
+  const showFailure =
+    status === STAGE_STATUS.ERROR &&
+    !textureExhausted &&
+    (seedError !== null || mountError !== null);
+  const initSeed = seed
+    ? {
+        ...seed,
+        document: seed.document
+          ? documentWithTextureQuality(seed.document, textureQuality)
+          : null,
+      }
+    : null;
+  const injectedStageScript = initSeed
     ? [
         buildStageConsoleScript(stageConsoleEnabled()),
-        buildStageInitScript(seed, transitionMs),
+        buildStageInitScript(initSeed, transitionMs),
       ]
         .filter(Boolean)
         .join('\n')
@@ -664,6 +909,55 @@ export const AvatarStageWebView: React.FC<AvatarStageWebViewProps> = ({
             handleLoadError(`stage http error${statusCode ? ` ${statusCode}` : ''}`);
           }}
         />
+      ) : null}
+
+      {textureNoticeVisible && !textureExhausted ? (
+        <View pointerEvents="none" style={styles.textureNoticeWrap}>
+          <View
+            style={[
+              styles.textureNotice,
+              {
+                backgroundColor: theme?.colors.background.elevated,
+                borderColor: theme?.colors.border.default,
+              },
+            ]}
+            accessibilityRole="text"
+            accessibilityLiveRegion="polite"
+            testID="avatar-texture-quality-notice"
+          >
+            <Text
+              style={[
+                styles.textureNoticeText,
+                { color: theme?.colors.text.secondary },
+              ]}
+            >
+              {t('stage.textureQualityNotice')}
+            </Text>
+          </View>
+        </View>
+      ) : null}
+
+      {textureExhausted ? (
+        <View
+          style={[
+            styles.textureExhaustedOverlay,
+            theme
+              ? { backgroundColor: theme.colors.background.base + 'D9' }
+              : null,
+          ]}
+          pointerEvents="none"
+          accessibilityRole="text"
+          testID="avatar-texture-quality-exhausted"
+        >
+          <Text
+            style={[
+              styles.textureExhaustedText,
+              { color: theme?.colors.text.primary },
+            ]}
+          >
+            {t('stage.textureQualityExhausted')}
+          </Text>
+        </View>
       ) : null}
 
       {showFailure ? (
@@ -731,6 +1025,40 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: 8,
     right: 8,
+  },
+  textureNoticeWrap: {
+    position: 'absolute',
+    bottom: 12,
+    left: 16,
+    right: 16,
+    alignItems: 'center',
+  },
+  textureNotice: {
+    maxWidth: '100%',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    opacity: 0.94,
+  },
+  textureNoticeText: {
+    fontSize: 12,
+    textAlign: 'center',
+  },
+  textureExhaustedOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 24,
+  },
+  textureExhaustedText: {
+    fontSize: 14,
+    fontWeight: '600',
+    textAlign: 'center',
   },
   mountedLookLabel: {
     position: 'absolute',

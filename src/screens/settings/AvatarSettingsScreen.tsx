@@ -23,7 +23,7 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTranslation } from 'react-i18next';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import type { StageMode } from '@soulbitsai/avatar-stage';
+import type { StageMode, TextureQuality } from '@soulbitsai/avatar-stage';
 
 import { useAppTheme } from '../../contexts/ThemeContext';
 import { ThemedView } from '../../components/themed/ThemedView';
@@ -35,6 +35,7 @@ import { SettingsLinkRow } from '../../components/settings/SettingsRows';
 import type { RootStackParamList } from '../../navigation/AppNavigator';
 import { avatarStageActions, useAvatarStageStore } from '../../store/avatarStageStore';
 import { appearanceCountOf, resolveEntityStageMode } from '../../store/avatarStageUtils';
+import { TEXTURE_QUALITY_CHOICES } from '../../utils/avatarRenderUtils';
 import { getEntityAvatarState } from '../../services/avatar/avatarService';
 import { getAllEntities } from '../../database/repositories';
 import { hapticLightPress } from '../../utils/haptics';
@@ -56,6 +57,13 @@ const MODE_ICON: Record<StageMode, string> = {
   fullscreen: 'account-voice',
 };
 
+const TEXTURE_QUALITY_LABEL_KEY: Record<TextureQuality, string> = {
+  auto: 'settings.textureQualityOptions.auto',
+  high: 'settings.textureQualityOptions.high',
+  medium: 'settings.textureQualityOptions.medium',
+  low: 'settings.textureQualityOptions.low',
+};
+
 interface CharacterRow {
   entityId: string;
   profileId: string | null;
@@ -71,6 +79,7 @@ export const AvatarSettingsScreen: React.FC = () => {
 
   const avatarsOff = useAvatarStageStore(state => state.avatarsOff);
   const blinkEnabled = useAvatarStageStore(state => state.blinkEnabled);
+  const textureQuality = useAvatarStageStore(state => state.textureQuality);
   const modeByEntity = useAvatarStageStore(state => state.modeByEntity);
   const snapshotCache = useAvatarStageStore(state => state.snapshotCache);
 
@@ -216,6 +225,64 @@ export const AvatarSettingsScreen: React.FC = () => {
               accessibilityState={{ checked: blinkEnabled }}
               testID="avatar-settings-blinking-switch"
             />
+          </View>
+          <View
+            style={[
+              styles.settingBlock,
+              { borderTopColor: theme.colors.border.default },
+            ]}
+            testID="avatar-settings-texture-quality"
+          >
+            <View style={styles.rowText}>
+              <ThemedText size={15} weight="medium">
+                {t('settings.textureQuality')}
+              </ThemedText>
+              <ThemedText size={13} style={{ color: theme.colors.text.secondary }}>
+                {t('settings.textureQualityHint')}
+              </ThemedText>
+            </View>
+            <View style={styles.textureQualityRow}>
+              {TEXTURE_QUALITY_CHOICES.map(choice => {
+                const selected = textureQuality === choice;
+                const label = t(TEXTURE_QUALITY_LABEL_KEY[choice]);
+                return (
+                  <TouchableOpacity
+                    key={choice}
+                    onPress={() => {
+                      hapticLightPress();
+                      avatarStageActions.setTextureQuality(choice);
+                    }}
+                    style={[
+                      styles.textureQualityChip,
+                      {
+                        borderColor: selected
+                          ? accent
+                          : theme.colors.border.default + '66',
+                        borderWidth: selected ? 1.5 : StyleSheet.hairlineWidth,
+                        backgroundColor: selected
+                          ? accent + '22'
+                          : theme.colors.background.surface,
+                      },
+                    ]}
+                    accessibilityRole="radio"
+                    accessibilityState={{ selected }}
+                    accessibilityLabel={`${t('settings.textureQuality')} ${label}`}
+                    testID={`avatar-settings-texture-quality-${choice}`}
+                  >
+                    <ThemedText
+                      size={12}
+                      weight={selected ? 'medium' : 'normal'}
+                      numberOfLines={1}
+                      style={{
+                        color: selected ? accent : theme.colors.text.secondary,
+                      }}
+                    >
+                      {label}
+                    </ThemedText>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
           </View>
         </ThemedCard>
 
@@ -366,6 +433,22 @@ const styles = StyleSheet.create({
     marginTop: 12,
     paddingTop: 12,
     borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  settingBlock: {
+    marginTop: 12,
+    paddingTop: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    gap: 8,
+  },
+  textureQualityRow: { flexDirection: 'row', gap: 6 },
+  textureQualityChip: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 12,
+    paddingHorizontal: 4,
+    paddingVertical: 6,
+    minHeight: 44,
   },
   rowText: { flex: 1, gap: 3 },
   empty: { paddingVertical: 8 },

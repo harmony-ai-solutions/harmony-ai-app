@@ -23,6 +23,29 @@ jest.mock('../../../utils/logger', () => ({
   createLogger: () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }),
 }));
 
+jest.mock('../../../contexts/ThemeContext', () => ({
+  useAppTheme: () => ({
+    theme: {
+      colors: {
+        accent: { primary: '#7c3aed', secondary: '#a78bfa' },
+        background: { base: '#000000', surface: '#111111', elevated: '#222222', hover: '#333333' },
+        border: { default: '#444444' },
+        status: {
+          success: '#10b981',
+          successBg: 'rgba(16,185,129,0.1)',
+          warning: '#f59e0b',
+          warningBg: 'rgba(245,158,11,0.1)',
+          error: '#ef4444',
+          errorBg: 'rgba(239,68,68,0.1)',
+          info: '#3b82f6',
+          infoBg: 'rgba(59,130,246,0.1)',
+        },
+        text: { primary: '#ffffff', secondary: '#cccccc', muted: '#888888', disabled: '#666666' },
+      },
+    },
+  }),
+}));
+
 jest.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string) => key,
@@ -70,9 +93,11 @@ import {
   MAX_MOUNT_ATTEMPTS,
   MOUNT_RETRY_BACKOFF_MS,
   MOUNT_TIMEOUT_MS,
+  TEXTURE_QUALITY_NOTICE_MS,
   buildStageInitScript,
   buildStageLoadAppearanceScript,
   mountRetryDelayMs,
+  resetTextureQualityNoticesForTests,
   stageAssetUri,
 } from '../AvatarStageWebView';
 import type { AvatarStageSeed } from '../../../services/avatar/avatarService';
@@ -180,6 +205,7 @@ function injectedStageEvents(): Array<Record<string, unknown>> {
 beforeEach(() => {
   jest.clearAllMocks();
   resetAvatarStageStore();
+  resetTextureQualityNoticesForTests();
   setStageConsoleEnabledForTests(null);
   delete (NativeModules as Record<string, unknown>).StageConsole;
   mockLoadSeed.mockImplementation(async (entityId: string) => seed(entityId));
@@ -1019,5 +1045,523 @@ describe('stage console seam (gating)', () => {
     await act(async () => {
       view.unmount();
     });
+  });
+});
+
+// ── Render settings seed + live setRender (phase 14-3, stage 0.7.0) ────────
+
+const RENDER_AVATAR_KEY = 'soulbits.draconia.default';
+
+function seedWithAuthoredRender(authored?: unknown): AvatarStageSeed {
+  const base = seed('ent-1');
+  const doc = base.document!;
+  const look = {
+    ...(doc.look ?? {}),
+    library_item_id: 'avli-1',
+    name: 'Mika',
+    variant: 'vrm',
+    manifest: authored === undefined ? {} : { render: authored },
+    assets: [],
+  };
+  return {
+    ...base,
+    document: {
+      ...doc,
+      look,
+      body: null,
+    } as never,
+  };
+}
+
+function initDocumentFrom(webview: { props: Record<string, unknown> }) {
+  const script = String(webview.props.injectedJavaScriptBeforeContentLoaded ?? '');
+  const marker = 'window.__AVATAR_STAGE_INIT__ = ';
+  const start = script.indexOf(marker) + marker.length;
+  const end = script.indexOf(';if (typeof window.__avatarStageAcceptInit', start);
+  return JSON.parse(script.slice(start, end)).document as Record<string, unknown>;
+}
+
+function vrmReadyFrame() {
+  return JSON.stringify({
+    v: 1,
+    type: 'stage/ready',
+    variant: 'vrm',
+    manifestId: 'avap-1',
+    transitionMs: 200,
+  });
+}
+
+function seedWithVariant(
+  variant: 'vrm' | 'rive' | 'sheet',
+  setId = 'soulbits.draconia.default',
+): AvatarStageSeed {
+  const base = seed('ent-1');
+  const doc = base.document!;
+  return {
+    ...base,
+    document: {
+      ...doc,
+      set_id: setId,
+      look: {
+        ...(doc.look ?? {}),
+        library_item_id: 'avli-1',
+        name: 'Mika',
+        variant,
+        manifest: {},
+        assets: [],
+      },
+      body: null,
+    } as never,
+  };
+}
+
+function injectedLoadAppearanceDocuments(): Array<Record<string, unknown>> {
+  const marker = 'var __avatarStageReseedResult = window.__avatarStageLoadAppearance(';
+  return mockInjectJavaScript.mock.calls
+    .map(call => String(call[0] ?? ''))
+    .filter(script => script.includes(marker))
+    .map(script => {
+      const start = script.indexOf(marker) + marker.length;
+      const end = script.indexOf(');', start);
+      if (end < 0) return null;
+      try {
+        return JSON.parse(script.slice(start, end)) as Record<string, unknown>;
+      } catch {
+        return null;
+      }
+    })
+    .filter((entry): entry is Record<string, unknown> => entry !== null);
+}
+
+function textureQualityHostFrame(entityId: string | null, shrunk: number) {
+  return JSON.stringify({
+    type: 'avatar-stage/host-event',
+    entityId,
+    event: {
+      type: 'texture_quality',
+      payload: {
+        quality: 'low',
+        cap: 512,
+        shrunk,
+        estimated_bytes: 56_273_606,
+        reason: 'level',
+      },
+    },
+  });
+}
+
+function stageErrorHostFrame(
+  entityId: string | null,
+  code: string,
+  message = 'texture memory exhausted at the 256px floor',
+) {
+  return JSON.stringify({
+    type: 'avatar-stage/error',
+    entityId,
+    code,
+    message,
+  });
+}
+
+describe('render settings (stage 0.7.0)', () => {
+  it('seeds document.render as merge(authored, overrides) when non-empty', async () => {
+    withAppearances('ent-1');
+    mockLoadSeed.mockImplementation(async (_entityId: string) =>
+      seedWithAuthoredRender({ style: 'toon', shading: { depth: 0.5, tint: '#C08A9A' } }),
+    );
+    avatarStageActions.setRenderOverrides('ent-1', RENDER_AVATAR_KEY, {
+      shading: { depth: 0.8 },
+    });
+    const view = await render(
+      <AvatarStageWebView entityId="ent-1" mode="side-by-side" />,
+    );
+    await act(async () => {});
+    const document = initDocumentFrom(
+      view.getByTestId('avatar-stage-webview-webview'),
+    );
+    expect(document.render).toEqual({
+      style: 'toon',
+      shading: { depth: 0.8, tint: '#c08a9a' },
+    });
+    // The stored override stays the change the user made.
+    expect(avatarStageActions.renderOverridesFor('ent-1', RENDER_AVATAR_KEY)).toEqual({
+      shading: { depth: 0.8 },
+    });
+  });
+
+  it('leaves document.render unset (Soft) when neither authored nor stored settings exist', async () => {
+    withAppearances('ent-1');
+    const view = await render(
+      <AvatarStageWebView entityId="ent-1" mode="side-by-side" />,
+    );
+    await act(async () => {});
+    const document = initDocumentFrom(
+      view.getByTestId('avatar-stage-webview-webview'),
+    );
+    expect(document.render).toBeUndefined();
+  });
+
+  it('sends setRender at ready and on a live change without re-seeding', async () => {
+    withAppearances('ent-1');
+    mockLoadSeed.mockImplementation(async () =>
+      seedWithAuthoredRender({ style: 'toon' }),
+    );
+    const view = await render(
+      <AvatarStageWebView entityId="ent-1" mode="side-by-side" />,
+    );
+    await act(async () => {});
+    mockInjectJavaScript.mockClear();
+
+    await act(async () => {
+      fireEvent(view.getByTestId('avatar-stage-webview-webview'), 'message', {
+        nativeEvent: { data: vrmReadyFrame() },
+      });
+    });
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 30));
+    });
+    expect(injectedStageEvents()).toContainEqual({
+      type: 'setRender',
+      payload: { render: { style: 'toon' } },
+    });
+
+    mockInjectJavaScript.mockClear();
+    await act(async () => {
+      avatarStageActions.setRenderOverrides('ent-1', RENDER_AVATAR_KEY, {
+        style: 'pbr',
+        outline: { width: 0.25 },
+      });
+    });
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 30));
+    });
+    expect(injectedStageEvents()).toContainEqual({
+      type: 'setRender',
+      payload: { render: { style: 'pbr', outline: { width: 0.25 } } },
+    });
+    expect(
+      mockInjectJavaScript.mock.calls.some(call =>
+        String(call[0]).includes('__avatarStageLoadAppearance'),
+      ),
+    ).toBe(false);
+  });
+
+  it('mounts as the appearances-screen preview and registers a preview handle only', async () => {
+    const view = await render(
+      <AvatarStageWebView
+        entityId="ent-1"
+        mode="chat-only"
+        preview
+        testID="preview-stage"
+      />,
+    );
+    await act(async () => {});
+    await act(async () => {
+      fireEvent(view.getByTestId('preview-stage-webview'), 'message', {
+        nativeEvent: { data: vrmReadyFrame() },
+      });
+    });
+    expect(avatarStageActions.hasStageHandle('ent-1', 'preview')).toBe(true);
+    expect(avatarStageActions.hasStageHandle('ent-1', 'main')).toBe(false);
+    await act(async () => {
+      view.unmount();
+    });
+    expect(avatarStageActions.hasStageHandle('ent-1', 'preview')).toBe(false);
+  });
+});
+
+// ── Texture quality (stage 0.8.0) ───────────────────────────────────────────
+
+describe('texture quality seed + re-seed (stage 0.8.0)', () => {
+  it('seeds document.textureQuality on VRM from the store (Automatic by default)', async () => {
+    withAppearances('ent-1');
+    mockLoadSeed.mockImplementation(async () => seedWithVariant('vrm'));
+    const view = await render(
+      <AvatarStageWebView entityId="ent-1" mode="side-by-side" />,
+    );
+    await act(async () => {});
+    expect(
+      initDocumentFrom(view.getByTestId('avatar-stage-webview-webview')).textureQuality,
+    ).toBe('auto');
+  });
+
+  it('seeds the stored quality on VRM and leaves Rive untouched', async () => {
+    withAppearances('ent-1');
+    avatarStageActions.setTextureQuality('low');
+    mockLoadSeed.mockImplementationOnce(async () => seedWithVariant('vrm'));
+    const vrmView = await render(
+      <AvatarStageWebView entityId="ent-1" mode="side-by-side" />,
+    );
+    await act(async () => {});
+    expect(
+      initDocumentFrom(vrmView.getByTestId('avatar-stage-webview-webview')).textureQuality,
+    ).toBe('low');
+    await act(async () => {
+      vrmView.unmount();
+    });
+
+    mockLoadSeed.mockImplementationOnce(async () => seedWithVariant('rive'));
+    const riveView = await render(
+      <AvatarStageWebView entityId="ent-1" mode="side-by-side" />,
+    );
+    await act(async () => {});
+    const riveDoc = initDocumentFrom(
+      riveView.getByTestId('avatar-stage-webview-webview'),
+    );
+    expect('textureQuality' in riveDoc).toBe(false);
+  });
+
+  it('re-seeds a live VRM stage on change with current render settings, without remounting', async () => {
+    withAppearances('ent-1');
+    mockLoadSeed.mockImplementation(async () =>
+      seedWithAuthoredRender({ style: 'toon' }),
+    );
+    const view = await render(
+      <AvatarStageWebView entityId="ent-1" mode="side-by-side" />,
+    );
+    await act(async () => {});
+    await act(async () => {
+      fireEvent(view.getByTestId('avatar-stage-webview-webview'), 'message', {
+        nativeEvent: { data: vrmReadyFrame() },
+      });
+    });
+    mockInjectJavaScript.mockClear();
+
+    await act(async () => {
+      avatarStageActions.setTextureQuality('medium');
+    });
+    const documents = injectedLoadAppearanceDocuments();
+    expect(documents).toHaveLength(1);
+    expect(documents[0].textureQuality).toBe('medium');
+    expect(documents[0].render).toEqual({ style: 'toon' });
+    expect(mockLoadSeed).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-seeds once on ready when the quality changed while hydrating', async () => {
+    withAppearances('ent-1');
+    mockLoadSeed.mockImplementation(async () => seedWithVariant('vrm'));
+    const view = await render(
+      <AvatarStageWebView entityId="ent-1" mode="side-by-side" />,
+    );
+    await act(async () => {});
+    await act(async () => {
+      avatarStageActions.setTextureQuality('low');
+    });
+    expect(injectedLoadAppearanceDocuments()).toHaveLength(0);
+
+    mockInjectJavaScript.mockClear();
+    await act(async () => {
+      fireEvent(view.getByTestId('avatar-stage-webview-webview'), 'message', {
+        nativeEvent: { data: vrmReadyFrame() },
+      });
+    });
+    const documents = injectedLoadAppearanceDocuments();
+    expect(documents).toHaveLength(1);
+    expect(documents[0].textureQuality).toBe('low');
+  });
+
+  it('does not re-seed a Rive stage when texture quality changes', async () => {
+    withAppearances('ent-1');
+    mockLoadSeed.mockImplementation(async () => seedWithVariant('rive'));
+    await render(<AvatarStageWebView entityId="ent-1" mode="side-by-side" />);
+    await act(async () => {});
+    mockInjectJavaScript.mockClear();
+
+    await act(async () => {
+      avatarStageActions.setTextureQuality('low');
+    });
+    expect(injectedLoadAppearanceDocuments()).toHaveLength(0);
+    expect(mockLoadSeed).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('texture quality notice + exhausted message (stage 0.8.0)', () => {
+  it('shows the notice on texture_quality with shrunk > 0 and auto-dismisses', async () => {
+    jest.useFakeTimers();
+    try {
+      withAppearances('ent-1');
+      mockLoadSeed.mockImplementation(async () => seedWithVariant('vrm'));
+      const view = await render(
+        <AvatarStageWebView entityId="ent-1" mode="side-by-side" />,
+      );
+      await act(async () => {});
+      const webview = view.getByTestId('avatar-stage-webview-webview');
+      await act(async () => {
+        fireEvent(webview, 'message', {
+          nativeEvent: { data: vrmReadyFrame() },
+        });
+      });
+      expect(view.queryByTestId('avatar-texture-quality-notice')).toBeNull();
+
+      await act(async () => {
+        fireEvent(webview, 'message', {
+          nativeEvent: { data: textureQualityHostFrame('ent-1', 25) },
+        });
+      });
+      expect(view.getByTestId('avatar-texture-quality-notice')).toBeTruthy();
+      expect(view.getByText('stage.textureQualityNotice')).toBeTruthy();
+
+      await act(async () => {
+        jest.advanceTimersByTime(TEXTURE_QUALITY_NOTICE_MS);
+      });
+      expect(view.queryByTestId('avatar-texture-quality-notice')).toBeNull();
+      await act(async () => {
+        view.unmount();
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('does not show the notice when nothing was shrunk', async () => {
+    withAppearances('ent-1');
+    mockLoadSeed.mockImplementation(async () => seedWithVariant('vrm'));
+    const view = await render(
+      <AvatarStageWebView entityId="ent-1" mode="side-by-side" />,
+    );
+    await act(async () => {});
+    await act(async () => {
+      fireEvent(view.getByTestId('avatar-stage-webview-webview'), 'message', {
+        nativeEvent: { data: textureQualityHostFrame('ent-1', 0) },
+      });
+    });
+    expect(view.queryByTestId('avatar-texture-quality-notice')).toBeNull();
+  });
+
+  it('shows the notice once per run for each avatar', async () => {
+    jest.useFakeTimers();
+    try {
+      withAppearances('ent-1');
+      mockLoadSeed.mockImplementation(async () => seedWithVariant('vrm'));
+      const first = await render(
+        <AvatarStageWebView entityId="ent-1" mode="side-by-side" />,
+      );
+      await act(async () => {});
+      const webview = first.getByTestId('avatar-stage-webview-webview');
+      await act(async () => {
+        fireEvent(webview, 'message', {
+          nativeEvent: { data: vrmReadyFrame() },
+        });
+      });
+      await act(async () => {
+        fireEvent(webview, 'message', {
+          nativeEvent: { data: textureQualityHostFrame('ent-1', 25) },
+        });
+      });
+      expect(first.getByTestId('avatar-texture-quality-notice')).toBeTruthy();
+
+      // A second event for the same avatar does not restart/extend the notice.
+      await act(async () => {
+        jest.advanceTimersByTime(2_000);
+        fireEvent(webview, 'message', {
+          nativeEvent: { data: textureQualityHostFrame('ent-1', 25) },
+        });
+        jest.advanceTimersByTime(2_000);
+      });
+      expect(first.queryByTestId('avatar-texture-quality-notice')).toBeNull();
+
+      // Still suppressed after it went away and after a remount, this run.
+      await act(async () => {
+        fireEvent(webview, 'message', {
+          nativeEvent: { data: textureQualityHostFrame('ent-1', 25) },
+        });
+      });
+      expect(first.queryByTestId('avatar-texture-quality-notice')).toBeNull();
+      await act(async () => {
+        first.unmount();
+      });
+      const remount = await render(
+        <AvatarStageWebView entityId="ent-1" mode="side-by-side" />,
+      );
+      await act(async () => {});
+      await act(async () => {
+        fireEvent(
+          remount.getByTestId('avatar-stage-webview-webview'),
+          'message',
+          {
+            nativeEvent: { data: textureQualityHostFrame('ent-1', 25) },
+          },
+        );
+      });
+      expect(
+        remount.queryByTestId('avatar-texture-quality-notice'),
+      ).toBeNull();
+      await act(async () => {
+        remount.unmount();
+      });
+
+      // Another avatar gets its own notice this run.
+      mockLoadSeed.mockImplementationOnce(async () =>
+        seedWithVariant('vrm', 'other.set'),
+      );
+      const other = await render(
+        <AvatarStageWebView entityId="ent-1" mode="side-by-side" />,
+      );
+      await act(async () => {});
+      await act(async () => {
+        fireEvent(
+          other.getByTestId('avatar-stage-webview-webview'),
+          'message',
+          {
+            nativeEvent: { data: textureQualityHostFrame('ent-1', 25) },
+          },
+        );
+      });
+      expect(other.getByTestId('avatar-texture-quality-notice')).toBeTruthy();
+      await act(async () => {
+        other.unmount();
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('shows the exhausted message on texture_memory_exhausted without the unavailable overlay', async () => {
+    withAppearances('ent-1');
+    mockLoadSeed.mockImplementation(async () => seedWithVariant('vrm'));
+    const view = await render(
+      <AvatarStageWebView entityId="ent-1" mode="side-by-side" />,
+    );
+    await act(async () => {});
+    const webview = view.getByTestId('avatar-stage-webview-webview');
+    await act(async () => {
+      fireEvent(webview, 'message', {
+        nativeEvent: { data: vrmReadyFrame() },
+      });
+    });
+
+    await act(async () => {
+      fireEvent(webview, 'message', {
+        nativeEvent: {
+          data: stageErrorHostFrame('ent-1', 'texture_memory_exhausted'),
+        },
+      });
+    });
+    expect(view.getByTestId('avatar-texture-quality-exhausted')).toBeTruthy();
+    expect(view.getByText('stage.textureQualityExhausted')).toBeTruthy();
+    expect(view.queryByTestId('avatar-stage-webview-unavailable')).toBeNull();
+  });
+
+  it('ignores exhausted frames for another entity and other error codes', async () => {
+    withAppearances('ent-1');
+    mockLoadSeed.mockImplementation(async () => seedWithVariant('vrm'));
+    const view = await render(
+      <AvatarStageWebView entityId="ent-1" mode="side-by-side" />,
+    );
+    await act(async () => {});
+    const webview = view.getByTestId('avatar-stage-webview-webview');
+    await act(async () => {
+      fireEvent(webview, 'message', {
+        nativeEvent: {
+          data: stageErrorHostFrame('ent-2', 'texture_memory_exhausted'),
+        },
+      });
+    });
+    await act(async () => {
+      fireEvent(webview, 'message', {
+        nativeEvent: { data: stageErrorHostFrame('ent-1', 'some_other_error') },
+      });
+    });
+    expect(view.queryByTestId('avatar-texture-quality-exhausted')).toBeNull();
   });
 });

@@ -1,7 +1,195 @@
-import { parseAppearanceDocument, documentRenderRefusal, documentForm } from '../../chunk-ULKUB5R4.js';
-import { parseSetBlinkPayload, parseSetGarmentsPayload, VRM1_VISEME_PRESETS, BlinkScheduler, envelopeStep, toVrm1Preset } from '../../chunk-OMMEBL3R.js';
-import { hasAdapter, registerAdapter, DuplicateAdapterError } from '../../chunk-LD55T7LT.js';
-export { DuplicateAdapterError } from '../../chunk-LD55T7LT.js';
+import { planTextureQuality, parseTextureQuality, resolveTextureBudgetBytes, parseGlbTextureImages, isGraphicsMemoryError, nextTextureCap, textureErrorText, buildTextureQualityNotice, estimateTextureBytes, countShrunkTextures, imageDimensions, cappedTextureSize } from '../../chunk-P2LAYIJD.js';
+import { resolveRenderSettings, parseSetBlinkPayload, parseSetRenderPayload, parseSetGarmentsPayload, validateRenderSettings, parseAppearanceDocument, documentRenderRefusal, documentForm, VRM1_VISEME_PRESETS, BlinkScheduler, envelopeStep, toVrm1Preset, lightDirectionPosition, oppositeLightDirection, RENDER_SHADOW_RADIUS, RENDER_SHADOW_STRENGTHS, RENDER_SHADOW_TYPE_RULES } from '../../chunk-B7EZJCSY.js';
+import { hasAdapter, registerAdapter, cloneViewPreset, resolveViewPresets, clampViewPreset, VIEW_DEFAULTS, resolveViewTarget, viewsEqual, DuplicateAdapterError } from '../../chunk-YQPIJCGB.js';
+export { DuplicateAdapterError } from '../../chunk-YQPIJCGB.js';
+
+// src/adapters/vrm/framing.ts
+var BODY_FRAME_MARGIN = 1.1;
+var FACE_HEAD_HEIGHT_RATIO = 0.15;
+var FACE_HEAD_FROM_BONE_SCALE = 1.15;
+var FACE_HEAD_MIN_HEIGHT_RATIO = 0.12;
+var FACE_HEAD_MAX_HEIGHT_RATIO = 0.22;
+var FACE_HEAD_BONE_CENTER_OFFSET = 0.35;
+var FACE_HEAD_VIEW_FRACTION = 0.6;
+var FACE_HEAD_SCREEN_CENTER_Y = 0.4;
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function finiteNumber(value) {
+  return typeof value === "number" && Number.isFinite(value);
+}
+function resolveVrmViewInput(view, presets = {}) {
+  if (view === null || view === void 0 || view === "") {
+    return {
+      ok: true,
+      name: "body",
+      request: { kind: "body" },
+      view: clampViewPreset(presets.body ?? VIEW_DEFAULTS.body)
+    };
+  }
+  if (typeof view === "string") {
+    const name = view.trim();
+    if (name === "" || name === "body") {
+      return {
+        ok: true,
+        name: "body",
+        request: { kind: "body" },
+        view: clampViewPreset(presets.body ?? VIEW_DEFAULTS.body)
+      };
+    }
+    if (name === "face") {
+      return {
+        ok: true,
+        name: "face",
+        request: { kind: "face" },
+        view: clampViewPreset(presets.face ?? VIEW_DEFAULTS.face)
+      };
+    }
+    const named = presets[name];
+    if (named) {
+      const preset2 = clampViewPreset(named);
+      return {
+        ok: true,
+        name,
+        request: { kind: "preset", preset: preset2 },
+        view: preset2
+      };
+    }
+    return {
+      ok: false,
+      code: "unknown_view",
+      detail: name,
+      reason: `unknown view "${name}"`,
+      message: `vrm: unknown view "${name}"; keeping the current view`
+    };
+  }
+  if (!isRecord(view)) {
+    return {
+      ok: false,
+      code: "invalid_view",
+      detail: "",
+      reason: "view needs center:[x,y] and scale > 0",
+      message: "vrm: invalid view; keeping the current view"
+    };
+  }
+  const parsed = resolveViewTarget({}, view);
+  if (!parsed) {
+    return {
+      ok: false,
+      code: "invalid_view",
+      detail: "",
+      reason: "view needs center:[x,y] and scale > 0",
+      message: "vrm: invalid view; keeping the current view"
+    };
+  }
+  const preset = clampViewPreset(parsed);
+  const body = presets.body ?? VIEW_DEFAULTS.body;
+  const face = presets.face ?? VIEW_DEFAULTS.face;
+  if (viewsEqual(preset, body) || viewsEqual(preset, VIEW_DEFAULTS.body)) {
+    return { ok: true, name: "body", request: { kind: "body" }, view: preset };
+  }
+  if (viewsEqual(preset, face) || viewsEqual(preset, VIEW_DEFAULTS.face)) {
+    return { ok: true, name: "face", request: { kind: "face" }, view: preset };
+  }
+  return { ok: true, name: null, request: { kind: "preset", preset }, view: preset };
+}
+function normalizeVrmViewRequest(view) {
+  if (view === null || view === void 0 || view === "") return { kind: "body" };
+  if (isRecord(view)) {
+    const kind = view.kind;
+    if (kind === "body") return { kind: "body" };
+    if (kind === "face") return { kind: "face" };
+    if (kind === "preset" && isRecord(view.preset)) {
+      const parsed = resolveViewTarget({}, view.preset);
+      return parsed ? { kind: "preset", preset: clampViewPreset(parsed) } : null;
+    }
+    if (view.kind === void 0) {
+      const parsed = resolveViewTarget({}, view);
+      if (!parsed) return null;
+      const preset = clampViewPreset(parsed);
+      if (viewsEqual(preset, VIEW_DEFAULTS.body)) return { kind: "body" };
+      if (viewsEqual(preset, VIEW_DEFAULTS.face)) return { kind: "face" };
+      return { kind: "preset", preset };
+    }
+    return null;
+  }
+  if (typeof view === "string") {
+    const name = view.trim();
+    if (name === "" || name === "body") return { kind: "body" };
+    if (name === "face") return { kind: "face" };
+  }
+  return null;
+}
+function validHeadPosition(head) {
+  return Array.isArray(head) && head.length >= 3 && finiteNumber(head[0]) && finiteNumber(head[1]) && finiteNumber(head[2]);
+}
+function computeVrmViewFrame(bounds, head, request, fovDeg = 30) {
+  const [minX, minY, minZ] = bounds.min;
+  const [maxX, maxY, maxZ] = bounds.max;
+  if (!finiteNumber(minX) || !finiteNumber(minY) || !finiteNumber(minZ) || !finiteNumber(maxX) || !finiteNumber(maxY) || !finiteNumber(maxZ)) {
+    return null;
+  }
+  const width = maxX - minX;
+  const height = maxY - minY;
+  const depth = maxZ - minZ;
+  if (!(height > 0) || !Number.isFinite(width) || !Number.isFinite(depth)) return null;
+  const cx = (minX + maxX) / 2;
+  const cy = (minY + maxY) / 2;
+  const cz = (minZ + maxZ) / 2;
+  const fov = finiteNumber(fovDeg) && fovDeg > 0 && fovDeg < 180 ? fovDeg : 30;
+  const tan = Math.tan(fov * Math.PI / 360);
+  if (!(tan > 0)) return null;
+  if (request.kind === "body") {
+    const distance2 = height / 2 * BODY_FRAME_MARGIN / tan;
+    if (!Number.isFinite(distance2) || distance2 <= 0) return null;
+    return {
+      position: [cx, cy, cz + distance2],
+      target: [cx, cy, cz]
+    };
+  }
+  if (request.kind === "face") {
+    const hasHead = validHeadPosition(head) && head[1] >= minY - height * 0.25 && head[1] <= maxY + height * 0.25;
+    let headHeight;
+    let headCenterY;
+    let targetX2 = cx;
+    let targetZ = cz;
+    if (hasHead) {
+      const span = maxY - head[1];
+      const rawHeight = span > 0 ? span * FACE_HEAD_FROM_BONE_SCALE : FACE_HEAD_HEIGHT_RATIO * height;
+      headHeight = Math.min(
+        FACE_HEAD_MAX_HEIGHT_RATIO * height,
+        Math.max(FACE_HEAD_MIN_HEIGHT_RATIO * height, rawHeight)
+      );
+      headCenterY = Math.min(
+        maxY - headHeight / 2,
+        head[1] + headHeight * FACE_HEAD_BONE_CENTER_OFFSET
+      );
+      targetX2 = head[0];
+      targetZ = head[2];
+    } else {
+      headHeight = FACE_HEAD_HEIGHT_RATIO * height;
+      headCenterY = maxY - headHeight / 2;
+    }
+    const visibleHeight = headHeight / FACE_HEAD_VIEW_FRACTION;
+    const distance2 = visibleHeight / 2 / tan;
+    if (!Number.isFinite(distance2) || distance2 <= 0) return null;
+    const targetY2 = headCenterY - (0.5 - FACE_HEAD_SCREEN_CENTER_Y) * visibleHeight;
+    return {
+      position: [targetX2, targetY2, targetZ + distance2],
+      target: [targetX2, targetY2, targetZ]
+    };
+  }
+  const preset = clampViewPreset(request.preset);
+  const bodyDistance = height / 2 * BODY_FRAME_MARGIN / tan;
+  const distance = bodyDistance / Math.max(1, preset.scale);
+  if (!Number.isFinite(distance) || distance <= 0) return null;
+  const targetX = minX + Math.min(1, Math.max(0, preset.center[0])) * width;
+  const targetY = maxY - Math.min(1, Math.max(0, preset.center[1])) * height;
+  return {
+    position: [targetX, targetY, cz + distance],
+    target: [targetX, targetY, cz]
+  };
+}
 
 // src/adapters/vrm/garment.ts
 var ARMATURE_HEIGHT_TOLERANCE_M = 0.02;
@@ -224,7 +412,7 @@ function detachGarment(bodyRoot, garmentRoot) {
 
 // src/adapters/vrm/manifest.ts
 var VRM_VARIANT = "vrm";
-function isRecord(value) {
+function isRecord2(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function asString(value) {
@@ -245,7 +433,7 @@ function asNonNegativeNumber(value) {
 }
 function parseArmatureSignature(value) {
   const decoded = maybeJson(value);
-  if (!isRecord(decoded)) return null;
+  if (!isRecord2(decoded)) return null;
   if (!Array.isArray(decoded.bones)) return null;
   const bones = [];
   for (const bone of decoded.bones) {
@@ -263,20 +451,20 @@ function parseArmatureSignature(value) {
 }
 function fitsBodyArmature(source) {
   const decoded = maybeJson(source);
-  if (!isRecord(decoded)) return null;
+  if (!isRecord2(decoded)) return null;
   const fits = maybeJson(decoded.fits_body);
-  if (!isRecord(fits)) return null;
+  if (!isRecord2(fits)) return null;
   return parseArmatureSignature(fits.armature);
 }
 function collectAssets(source) {
   const byKey = /* @__PURE__ */ new Map();
   const all = [];
-  const list = isRecord(source) && Array.isArray(source.assets) ? source.assets : [];
+  const list = isRecord2(source) && Array.isArray(source.assets) ? source.assets : [];
   for (const item of list) {
-    if (!isRecord(item)) continue;
+    if (!isRecord2(item)) continue;
     const url = asString(item.url);
     if (!url) continue;
-    const flags = isRecord(item.flags) ? item.flags : {};
+    const flags = isRecord2(item.flags) ? item.flags : {};
     const record = {
       url,
       mime: asString(item.mime),
@@ -303,7 +491,7 @@ function looksLikeModel(asset) {
 }
 function resolveSource(doc, assets, formatHint) {
   const authored = doc.source;
-  const reference = (typeof authored === "string" ? asString(authored) : null) ?? (isRecord(authored) ? asString(authored.asset_id) ?? asString(authored.asset) ?? asString(authored.url) : null) ?? asString(doc.file) ?? asString(doc.url) ?? asString(doc.src) ?? asString(doc.asset) ?? asString(doc.asset_id) ?? null;
+  const reference = (typeof authored === "string" ? asString(authored) : null) ?? (isRecord2(authored) ? asString(authored.asset_id) ?? asString(authored.asset) ?? asString(authored.url) : null) ?? asString(doc.file) ?? asString(doc.url) ?? asString(doc.src) ?? asString(doc.asset) ?? asString(doc.asset_id) ?? null;
   const fromRecord = (record, ref) => ({
     url: record.url,
     mime: record.mime,
@@ -344,19 +532,20 @@ var AUTHORED_KEYS = [
   "expressions",
   "visemes",
   "stances",
-  "idleMotions"
+  "idleMotions",
+  "render"
 ];
 function findAuthoredDocument(source) {
-  if (!isRecord(source)) return { doc: {}, found: false };
+  if (!isRecord2(source)) return { doc: {}, found: false };
   if (AUTHORED_KEYS.some((key) => source[key] !== void 0)) return { doc: source, found: true };
   const nested = maybeJson(source.manifest);
-  if (isRecord(nested)) return { doc: nested, found: true };
+  if (isRecord2(nested)) return { doc: nested, found: true };
   return { doc: {}, found: false };
 }
 function collectOutfitStates(raw, issues) {
   const states = /* @__PURE__ */ new Map();
   if (raw === void 0 || raw === null) return states;
-  if (!isRecord(raw)) {
+  if (!isRecord2(raw)) {
     issues.push({
       code: "malformed_outfit_state",
       severity: "warning",
@@ -368,7 +557,7 @@ function collectOutfitStates(raw, issues) {
   for (const [key, value] of Object.entries(raw)) {
     const name = key.trim();
     if (name === "") continue;
-    if (!isRecord(value)) {
+    if (!isRecord2(value)) {
       issues.push({
         code: "malformed_outfit_state",
         severity: "warning",
@@ -436,15 +625,38 @@ function collectHides(raw, issues) {
   }
   return names;
 }
+function collectRender(value, issues) {
+  if (value === void 0 || value === null) return null;
+  const decoded = maybeJson(value);
+  if (!isRecord2(decoded)) {
+    issues.push({
+      code: "malformed_render",
+      severity: "warning",
+      path: "render",
+      message: "render is not an object; ignored"
+    });
+    return null;
+  }
+  const result = validateRenderSettings(decoded);
+  for (const issue of result.issues) {
+    issues.push({
+      code: "malformed_render",
+      severity: "warning",
+      path: issue.path === "render" ? "render" : `render.${issue.path}`,
+      message: issue.message
+    });
+  }
+  return result.settings;
+}
 function resolveDefaultState(states) {
   return states.has("default") ? "default" : null;
 }
 function parseVrmManifest(source, options = {}) {
   const issues = [];
   const decoded = maybeJson(source);
-  const raw = isRecord(decoded) ? decoded : {};
+  const raw = isRecord2(decoded) ? decoded : {};
   const { doc } = findAuthoredDocument(decoded);
-  if (!isRecord(decoded)) {
+  if (!isRecord2(decoded)) {
     issues.push({
       code: "not_an_object",
       severity: "error",
@@ -455,7 +667,7 @@ function parseVrmManifest(source, options = {}) {
   const assets = collectAssets(decoded);
   const formatHint = options.formatHint ?? "vrm";
   const resolvedSource = resolveSource(doc, assets, formatHint);
-  if (!resolvedSource && isRecord(decoded)) {
+  if (!resolvedSource && isRecord2(decoded)) {
     issues.push({
       code: "missing_source",
       severity: "error",
@@ -490,6 +702,7 @@ function parseVrmManifest(source, options = {}) {
     }
   }
   const hides = collectHides(doc.hides, issues);
+  const render = collectRender(doc.render, issues);
   return {
     id: asString(raw.id) ?? null,
     libraryItemId: asString(raw.library_item_id) ?? null,
@@ -500,6 +713,7 @@ function parseVrmManifest(source, options = {}) {
     armature,
     attach,
     hides,
+    render,
     issues,
     raw: source
   };
@@ -508,7 +722,7 @@ function vrmAppearanceRefusal(source) {
   const document = parseAppearanceDocument(source);
   if (document) return documentRenderRefusal(document, VRM_VARIANT);
   const decoded = maybeJson(source);
-  const record = isRecord(decoded) ? decoded : null;
+  const record = isRecord2(decoded) ? decoded : null;
   const variant = record && typeof record.variant === "string" ? record.variant.trim().toLowerCase() : "";
   if (variant !== "" && variant !== VRM_VARIANT) {
     return `variant "${variant}" is not "${VRM_VARIANT}"`;
@@ -558,7 +772,7 @@ function parseVrmAppearance(source) {
     };
   }
   const decoded = maybeJson(source);
-  const record = isRecord(decoded) ? decoded : null;
+  const record = isRecord2(decoded) ? decoded : null;
   const stateRaw = record?.state;
   const state = typeof stateRaw === "string" && stateRaw.trim() !== "" ? stateRaw : null;
   const look = parseVrmManifest(source, { formatHint: "vrm" });
@@ -1010,7 +1224,1132 @@ var VrmMotionRig = class {
   }
 };
 
+// src/adapters/vrm/outline.ts
+var OUTLINE_PIXELS_PER_WIDTH = 5;
+function outlinePixelWidth(width) {
+  if (!Number.isFinite(width) || width <= 0) return 0;
+  return Math.min(1, width) * OUTLINE_PIXELS_PER_WIDTH;
+}
+var VRM_OUTLINE_FLAG = "__vrmOutline";
+var VrmOutlineManager = class {
+  three;
+  entries = [];
+  materials = [];
+  resolutionUniform = null;
+  resolutionWidth = 1;
+  resolutionHeight = 1;
+  constructor(three) {
+    this.three = three;
+  }
+  /** Number of outline meshes currently attached (for diagnostics/tests). */
+  get count() {
+    return this.entries.length;
+  }
+  setResolution(width, height) {
+    const nextWidth = Number.isFinite(width) && width > 0 ? width : 1;
+    const nextHeight = Number.isFinite(height) && height > 0 ? height : 1;
+    this.resolutionWidth = nextWidth;
+    this.resolutionHeight = nextHeight;
+    const vector = this.resolutionUniform?.value;
+    if (vector && typeof vector.set === "function") {
+      vector.set(nextWidth, nextHeight);
+    }
+  }
+  /**
+   * Rebuild outlines under `root`: one child per eligible mesh. Clears any
+   * previous outlines first; with `pixelWidth <= 0` or `density <= 0` only
+   * clears. Meshes may resolve distinct model colours (0.9.0).
+   */
+  apply(root, options, eligible) {
+    this.clear();
+    if (!root || options.pixelWidth <= 0) return;
+    const density = Number.isFinite(options.density) ? Math.min(1, Math.max(0, options.density)) : 1;
+    if (density <= 0) return;
+    const three = this.three;
+    if (typeof three.Mesh !== "function" || typeof three.MeshBasicMaterial !== "function") {
+      return;
+    }
+    const meshes = [];
+    root.traverse?.((object) => {
+      const candidate = object;
+      if (candidate.userData?.[VRM_OUTLINE_FLAG] === true) return;
+      if (candidate.isMesh === true && eligible(candidate)) meshes.push(candidate);
+    });
+    if (meshes.length === 0) return;
+    const widthUniform = { value: options.pixelWidth };
+    const resolutionUniform = {
+      value: new three.Vector2(this.resolutionWidth, this.resolutionHeight)
+    };
+    this.resolutionUniform = resolutionUniform;
+    const byKey = /* @__PURE__ */ new Map();
+    const materialFor = (color) => {
+      const key = `${color}|${density}`;
+      const existing = byKey.get(key);
+      if (existing) return existing;
+      const material = new three.MeshBasicMaterial({
+        color,
+        side: three.BackSide,
+        transparent: density < 1,
+        opacity: density,
+        depthWrite: density >= 1,
+        fog: false,
+        polygonOffset: true,
+        polygonOffsetFactor: 1,
+        polygonOffsetUnits: 1
+      });
+      material.name = "vrm-outline";
+      material.onBeforeCompile = (shader) => {
+        shader.uniforms.uOutlineWidthPx = widthUniform;
+        shader.uniforms.uOutlineResolution = resolutionUniform;
+        shader.vertexShader = shader.vertexShader.replace(
+          "#include <common>",
+          "#include <common>\nuniform float uOutlineWidthPx;\nuniform vec2 uOutlineResolution;"
+        ).replace(
+          "#if defined ( USE_ENVMAP ) || defined ( USE_SKINNING )",
+          "#if 1"
+        ).replace(
+          "#include <project_vertex>",
+          `#include <project_vertex>
+	vec2 vrmOutlineNormal = transformedNormal.xy;
+	float vrmOutlineLen = length( vrmOutlineNormal );
+	if ( vrmOutlineLen > 0.00001 ) {
+		vrmOutlineNormal /= vrmOutlineLen;
+		gl_Position.xy += vrmOutlineNormal * uOutlineWidthPx * 2.0 / uOutlineResolution * gl_Position.w;
+	}
+	gl_Position.z += 0.0005 * gl_Position.w;`
+        );
+      };
+      material.customProgramCacheKey = () => "vrm-outline-px";
+      byKey.set(key, material);
+      this.materials.push(material);
+      return material;
+    };
+    for (const mesh of meshes) {
+      const resolved = options.colorFor?.(mesh);
+      const color = typeof resolved === "string" && resolved !== "" ? resolved : options.color;
+      const outlineMesh = this.createOutlineMesh(mesh, materialFor(color));
+      if (!outlineMesh) continue;
+      mesh.add(outlineMesh);
+      this.entries.push({ mesh: outlineMesh });
+    }
+  }
+  /** Remove every outline mesh and dispose its material (geometry is shared). */
+  clear() {
+    for (const entry of this.entries) {
+      const parent = entry.mesh.parent;
+      try {
+        parent?.remove(entry.mesh);
+      } catch {
+      }
+    }
+    this.entries = [];
+    for (const material of this.materials) {
+      try {
+        material.dispose();
+      } catch {
+      }
+    }
+    this.materials = [];
+    this.resolutionUniform = null;
+  }
+  dispose() {
+    this.clear();
+  }
+  createOutlineMesh(mesh, material) {
+    return createHullMesh(this.three, mesh, material);
+  }
+};
+function createHullMesh(three, mesh, material) {
+  const geometry = mesh.geometry;
+  if (!geometry) return null;
+  let outline;
+  const skinned = mesh;
+  if (skinned.isSkinnedMesh === true && typeof three.SkinnedMesh === "function") {
+    const created = new three.SkinnedMesh(geometry, material);
+    created.skeleton = skinned.skeleton;
+    if (created.bindMatrix && skinned.bindMatrix) created.bindMatrix.copy(skinned.bindMatrix);
+    if (created.bindMatrixInverse && skinned.bindMatrixInverse) {
+      created.bindMatrixInverse.copy(skinned.bindMatrixInverse);
+    }
+    if (skinned.bindMode !== void 0) created.bindMode = skinned.bindMode;
+    if (skinned.morphTargetInfluences) {
+      created.morphTargetInfluences = skinned.morphTargetInfluences;
+    }
+    if (skinned.morphTargetDictionary) {
+      created.morphTargetDictionary = skinned.morphTargetDictionary;
+    }
+    outline = created;
+  } else {
+    outline = new three.Mesh(geometry, material);
+  }
+  outline.name = "";
+  outline.userData[VRM_OUTLINE_FLAG] = true;
+  if (typeof mesh.frustumCulled === "boolean") outline.frustumCulled = mesh.frustumCulled;
+  outline.castShadow = false;
+  outline.receiveShadow = false;
+  return outline;
+}
+
+// src/adapters/vrm/render.ts
+var VRM_MATERIAL_RULES = {
+  skin: { kind: "skin", outline: true, shadeScale: 0.85, rimScale: 0.7 },
+  face: { kind: "face", outline: false, shadeScale: 0.8, rimScale: 0.7 },
+  hair: { kind: "hair", outline: true, shadeScale: 0.9, rimScale: 1 },
+  eyes: { kind: "eyes", outline: false, shadeScale: 0.25, rimScale: 0 },
+  cloth: { kind: "cloth", outline: true, shadeScale: 1, rimScale: 0.8 },
+  other: { kind: "other", outline: false, shadeScale: 0.4, rimScale: 0.3 }
+};
+var TOON_OUTLINE_DERIVE_SCALE = 0.04;
+function lower(value) {
+  return typeof value === "string" ? value.toLowerCase() : "";
+}
+function includesAny(text, tokens) {
+  if (text === "") return false;
+  for (const token of tokens) {
+    if (text.includes(token)) return true;
+  }
+  return false;
+}
+var EYE_TOKENS = [
+  "mayuge",
+  "eyeline",
+  "eyelash",
+  "lash",
+  "sirome",
+  "hitomi",
+  "eye",
+  "brow",
+  "noseline"
+];
+var CLOTH_TOKENS = [
+  "cf_m_top",
+  "cf_m_bot",
+  "cf_m_bra",
+  "cf_m_shorts",
+  "cf_m_socks",
+  "cf_m_shoes",
+  "acs_m_",
+  "top_deco",
+  "top_inner",
+  "top_d",
+  "heteacher",
+  "panties",
+  "shorts",
+  "socks",
+  "shoes",
+  "cloth",
+  "dress",
+  "shirt",
+  "jacket",
+  "skirt",
+  "glove",
+  "earring",
+  "garment",
+  "outfit_"
+];
+function classifyVrmMaterial(materialName, nodeName) {
+  const mat = lower(materialName);
+  const node = lower(nodeName);
+  if (mat.includes("cf_m_face") || mat.includes("face")) return "face";
+  if (mat.includes("cf_m_body") || mat.includes("skin") || mat.includes("cf_m_bnip")) {
+    return "skin";
+  }
+  if (mat.includes("hair")) return "hair";
+  if (includesAny(mat, EYE_TOKENS)) return "eyes";
+  if (includesAny(mat, CLOTH_TOKENS)) return "cloth";
+  if (includesAny(mat, ["tooth", "tang", "tongue", "mouth"])) return "other";
+  if (node.includes("hair")) return "hair";
+  if (includesAny(node, EYE_TOKENS)) return "eyes";
+  if (includesAny(node, CLOTH_TOKENS)) return "cloth";
+  if (node.includes("face")) return "face";
+  if (mat.includes("body") || node === "body" || node.startsWith("body_") || node.startsWith("bodyroot") || node.includes("body_cover")) {
+    return "skin";
+  }
+  return "other";
+}
+function colorClone(value, THREE) {
+  const source = value;
+  if (source && typeof source.clone === "function") {
+    try {
+      return source.clone();
+    } catch {
+    }
+  }
+  return typeof THREE.Color === "function" ? new THREE.Color(16777215) : null;
+}
+function clamp012(value) {
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(1, Math.max(0, value));
+}
+function toonToonyFactor(softness) {
+  const soft = Math.min(1, Math.max(0, Number.isFinite(softness) ? softness : 0));
+  return (1 - Math.pow(soft, 3)) * 0.985;
+}
+var MTOON_AMBIENT_LIT = "reflectedLight.indirectDiffuse += irradiance * BRDF_Lambert( material.diffuseColor );";
+var MTOON_AMBIENT_SHADE = "reflectedLight.indirectDiffuse += irradiance * BRDF_Lambert( material.shadeColor );";
+var MTOON_DIRECT_MIX = "mix( material.shadeColor, material.diffuseColor, shading )";
+var MTOON_SHADE_UNIFORM_DECL = "uniform vec3 shadeColorFactor;";
+var MTOON_DENSITY_UNIFORM_DECL = "uniform vec3 shadeColorFactor;\nuniform float uShadingDensity;\nuniform float uShadowBoundary;\nuniform float uShadowSpan;";
+var MTOON_SHADING_LINEARSTEP = "shading = linearstep( -1.0 + shadingToonyFactor, 1.0 - shadingToonyFactor, shading );";
+var MTOON_SHADING_SMOOTHSTEP = "float vrmShadowU = shading * 0.5 + 0.5;\n  shading = smoothstep( uShadowBoundary - 0.5 * uShadowSpan, uShadowBoundary + 0.5 * uShadowSpan, vrmShadowU );";
+function patchMToonAmbient(material) {
+  const shader = material;
+  if (typeof shader.fragmentShader !== "string") return;
+  if (!shader.fragmentShader.includes(MTOON_AMBIENT_LIT)) return;
+  shader.fragmentShader = shader.fragmentShader.split(MTOON_AMBIENT_LIT).join(MTOON_AMBIENT_SHADE);
+  material.needsUpdate = true;
+}
+function patchAnimeMToon(material, density, boundary, span) {
+  if (typeof material.fragmentShader !== "string") return;
+  let shader = material.fragmentShader;
+  if (!shader.includes("uniform float uShadowSpan;")) {
+    if (!shader.includes(MTOON_SHADE_UNIFORM_DECL)) return;
+    shader = shader.replace(MTOON_SHADE_UNIFORM_DECL, MTOON_DENSITY_UNIFORM_DECL);
+  }
+  if (shader.includes(MTOON_AMBIENT_LIT)) {
+    shader = shader.replace(
+      MTOON_AMBIENT_LIT,
+      "vec3 vrmAnimeAmbient = mix( material.diffuseColor, material.shadeColor, uShadingDensity );\n  reflectedLight.indirectDiffuse += irradiance * BRDF_Lambert( vrmAnimeAmbient );"
+    );
+  }
+  if (shader.includes(MTOON_DIRECT_MIX)) {
+    shader = shader.replace(
+      MTOON_DIRECT_MIX,
+      // Density 1 keeps the authored direct shading (and its cast-shadow
+      // factor); density 0 is exactly lit. The inner endpoints were swapped
+      // in 0.9.0, which cancelled the direct shade and hid cast shadows.
+      "mix( mix( material.diffuseColor, material.shadeColor, uShadingDensity ), material.diffuseColor, shading )"
+    );
+  }
+  if (shader.includes(MTOON_SHADING_LINEARSTEP)) {
+    shader = shader.replace(MTOON_SHADING_LINEARSTEP, MTOON_SHADING_SMOOTHSTEP);
+  }
+  material.fragmentShader = shader;
+  if (material.uniforms && typeof material.uniforms === "object") {
+    material.uniforms.uShadingDensity = { value: density };
+    material.uniforms.uShadowBoundary = { value: boundary };
+    material.uniforms.uShadowSpan = { value: span };
+  }
+  material.needsUpdate = true;
+}
+function buildToonParameters(original, kind, settings, THREE) {
+  const rule = VRM_MATERIAL_RULES[kind];
+  const alwaysLit = kind === "eyes";
+  const baseColor = original.color && typeof original.color.clone === "function" ? original.color.clone() : new THREE.Color(16777215);
+  const tintColor = settings.shading.colorOverride ?? settings.shading.tint;
+  const tint = typeof THREE.Color === "function" ? new THREE.Color(tintColor) : baseColor.clone();
+  const depth = Math.min(1, Math.max(0, settings.shading.depth * rule.shadeScale));
+  const shadeColor = alwaysLit ? baseColor.clone() : typeof THREE.Color === "function" ? new THREE.Color(16777215).lerp(tint, depth).multiplyScalar(1 - 0.55 * depth).multiply(baseColor) : baseColor.clone();
+  const rimStrength = alwaysLit ? 0 : Math.min(1, Math.max(0, settings.shading.rim * rule.rimScale));
+  const rimColor = typeof THREE.Color === "function" ? new THREE.Color(settings.light.color).multiplyScalar(rimStrength * 0.35) : void 0;
+  const map = original.map ?? null;
+  return {
+    name: typeof original.name === "string" ? original.name : "",
+    color: baseColor,
+    map,
+    normalMap: original.normalMap ?? null,
+    normalScale: original.normalScale && typeof original.normalScale.clone === "function" ? original.normalScale.clone() : new THREE.Vector2(1, 1),
+    emissive: original.emissive && typeof original.emissive.clone === "function" ? original.emissive.clone() : new THREE.Color(0),
+    emissiveIntensity: typeof original.emissiveIntensity === "number" ? original.emissiveIntensity : 1,
+    emissiveMap: original.emissiveMap ?? null,
+    shadeColorFactor: shadeColor,
+    shadeMultiplyTexture: map,
+    shadingShiftFactor: -0.35,
+    shadingToonyFactor: toonToonyFactor(settings.shading.softness),
+    giEqualizationFactor: 0.9,
+    parametricRimColorFactor: rimColor,
+    rimLightingMixFactor: 0,
+    parametricRimFresnelPowerFactor: 4,
+    parametricRimLiftFactor: 0,
+    outlineWidthMode: "none",
+    transparent: original.transparent === true,
+    opacity: typeof original.opacity === "number" ? original.opacity : 1,
+    alphaTest: typeof original.alphaTest === "number" ? original.alphaTest : 0,
+    depthWrite: original.depthWrite !== false,
+    depthTest: original.depthTest !== false,
+    side: original.side ?? THREE.FrontSide,
+    blending: original.blending ?? THREE.NormalBlending,
+    vertexColors: original.vertexColors === true,
+    ignoreVertexColor: original.vertexColors !== true,
+    fog: false
+  };
+}
+function buildPbrParameters(original, THREE) {
+  return {
+    name: typeof original.name === "string" ? original.name : "",
+    color: original.color && typeof original.color.clone === "function" ? original.color.clone() : new THREE.Color(16777215),
+    map: original.map ?? null,
+    normalMap: original.normalMap ?? null,
+    normalScale: original.normalScale && typeof original.normalScale.clone === "function" ? original.normalScale.clone() : new THREE.Vector2(1, 1),
+    emissive: original.emissive && typeof original.emissive.clone === "function" ? original.emissive.clone() : new THREE.Color(0),
+    emissiveIntensity: typeof original.emissiveIntensity === "number" ? original.emissiveIntensity : 1,
+    emissiveMap: original.emissiveMap ?? null,
+    roughness: 1,
+    metalness: 0,
+    transparent: original.transparent === true,
+    opacity: typeof original.opacity === "number" ? original.opacity : 1,
+    alphaTest: typeof original.alphaTest === "number" ? original.alphaTest : 0,
+    depthWrite: original.depthWrite !== false,
+    depthTest: original.depthTest !== false,
+    side: original.side ?? THREE.FrontSide,
+    blending: original.blending ?? THREE.NormalBlending,
+    vertexColors: original.vertexColors === true,
+    fog: false
+  };
+}
+function copyParamsOnto(target, original, kind, settings, THREE) {
+  const params = buildToonParameters(original, kind, settings, THREE);
+  const assign = (key, value) => {
+    try {
+      target[key] = value;
+    } catch {
+    }
+  };
+  assign("shadeColorFactor", params.shadeColorFactor);
+  assign("shadeMultiplyTexture", params.shadeMultiplyTexture);
+  assign("shadingShiftFactor", params.shadingShiftFactor);
+  assign("shadingToonyFactor", params.shadingToonyFactor);
+  assign("giEqualizationFactor", params.giEqualizationFactor);
+  assign("parametricRimColorFactor", params.parametricRimColorFactor);
+  assign("rimLightingMixFactor", params.rimLightingMixFactor);
+  assign("parametricRimFresnelPowerFactor", params.parametricRimFresnelPowerFactor);
+  assign("parametricRimLiftFactor", params.parametricRimLiftFactor);
+  assign("outlineWidthMode", "none");
+  target.needsUpdate = true;
+}
+function isMaterialArray(value) {
+  return Array.isArray(value);
+}
+function isOutlineMaterial(material) {
+  const source = material;
+  if (!source) return false;
+  if (source.isOutline === true) return true;
+  return typeof source.name === "string" && source.name.endsWith(" (Outline)");
+}
+function splitMToonPair(original) {
+  if (!isMaterialArray(original)) {
+    return { surface: original, outline: null, array: false };
+  }
+  if (original.length === 0) return null;
+  const outlineIndex = original.findIndex((material) => isOutlineMaterial(material));
+  if (outlineIndex >= 0) {
+    const surfaceIndex = original.findIndex((_, index) => index !== outlineIndex);
+    if (surfaceIndex >= 0) {
+      return {
+        surface: original[surfaceIndex],
+        outline: original[outlineIndex],
+        array: true
+      };
+    }
+  }
+  return null;
+}
+function materialHasMToon(material) {
+  const list = isMaterialArray(material) ? material : [material];
+  return list.some((item) => item?.isMToonMaterial === true);
+}
+function derivedOutlineColorHex(material, THREE) {
+  const partColor = material?.color;
+  if (!partColor || typeof partColor.clone !== "function" || typeof THREE.Color !== "function") {
+    return void 0;
+  }
+  try {
+    const color = new THREE.Color(partColor).multiplyScalar(TOON_OUTLINE_DERIVE_SCALE);
+    return `#${color.getHexString()}`;
+  } catch {
+    return void 0;
+  }
+}
+var VrmRenderApplier = class {
+  three;
+  mtoonCtor;
+  outline;
+  warn;
+  warnedRoots = /* @__PURE__ */ new WeakSet();
+  entries = /* @__PURE__ */ new Map();
+  root = null;
+  constructor(three, mtoonCtor, options = {}) {
+    this.three = three;
+    this.mtoonCtor = mtoonCtor;
+    this.outline = new VrmOutlineManager(three);
+    const warn = options.warn;
+    this.warn = typeof warn === "function" ? warn : (message) => {
+      const consoleLike = globalThis.console;
+      if (consoleLike && typeof consoleLike.warn === "function") {
+        consoleLike.warn(message);
+      }
+    };
+  }
+  /** Current number of attached outline meshes (diagnostics/tests). */
+  get outlineCount() {
+    return this.outline.count;
+  }
+  setResolution(width, height) {
+    this.outline.setResolution(width, height);
+  }
+  /**
+   * Apply resolved settings to `root`. Soft restores originals (or builds PBR
+   * from MToon core properties); Toon converts every mesh (garments included
+   * when attached under the root) and adds stage outlines; Anime uses the
+   * file's MToon materials as authored and falls back to Toon if none exist.
+   */
+  apply(root, settings, resolution) {
+    this.outline.setResolution(resolution.width, resolution.height);
+    if (this.root !== root) {
+      this.restoreAll();
+      this.root = root;
+    }
+    if (!root) {
+      this.outline.clear();
+      return;
+    }
+    const meshes = this.collectMeshes(root);
+    const meshSet = new Set(meshes);
+    for (const [mesh, entry] of [...this.entries]) {
+      if (!meshSet.has(mesh)) {
+        this.restoreEntry(mesh, entry);
+        this.entries.delete(mesh);
+      }
+    }
+    for (const mesh of meshes) {
+      if (!this.entries.has(mesh)) {
+        this.entries.set(mesh, {
+          original: mesh.material,
+          derived: null,
+          originalCastShadow: mesh.castShadow === true,
+          originalReceiveShadow: mesh.receiveShadow === true,
+          outlineMesh: null,
+          outlineMaterial: null
+        });
+      }
+      const kind = this.meshKind(mesh);
+      try {
+        mesh.castShadow = kind !== "eyes";
+        mesh.receiveShadow = true;
+      } catch {
+      }
+    }
+    if (settings.style === "pbr") {
+      this.outline.clear();
+      for (const mesh of meshes) {
+        const entry = this.entries.get(mesh);
+        this.clearEntryOutline(entry);
+        const next = this.derivePbr(entry.original);
+        this.assignDerived(mesh, entry, next);
+      }
+      return;
+    }
+    let effectiveStyle = settings.style;
+    if (settings.style === "anime") {
+      const hasMToon = meshes.some((mesh) => {
+        const entry = this.entries.get(mesh);
+        return entry ? materialHasMToon(entry.original) : false;
+      });
+      if (!hasMToon) {
+        effectiveStyle = "toon";
+        if (!this.warnedRoots.has(root)) {
+          this.warnedRoots.add(root);
+          this.warn(
+            "vrm: Anime style needs toon materials in the model; falling back to Toon"
+          );
+        }
+      }
+    }
+    for (const mesh of meshes) {
+      const entry = this.entries.get(mesh);
+      this.clearEntryOutline(entry);
+      if (effectiveStyle === "anime") {
+        const anime = this.deriveAnime(entry.original, mesh.name, settings);
+        this.assignDerived(mesh, entry, anime.surface);
+        if (anime.outline) this.attachEntryOutline(mesh, entry, anime.outline);
+      } else {
+        const next = this.deriveToon(entry.original, mesh.name, settings);
+        this.assignDerived(mesh, entry, next);
+      }
+    }
+    const pixelWidth = outlinePixelWidth(settings.outline.width);
+    if (effectiveStyle === "toon" && pixelWidth > 0 && settings.outline.density > 0) {
+      this.outline.apply(
+        root,
+        {
+          color: settings.outline.color,
+          pixelWidth,
+          density: settings.outline.density,
+          colorFor: settings.outline.colorMode === "model" ? (mesh) => {
+            const material = mesh.material;
+            if (isMaterialArray(material)) return void 0;
+            return derivedOutlineColorHex(
+              material,
+              this.three
+            );
+          } : void 0
+        },
+        (mesh) => this.isOutlineEligible(mesh)
+      );
+    } else {
+      this.outline.clear();
+    }
+  }
+  /** Restore every mesh's original material and remove all outlines. */
+  clear() {
+    this.restoreAll();
+    this.outline.clear();
+    this.root = null;
+  }
+  dispose() {
+    this.clear();
+    this.outline.dispose();
+  }
+  collectMeshes(root) {
+    const meshes = [];
+    root.traverse?.((object) => {
+      const candidate = object;
+      if (candidate.userData?.[VRM_OUTLINE_FLAG] === true) return;
+      if (candidate.isMesh === true) meshes.push(candidate);
+    });
+    return meshes;
+  }
+  isOutlineEligible(mesh) {
+    const material = mesh.material;
+    if (!material || isMaterialArray(material)) return false;
+    const source = material;
+    if (source.transparent === true) return false;
+    if (typeof source.opacity === "number" && source.opacity < 1) return false;
+    if (typeof source.alphaTest === "number" && source.alphaTest > 0) return false;
+    const kind = classifyVrmMaterial(source.name, mesh.name);
+    return VRM_MATERIAL_RULES[kind].outline;
+  }
+  meshKind(mesh) {
+    const entry = this.entries.get(mesh);
+    const material = entry ? entry.original : mesh.material;
+    const list = isMaterialArray(material) ? material : [material];
+    const surface = list.find((item) => !isOutlineMaterial(item)) ?? list[0];
+    return classifyVrmMaterial(surface?.name, mesh.name);
+  }
+  clearEntryOutline(entry) {
+    const outlineMesh = entry.outlineMesh;
+    if (outlineMesh) {
+      try {
+        outlineMesh.parent?.remove(outlineMesh);
+      } catch {
+      }
+    }
+    if (entry.outlineMaterial && entry.outlineMaterial !== entry.original) {
+      this.disposeMaterial(entry.outlineMaterial);
+    }
+    entry.outlineMesh = null;
+    entry.outlineMaterial = null;
+  }
+  attachEntryOutline(mesh, entry, material) {
+    const overlay = createHullMesh(this.three, mesh, material);
+    if (!overlay) {
+      this.disposeMaterial(material);
+      return;
+    }
+    try {
+      mesh.add(overlay);
+    } catch {
+      this.disposeMaterial(material);
+      return;
+    }
+    entry.outlineMesh = overlay;
+    entry.outlineMaterial = material;
+  }
+  assignDerived(mesh, entry, next) {
+    const resolved = next ?? entry.original;
+    if (entry.derived && entry.derived !== entry.original && entry.derived !== resolved) {
+      this.disposeMaterial(entry.derived);
+    }
+    if (resolved === entry.original) {
+      entry.derived = null;
+    } else {
+      entry.derived = resolved;
+    }
+    try {
+      mesh.material = resolved;
+    } catch {
+    }
+  }
+  derivePbr(original) {
+    const pair = splitMToonPair(original);
+    if (pair) {
+      const surface = pair.surface;
+      if (surface.isMToonMaterial === true) {
+        const material = this.makePbr(surface);
+        return material ?? original;
+      }
+      if (pair.array) return original;
+    }
+    if (isMaterialArray(original)) {
+      let changed = false;
+      const mapped = original.map((material) => {
+        const source2 = material;
+        if (source2.isMToonMaterial === true) {
+          const pbr = this.makePbr(source2);
+          if (pbr) {
+            changed = true;
+            return pbr;
+          }
+        }
+        return material;
+      });
+      return changed ? mapped : original;
+    }
+    const source = original;
+    if (source.isMToonMaterial === true) {
+      const material = this.makePbr(source);
+      return material ?? original;
+    }
+    return original;
+  }
+  makePbr(source) {
+    const Ctor = this.three.MeshStandardMaterial;
+    if (typeof Ctor !== "function") return null;
+    const params = buildPbrParameters(source, this.three);
+    return new Ctor(params);
+  }
+  deriveToon(original, nodeName, settings) {
+    const pair = splitMToonPair(original);
+    if (pair && pair.array) {
+      return this.convertOne(pair.surface, nodeName, settings);
+    }
+    if (isMaterialArray(original)) {
+      return original.map((material) => this.convertOne(material, nodeName, settings));
+    }
+    return this.convertOne(original, nodeName, settings);
+  }
+  deriveAnime(original, nodeName, settings) {
+    const list = isMaterialArray(original) ? original : [original];
+    const hasMToonSurface = list.some(
+      (item) => !isOutlineMaterial(item) && item.isMToonMaterial === true
+    );
+    if (!isMaterialArray(original) && !isOutlineMaterial(original)) {
+      const source = original;
+      return {
+        surface: source.isMToonMaterial === true ? this.convertMToonAnime(source, nodeName, settings) : this.convertOne(original, nodeName, settings),
+        outline: null
+      };
+    }
+    const surfaces = [];
+    let outlineSource = null;
+    let surfaceName;
+    for (const item of list) {
+      const source = item;
+      if (isOutlineMaterial(item)) {
+        if (outlineSource === null) outlineSource = source;
+        continue;
+      }
+      if (surfaceName === void 0 && typeof source.name === "string") {
+        surfaceName = source.name;
+      }
+      surfaces.push(
+        source.isMToonMaterial === true ? this.convertMToonAnime(source, nodeName, settings) : this.convertOne(item, nodeName, settings)
+      );
+    }
+    if (surfaces.length === 0) {
+      const first = list[0];
+      return { surface: this.convertOne(first, nodeName, settings), outline: null };
+    }
+    let outline = null;
+    if (hasMToonSurface && outlineSource && typeof outlineSource.clone === "function") {
+      const outlineClone = outlineSource.clone();
+      this.applyAnimeOutline(
+        outlineClone,
+        outlineSource,
+        surfaceName,
+        nodeName,
+        settings
+      );
+      outline = outlineClone;
+    }
+    return {
+      surface: surfaces.length === 1 ? surfaces[0] : surfaces,
+      outline
+    };
+  }
+  convertOne(original, nodeName, settings) {
+    const source = original;
+    const kind = classifyVrmMaterial(source.name, nodeName);
+    if (source.isMToonMaterial === true && typeof source.clone === "function") {
+      const cloned = source.clone();
+      copyParamsOnto(cloned, source, kind, settings, this.three);
+      const material2 = cloned;
+      patchMToonAmbient(material2);
+      return material2;
+    }
+    if (!this.mtoonCtor) return original;
+    const params = buildToonParameters(source, kind, settings, this.three);
+    const material = new this.mtoonCtor(params);
+    patchMToonAmbient(material);
+    return material;
+  }
+  convertMToonAnime(original, nodeName, settings) {
+    if (typeof original.clone !== "function") return original;
+    const cloned = original.clone();
+    const kind = classifyVrmMaterial(original.name, nodeName);
+    const rule = RENDER_SHADOW_TYPE_RULES[settings.shading.type];
+    const authoredShift = typeof original.shadingShiftFactor === "number" && Number.isFinite(original.shadingShiftFactor) ? original.shadingShiftFactor : typeof cloned.shadingShiftFactor === "number" && Number.isFinite(cloned.shadingShiftFactor) ? cloned.shadingShiftFactor : 0;
+    const reach = typeof settings.shading.reach === "number" && Number.isFinite(settings.shading.reach) ? settings.shading.reach : 1;
+    cloned.shadingShiftFactor = authoredShift * reach * (rule.reachScale ?? 1);
+    if (kind === "eyes") {
+      const lit = colorClone(cloned.color ?? original.color, this.three);
+      cloned.shadeColorFactor = lit ?? void 0;
+      cloned.shadeMultiplyTexture = cloned.map ?? original.map ?? cloned.shadeMultiplyTexture ?? null;
+      cloned.parametricRimColorFactor = typeof this.three.Color === "function" ? new this.three.Color(0, 0, 0) : void 0;
+      cloned.needsUpdate = true;
+      return cloned;
+    }
+    if (typeof settings.shading.colorOverride === "string") {
+      if (typeof this.three.Color === "function") {
+        cloned.shadeColorFactor = new this.three.Color(settings.shading.colorOverride);
+      }
+    }
+    const rimScale = clamp012(settings.shading.rim);
+    const baseRim = original.parametricRimColorFactor;
+    if (baseRim && typeof baseRim.clone === "function") {
+      cloned.parametricRimColorFactor = baseRim.clone().multiplyScalar(rimScale);
+    } else if (typeof this.three.Color === "function") {
+      cloned.parametricRimColorFactor = new this.three.Color(0, 0, 0);
+    }
+    const effectiveDensity = rule.noShadow ? 0 : clamp012(settings.shading.density);
+    patchAnimeMToon(cloned, effectiveDensity, rule.boundary, rule.span);
+    cloned.needsUpdate = true;
+    return cloned;
+  }
+  applyAnimeOutline(outlineClone, outlineSource, surfaceName, nodeName, settings) {
+    const kind = classifyVrmMaterial(surfaceName, nodeName);
+    const allowOutline = VRM_MATERIAL_RULES[kind].outline;
+    if (!allowOutline) {
+      outlineClone.visible = false;
+      outlineClone.opacity = 0;
+      outlineClone.outlineWidthFactor = 0;
+      outlineClone.needsUpdate = true;
+      return;
+    }
+    const width = settings.outline.width;
+    if (!Number.isFinite(width) || width <= 0) {
+      outlineClone.visible = false;
+      outlineClone.opacity = 0;
+      outlineClone.outlineWidthFactor = 0;
+      outlineClone.needsUpdate = true;
+      return;
+    }
+    const neutral = 0.5;
+    const authoredWidth = typeof outlineSource.outlineWidthFactor === "number" && Number.isFinite(outlineSource.outlineWidthFactor) ? outlineSource.outlineWidthFactor : typeof outlineClone.outlineWidthFactor === "number" ? outlineClone.outlineWidthFactor : 0;
+    const widthFactor = authoredWidth * (width / neutral);
+    outlineClone.outlineWidthFactor = widthFactor;
+    if (authoredWidth <= 0 || !Number.isFinite(widthFactor) || widthFactor <= 0) {
+      outlineClone.visible = false;
+    }
+    const density = clamp012(settings.outline.density);
+    const baseOpacity = typeof outlineSource.opacity === "number" && Number.isFinite(outlineSource.opacity) ? outlineSource.opacity : 1;
+    outlineClone.opacity = baseOpacity * density;
+    if (density < 1) {
+      outlineClone.transparent = true;
+      outlineClone.depthWrite = false;
+    }
+    if (density <= 0) {
+      outlineClone.visible = false;
+    }
+    if (settings.outline.colorMode === "fixed" && typeof this.three.Color === "function") {
+      outlineClone.outlineColorFactor = new this.three.Color(settings.outline.color);
+    }
+    outlineClone.needsUpdate = true;
+  }
+  restoreAll() {
+    for (const [mesh, entry] of this.entries) {
+      this.restoreEntry(mesh, entry);
+    }
+    this.entries.clear();
+  }
+  restoreEntry(mesh, entry) {
+    this.clearEntryOutline(entry);
+    try {
+      mesh.material = entry.original;
+    } catch {
+    }
+    try {
+      mesh.castShadow = entry.originalCastShadow;
+      mesh.receiveShadow = entry.originalReceiveShadow;
+    } catch {
+    }
+    if (entry.derived && entry.derived !== entry.original) {
+      this.disposeMaterial(entry.derived);
+    }
+    entry.derived = null;
+  }
+  disposeMaterial(material) {
+    const list = isMaterialArray(material) ? material : [material];
+    for (const item of list) {
+      try {
+        item?.dispose?.();
+      } catch {
+      }
+    }
+  }
+};
+
+// src/adapters/vrm/texture.ts
+var TEXTURE_CAP_PLUGIN_NAME = "AVATAR_STAGE_TEXTURE_CAP";
+function toUint8Array(value) {
+  if (value instanceof Uint8Array) return value;
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  if (ArrayBuffer.isView(value)) {
+    return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  }
+  return null;
+}
+function decodeDataUri(uri) {
+  if (!uri.startsWith("data:")) return null;
+  const comma = uri.indexOf(",");
+  if (comma < 0) return null;
+  const header = uri.slice(0, comma);
+  const payload = uri.slice(comma + 1);
+  const mime = header.slice(5).split(";")[0] || "image/png";
+  if (header.toLowerCase().includes(";base64")) {
+    try {
+      const binary = atob(payload);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+      return { bytes, mimeType: mime };
+    } catch {
+      return null;
+    }
+  }
+  try {
+    return { bytes: new TextEncoder().encode(decodeURIComponent(payload)), mimeType: mime };
+  } catch {
+    return null;
+  }
+}
+function mimeFromUri(uri) {
+  if (!uri) return "image/png";
+  if (uri.startsWith("data:")) {
+    const mime = uri.slice(5).split(/[;,]/)[0];
+    return mime && mime.startsWith("image/") ? mime : "image/png";
+  }
+  const path = uri.toLowerCase().split(/[?#]/)[0] ?? "";
+  if (path.endsWith(".jpg") || path.endsWith(".jpeg")) return "image/jpeg";
+  if (path.endsWith(".webp")) return "image/webp";
+  if (path.endsWith(".gif")) return "image/gif";
+  if (path.endsWith(".ktx2")) return "image/ktx2";
+  return "image/png";
+}
+function numberOrUndefined(value) {
+  return typeof value === "number" && Number.isFinite(value) ? value : void 0;
+}
+function mapFilter(three, value, fallback) {
+  const constants = three;
+  const pick = (name, fallbackValue) => {
+    const constant = constants[name];
+    return typeof constant === "number" ? constant : fallbackValue;
+  };
+  switch (value) {
+    case 9728:
+      return pick("NearestFilter", fallback);
+    case 9729:
+      return pick("LinearFilter", fallback);
+    case 9984:
+      return pick("NearestMipmapNearestFilter", fallback);
+    case 9985:
+      return pick("LinearMipmapNearestFilter", fallback);
+    case 9986:
+      return pick("NearestMipmapLinearFilter", fallback);
+    case 9987:
+      return pick("LinearMipmapLinearFilter", fallback);
+    default:
+      return fallback;
+  }
+}
+function mapWrap(three, value, fallback) {
+  const constants = three;
+  const pick = (name, fallbackValue) => {
+    const constant = constants[name];
+    return typeof constant === "number" ? constant : fallbackValue;
+  };
+  switch (value) {
+    case 33071:
+      return pick("ClampToEdgeWrapping", fallback);
+    case 33648:
+      return pick("MirroredRepeatWrapping", fallback);
+    case 10497:
+      return pick("RepeatWrapping", fallback);
+    default:
+      return fallback;
+  }
+}
+function createTextureCapPlugin(three, parser, options) {
+  const cap = typeof options.cap === "number" && Number.isFinite(options.cap) && options.cap > 0 ? Math.floor(options.cap) : 0;
+  const bitmapCache = /* @__PURE__ */ new Map();
+  const loadBytes = async (sourceDef) => {
+    if (typeof sourceDef.bufferView === "number") {
+      const bufferView = await parser.getDependency("bufferView", sourceDef.bufferView);
+      const bytes = toUint8Array(bufferView);
+      if (!bytes) return null;
+      const mime = typeof sourceDef.mimeType === "string" && sourceDef.mimeType.trim() !== "" ? sourceDef.mimeType.trim() : mimeFromUri(typeof sourceDef.uri === "string" ? sourceDef.uri : void 0);
+      return { bytes, mimeType: mime };
+    }
+    if (typeof sourceDef.uri === "string") {
+      const data = decodeDataUri(sourceDef.uri);
+      if (data) return data;
+      if (/^data:/i.test(sourceDef.uri)) return null;
+      if (typeof fetch !== "function") return null;
+      let url = sourceDef.uri;
+      const basePath = parser.options?.path;
+      if (basePath && !/^[a-z][a-z0-9+.-]*:/i.test(url) && !url.startsWith("/")) {
+        url = basePath + url;
+      }
+      try {
+        const response = await fetch(url);
+        if (!response.ok) return null;
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        return { bytes, mimeType: mimeFromUri(sourceDef.uri) };
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  };
+  const resizedBitmapFor = (sourceIndex, targetWidth, targetHeight, bytes, mimeType) => {
+    const cached = bitmapCache.get(sourceIndex);
+    if (cached) return cached;
+    const promise = (async () => {
+      const blob = new Blob([new Uint8Array(bytes).buffer], { type: mimeType });
+      const optionsForBitmap = {
+        resizeWidth: targetWidth,
+        resizeHeight: targetHeight,
+        resizeQuality: "high",
+        premultiplyAlpha: "none",
+        colorSpaceConversion: "none"
+      };
+      return await createImageBitmap(blob, optionsForBitmap);
+    })();
+    bitmapCache.set(sourceIndex, promise);
+    promise.catch(() => {
+      if (bitmapCache.get(sourceIndex) === promise) bitmapCache.delete(sourceIndex);
+    });
+    return promise;
+  };
+  return {
+    name: TEXTURE_CAP_PLUGIN_NAME,
+    loadTexture(textureIndex) {
+      const json = parser.json;
+      const textures = Array.isArray(json.textures) ? json.textures : [];
+      const images = Array.isArray(json.images) ? json.images : [];
+      const textureDef = textures[textureIndex];
+      if (!textureDef) return null;
+      const sourceIndex = numberOrUndefined(textureDef.source);
+      if (sourceIndex === void 0 || sourceIndex < 0) return null;
+      const sourceDef = images[sourceIndex];
+      if (!sourceDef) return null;
+      const mimeType = typeof sourceDef.mimeType === "string" && sourceDef.mimeType.trim() !== "" ? sourceDef.mimeType.trim() : mimeFromUri(typeof sourceDef.uri === "string" ? sourceDef.uri : void 0);
+      if (mimeType === "image/ktx2") return null;
+      if (cap <= 0) return null;
+      if (typeof createImageBitmap !== "function") return null;
+      const delegate = () => {
+        return Promise.resolve(parser.loadTexture(textureIndex));
+      };
+      return (async () => {
+        const raw = await loadBytes(sourceDef);
+        if (!raw) return delegate();
+        const dims = imageDimensions(raw.bytes);
+        if (!dims) return delegate();
+        const target = cappedTextureSize(dims.width, dims.height, cap);
+        if (target.width === dims.width && target.height === dims.height) {
+          return delegate();
+        }
+        const bitmap = await resizedBitmapFor(
+          sourceIndex,
+          target.width,
+          target.height,
+          raw.bytes,
+          raw.mimeType
+        );
+        const texture = new three.Texture(bitmap);
+        texture.flipY = false;
+        const textureName = typeof textureDef.name === "string" && textureDef.name.trim() !== "" ? textureDef.name : typeof sourceDef.name === "string" && sourceDef.name.trim() !== "" ? sourceDef.name : typeof sourceDef.uri === "string" && !sourceDef.uri.startsWith("data:image/") ? sourceDef.uri : "";
+        texture.name = textureName;
+        const sampler = numberOrUndefined(textureDef.sampler) !== void 0 ? json.samplers?.[numberOrUndefined(textureDef.sampler)] : void 0;
+        const constants = three;
+        const numberConst = (name, fallback) => {
+          const constant = constants[name];
+          return typeof constant === "number" ? constant : fallback;
+        };
+        const linearFilter = numberConst("LinearFilter", 1006);
+        const linearMipmapLinearFilter = numberConst("LinearMipmapLinearFilter", 1008);
+        const nearestFilter = numberConst("NearestFilter", 1003);
+        const repeatWrapping = numberConst("RepeatWrapping", 1e3);
+        texture.magFilter = mapFilter(three, sampler?.magFilter, linearFilter);
+        texture.minFilter = mapFilter(three, sampler?.minFilter, linearMipmapLinearFilter);
+        texture.wrapS = mapWrap(three, sampler?.wrapS, repeatWrapping);
+        texture.wrapT = mapWrap(three, sampler?.wrapT, repeatWrapping);
+        texture.generateMipmaps = texture.minFilter !== nearestFilter && texture.minFilter !== linearFilter;
+        if (sourceDef.extras && typeof sourceDef.extras === "object") {
+          try {
+            Object.assign(texture.userData, sourceDef.extras);
+          } catch {
+          }
+        }
+        texture.userData.mimeType = mimeType;
+        texture.needsUpdate = true;
+        try {
+          parser.associations?.set?.(texture, { textures: textureIndex });
+        } catch {
+        }
+        return texture;
+      })();
+    }
+  };
+}
+function collectVrmTextures(root) {
+  if (!root) return [];
+  const nodes = /* @__PURE__ */ new Set();
+  const textures = /* @__PURE__ */ new Set();
+  const result = [];
+  const visitNode = (node) => {
+    if (!node || typeof node !== "object" || nodes.has(node)) return;
+    nodes.add(node);
+    const record = node;
+    if (Array.isArray(record.children)) {
+      for (const child of record.children) visitNode(child);
+    }
+    if (record.material === void 0 || record.material === null) return;
+    const materials = Array.isArray(record.material) ? record.material : [record.material];
+    for (const material of materials) {
+      if (!material || typeof material !== "object") continue;
+      for (const value of Object.values(material)) {
+        if (!value || typeof value !== "object") continue;
+        const candidate = value;
+        if (candidate.isTexture !== true) continue;
+        if (textures.has(candidate)) continue;
+        textures.add(candidate);
+        const image = candidate.image ?? candidate.source?.data;
+        if (!image) continue;
+        const width = typeof image.width === "number" && image.width > 0 ? image.width : typeof image.naturalWidth === "number" && image.naturalWidth > 0 ? image.naturalWidth : 0;
+        const height = typeof image.height === "number" && image.height > 0 ? image.height : typeof image.naturalHeight === "number" && image.naturalHeight > 0 ? image.naturalHeight : 0;
+        if (width <= 0 || height <= 0) continue;
+        const name = typeof candidate.name === "string" && candidate.name !== "" ? candidate.name : typeof image.name === "string" ? image.name : "";
+        result.push({ name, width, height });
+      }
+    }
+  };
+  const traverse = (node) => {
+    if (!node || typeof node !== "object") return;
+    const record = node;
+    if (typeof record.traverse === "function") {
+      record.traverse((child) => visitNode(child));
+      return;
+    }
+    visitNode(node);
+  };
+  traverse(root);
+  return result;
+}
+
 // src/adapters/vrm/runtime.ts
+var VRM_SHADOW_MAP_SIZE = 1024;
+var VRM_SHADOW_BIAS = -5e-4;
+var VRM_SHADOW_NORMAL_BIAS = 0.02;
 var VrmRuntimeLoadError = class extends Error {
   constructor(message, options) {
     super(message, options);
@@ -1030,21 +2369,33 @@ async function loadVrmModel(url, format, options = {}) {
     );
   }
   const loader = new GLTFLoader();
-  if (format === "vrm") {
-    let VRMLoaderPlugin;
-    try {
-      ({ VRMLoaderPlugin } = await import('@pixiv/three-vrm'));
-    } catch (cause) {
-      throw new VrmRuntimeLoadError(
-        "the VRM runtime is not installed; add @pixiv/three-vrm to the host",
-        { cause }
-      );
-    }
-    loader.register((parser) => new VRMLoaderPlugin(parser));
+  let VRMLoaderPlugin;
+  try {
+    ({ VRMLoaderPlugin } = await import('@pixiv/three-vrm'));
+  } catch (cause) {
+    throw new VrmRuntimeLoadError(
+      "the VRM runtime is not installed; add @pixiv/three-vrm to the host",
+      { cause }
+    );
+  }
+  loader.register((parser) => new VRMLoaderPlugin(parser));
+  if (typeof options.textureCap === "number" && Number.isFinite(options.textureCap) && options.textureCap > 0) {
+    const cap = Math.floor(options.textureCap);
+    loader.register(
+      ((parser) => createTextureCapPlugin(THREE, parser, {
+        cap
+      }))
+    );
   }
   let gltf;
   const fetchBytes = options.fetchBytes;
-  if (typeof fetchBytes === "function") {
+  if (options.buffer !== void 0) {
+    try {
+      gltf = await loader.parseAsync(options.buffer, "");
+    } catch (cause) {
+      throw new VrmRuntimeLoadError(`failed to load the model: ${url}`, { cause });
+    }
+  } else if (typeof fetchBytes === "function") {
     let response;
     try {
       response = await fetchBytes(url);
@@ -1079,6 +2430,7 @@ async function loadVrmModel(url, format, options = {}) {
   return {
     root,
     vrm,
+    textures: collectVrmTextures(root),
     dispose: () => {
       const scene = vrm?.scene ?? gltf.scene;
       scene.traverse?.((object) => {
@@ -1091,7 +2443,7 @@ async function loadVrmModel(url, format, options = {}) {
     }
   };
 }
-var defaultVrmModelLoader = (url, format) => loadVrmModel(url, format);
+var defaultVrmModelLoader = (url, format, options) => loadVrmModel(url, format, options);
 function positiveNumber(value) {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
 }
@@ -1103,6 +2455,85 @@ function removeOwnedCanvas(canvas) {
     } catch {
     }
   }
+}
+function threeNumericConstant(three, name) {
+  if (!three || typeof three !== "object") return void 0;
+  try {
+    const value = three[name];
+    return typeof value === "number" ? value : void 0;
+  } catch {
+    return void 0;
+  }
+}
+function fitDirectionalShadowCamera(lightPosition, bounds) {
+  const fallback = {
+    left: -1.5,
+    right: 1.5,
+    top: 1.5,
+    bottom: -1.5,
+    near: 0.1,
+    far: 10
+  };
+  if (!bounds) return fallback;
+  const [lx, ly, lz] = lightPosition;
+  const [minX, minY, minZ] = bounds.min;
+  const [maxX, maxY, maxZ] = bounds.max;
+  const cx = (minX + maxX) / 2;
+  const cy = (minY + maxY) / 2;
+  const cz = (minZ + maxZ) / 2;
+  const half = 0.5 * Math.hypot(maxX - minX, maxY - minY, maxZ - minZ);
+  const lightLength = Math.hypot(lx, ly, lz);
+  if (!(half > 0) || !(lightLength > 0) || ![cx, cy, cz, half, lightLength].every((value) => Number.isFinite(value))) {
+    return fallback;
+  }
+  const axisX = -lx / lightLength;
+  const axisY = -ly / lightLength;
+  const axisZ = -lz / lightLength;
+  const centerAlong = cx * axisX + cy * axisY + cz * axisZ;
+  const perpX = cx - centerAlong * axisX;
+  const perpY = cy - centerAlong * axisY;
+  const perpZ = cz - centerAlong * axisZ;
+  const offset = Math.hypot(perpX, perpY, perpZ);
+  const radius = Math.max(0.25, (half + offset) * 1.05);
+  const distance = (cx - lx) * axisX + (cy - ly) * axisY + (cz - lz) * axisZ;
+  const near = Math.max(0.1, distance - half - 0.5);
+  const far = Math.max(near + 0.5, distance + half + 0.5);
+  return { left: -radius, right: radius, top: radius, bottom: -radius, near, far };
+}
+function threeFunction(three, name) {
+  if (!three || typeof three !== "object") return false;
+  try {
+    return typeof three[name] === "function";
+  } catch {
+    return false;
+  }
+}
+function toneMappingValue(three, mode) {
+  switch (mode) {
+    case "neutral":
+      return threeNumericConstant(three, "NeutralToneMapping") ?? 7;
+    case "agx":
+      return threeNumericConstant(three, "AgXToneMapping") ?? 6;
+    case "aces":
+      return threeNumericConstant(three, "ACESFilmicToneMapping") ?? 4;
+    case "none":
+    default:
+      return threeNumericConstant(three, "NoToneMapping") ?? 0;
+  }
+}
+function setLightColor(light, hex) {
+  if (!light) return;
+  const raw = light.color;
+  if (raw && typeof raw === "object") {
+    const color = raw;
+    try {
+      if (typeof color.set === "function") color.set(hex);
+      else if (typeof color.setHex === "function") color.setHex(parseInt(hex.slice(1), 16));
+    } catch {
+    }
+    return;
+  }
+  light.color = parseInt(hex.slice(1), 16);
 }
 function defaultVrmViewportFactory(target) {
   if (!target) return null;
@@ -1150,12 +2581,76 @@ function defaultVrmViewportFactory(target) {
   let disposed = false;
   let pending = null;
   let threeModule = null;
+  let mtoonCtor = null;
   let renderer = null;
   let scene = null;
   let camera = null;
+  let ambientLight = null;
+  let keyLight = null;
+  let fillLight = null;
+  let renderApplier = null;
+  let desiredRender = resolveRenderSettings(null);
+  let renderDirty = true;
+  let desiredView = { kind: "body" };
+  let headBone = null;
   let attached = null;
   let lastWidth = 0;
   let lastHeight = 0;
+  let graphicsErrorHandler = null;
+  let warningHandler = null;
+  let contextLostNotified = false;
+  const notifyWarning = (message) => {
+    if (disposed) return;
+    const handler = warningHandler;
+    if (!handler) return;
+    try {
+      handler(message);
+    } catch {
+    }
+  };
+  const notifyGraphicsError = (error) => {
+    if (disposed) return;
+    const handler = graphicsErrorHandler;
+    if (!handler) return;
+    try {
+      handler(error);
+    } catch {
+    }
+  };
+  const onContextLost = (event) => {
+    try {
+      const prevent = event?.preventDefault;
+      if (typeof prevent === "function") prevent.call(event);
+    } catch {
+    }
+    if (contextLostNotified) return;
+    contextLostNotified = true;
+    notifyGraphicsError(new Error("WebGL context lost"));
+  };
+  const onContextRestored = () => {
+    contextLostNotified = false;
+  };
+  try {
+    canvas.addEventListener?.("webglcontextlost", onContextLost);
+    canvas.addEventListener?.("webglcontextrestored", onContextRestored);
+  } catch {
+  }
+  const checkGraphicsHealth = () => {
+    const gl = context;
+    if (!gl) return;
+    try {
+      if (typeof gl.isContextLost === "function" && gl.isContextLost()) {
+        throw new Error("WebGL context lost");
+      }
+      if (typeof gl.getError === "function") {
+        const error = gl.getError();
+        if (error === 1285) throw new Error("WebGL OUT_OF_MEMORY");
+        if (error === 37442) throw new Error("WebGL CONTEXT_LOST_WEBGL");
+      }
+    } catch (error) {
+      if (isGraphicsMemoryError(error)) throw error;
+    }
+  };
   const ensure = () => {
     if (!pending) {
       pending = (async () => {
@@ -1174,9 +2669,10 @@ function defaultVrmViewportFactory(target) {
         const nextCamera = new THREE.PerspectiveCamera(30, width / height, 0.1, 100);
         nextCamera.position.set(0, 1, 3.2);
         nextCamera.lookAt(0, 0.9, 0);
-        nextScene.add(new THREE.AmbientLight(16777215, 1.6));
+        const createdAmbient = new THREE.AmbientLight(16777215, 1.6);
+        nextScene.add(createdAmbient);
         const key = new THREE.DirectionalLight(16777215, 1.4);
-        key.position.set(1, 2, 2);
+        key.position?.set?.(1, 2, 2);
         nextScene.add(key);
         if (disposed) {
           created.dispose();
@@ -1185,9 +2681,153 @@ function defaultVrmViewportFactory(target) {
         renderer = created;
         scene = nextScene;
         camera = nextCamera;
+        ambientLight = createdAmbient;
+        keyLight = key;
+        renderApplier = new VrmRenderApplier(THREE, mtoonCtor, { warn: notifyWarning });
+        renderDirty = true;
+        if (threeFunction(THREE, "ShaderMaterial")) {
+          void import('@pixiv/three-vrm').then((vrmRuntime) => {
+            if (disposed) return;
+            if (typeof vrmRuntime.MToonMaterial === "function") {
+              mtoonCtor = vrmRuntime.MToonMaterial;
+              renderApplier?.dispose();
+              renderApplier = new VrmRenderApplier(THREE, mtoonCtor, { warn: notifyWarning });
+              renderDirty = true;
+            }
+          }).catch(() => {
+            mtoonCtor = null;
+          });
+        }
       })();
     }
     return pending;
+  };
+  const applyKeyShadow = (light, mode, enabled, lightPosition) => {
+    try {
+      light.castShadow = enabled;
+    } catch {
+    }
+    const shadow = light.shadow;
+    if (!shadow) return;
+    const mapSize = shadow.mapSize;
+    if (mapSize) {
+      if (typeof mapSize.set === "function") {
+        try {
+          mapSize.set(VRM_SHADOW_MAP_SIZE, VRM_SHADOW_MAP_SIZE);
+        } catch {
+        }
+      } else {
+        try {
+          mapSize.x = VRM_SHADOW_MAP_SIZE;
+          mapSize.y = VRM_SHADOW_MAP_SIZE;
+        } catch {
+        }
+      }
+    }
+    try {
+      shadow.bias = VRM_SHADOW_BIAS;
+      shadow.normalBias = VRM_SHADOW_NORMAL_BIAS;
+      shadow.radius = RENDER_SHADOW_RADIUS;
+      shadow.intensity = RENDER_SHADOW_STRENGTHS[mode];
+    } catch {
+    }
+    const camera2 = shadow.camera;
+    if (camera2) {
+      const bounds = attached ? readBounds(attached) : null;
+      const fit = fitDirectionalShadowCamera(lightPosition, bounds);
+      try {
+        camera2.left = fit.left;
+        camera2.right = fit.right;
+        camera2.top = fit.top;
+        camera2.bottom = fit.bottom;
+        camera2.near = fit.near;
+        camera2.far = fit.far;
+      } catch {
+      }
+      try {
+        camera2.updateProjectionMatrix?.();
+      } catch {
+      }
+    }
+    if (enabled) {
+      try {
+        shadow.needsUpdate = true;
+      } catch {
+      }
+    }
+  };
+  const applyRenderState = () => {
+    if (!renderer || !scene) {
+      renderDirty = true;
+      return;
+    }
+    const settings = desiredRender;
+    const shadowMode = settings.light.shadows;
+    const shadowsOn = shadowMode !== "off";
+    if (ambientLight) {
+      ambientLight.intensity = settings.light.ambient * 1.6;
+      setLightColor(ambientLight, settings.light.color);
+    }
+    if (keyLight) {
+      keyLight.intensity = settings.light.strength * 1.4;
+      setLightColor(keyLight, settings.light.color);
+      const position = lightDirectionPosition(
+        settings.light.direction,
+        settings.light.height
+      );
+      keyLight.position?.set?.(position[0], position[1], position[2]);
+      applyKeyShadow(keyLight, shadowMode, shadowsOn, position);
+    }
+    try {
+      const shadowMap = renderer.shadowMap;
+      if (shadowMap) {
+        shadowMap.enabled = shadowsOn;
+        if (shadowsOn) {
+          const pcf = threeNumericConstant(threeModule, "PCFShadowMap");
+          if (typeof pcf === "number") shadowMap.type = pcf;
+        }
+      }
+    } catch {
+    }
+    if (settings.style === "toon") {
+      if (!fillLight) {
+        const THREE = threeModule;
+        if (THREE) {
+          const createdFill = new THREE.DirectionalLight(
+            settings.light.color,
+            0
+          );
+          scene.add(createdFill);
+          fillLight = createdFill;
+        }
+      }
+      if (fillLight) {
+        fillLight.intensity = settings.light.strength * 1.4 * 0.2;
+        setLightColor(fillLight, settings.light.color);
+        const [fx, fy, fz] = lightDirectionPosition(
+          oppositeLightDirection(settings.light.direction),
+          settings.light.height
+        );
+        fillLight.position?.set?.(fx, fy, fz);
+      }
+    } else if (fillLight) {
+      scene.remove(fillLight);
+      fillLight = null;
+    }
+    try {
+      renderer.toneMapping = toneMappingValue(threeModule, settings.tone.mode);
+      renderer.toneMappingExposure = settings.tone.exposure;
+    } catch {
+    }
+    if (attached && renderApplier) {
+      const width = positiveNumber(canvas.width) ?? 1;
+      const height = positiveNumber(canvas.height) ?? 1;
+      try {
+        renderApplier.apply(attached, settings, { width, height });
+      } catch {
+      }
+    }
+    renderDirty = false;
   };
   const syncCanvasSize = () => {
     const width = positiveNumber(canvas.width);
@@ -1200,6 +2840,7 @@ function defaultVrmViewportFactory(target) {
       renderer?.setSize(width, height, false);
     } catch {
     }
+    renderApplier?.setResolution(width, height);
     if (camera) {
       try {
         camera.aspect = width / height;
@@ -1208,62 +2849,170 @@ function defaultVrmViewportFactory(target) {
       }
     }
   };
-  const frameRoot = (root) => {
+  const readBounds = (root) => {
     const three = threeModule;
-    if (!three || !camera) return;
-    if (typeof three.Box3 !== "function" || typeof three.Vector3 !== "function") return;
+    if (!three || typeof three.Box3 !== "function" || typeof three.Vector3 !== "function") {
+      return null;
+    }
     let box = null;
     try {
-      box = new three.Box3().setFromObject(root);
+      root.updateMatrixWorld?.(true);
+      box = new three.Box3().setFromObject(
+        root
+      );
     } catch {
       box = null;
     }
-    if (!box || typeof box.isEmpty !== "function" || box.isEmpty()) return;
-    const size = box.getSize?.(new three.Vector3());
-    const height = size?.y;
-    if (typeof height !== "number" || !Number.isFinite(height) || height <= 0) return;
-    const center = box.getCenter?.(new three.Vector3());
-    const cx = center?.x;
-    const cy = center?.y;
-    const cz = center?.z;
-    if (typeof cx !== "number" || typeof cy !== "number" || typeof cz !== "number" || !Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(cz)) {
-      return;
+    if (!box || typeof box.isEmpty !== "function" || box.isEmpty()) return null;
+    let minX = box.min?.x;
+    let minY = box.min?.y;
+    let minZ = box.min?.z;
+    let maxX = box.max?.x;
+    let maxY = box.max?.y;
+    let maxZ = box.max?.z;
+    if (typeof minX !== "number" || typeof minY !== "number" || typeof minZ !== "number" || typeof maxX !== "number" || typeof maxY !== "number" || typeof maxZ !== "number") {
+      const size = box.getSize?.(new three.Vector3());
+      const center = box.getCenter?.(new three.Vector3());
+      const sx = size?.x;
+      const sy = size?.y;
+      const sz = size?.z;
+      const cx = center?.x;
+      const cy = center?.y;
+      const cz = center?.z;
+      if (typeof sx !== "number" || typeof sy !== "number" || typeof sz !== "number" || typeof cx !== "number" || typeof cy !== "number" || typeof cz !== "number") {
+        return null;
+      }
+      minX = cx - sx / 2;
+      maxX = cx + sx / 2;
+      minY = cy - sy / 2;
+      maxY = cy + sy / 2;
+      minZ = cz - sz / 2;
+      maxZ = cz + sz / 2;
     }
+    if (![minX, minY, minZ, maxX, maxY, maxZ].every((value) => Number.isFinite(value))) {
+      return null;
+    }
+    if (!(maxY > minY)) return null;
+    return { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] };
+  };
+  const readHeadPosition = () => {
+    const bone = headBone;
+    if (!bone) return null;
+    const three = threeModule;
+    try {
+      if (typeof bone.getWorldPosition === "function" && three && typeof three.Vector3 === "function") {
+        const target2 = new three.Vector3();
+        const result = bone.getWorldPosition(target2);
+        const point = result ?? target2;
+        if (typeof point.x === "number" && typeof point.y === "number" && typeof point.z === "number" && Number.isFinite(point.x) && Number.isFinite(point.y) && Number.isFinite(point.z)) {
+          return [point.x, point.y, point.z];
+        }
+      }
+      const elements = bone.matrixWorld?.elements;
+      if (elements && elements.length >= 16) {
+        const x = elements[12];
+        const y = elements[13];
+        const z = elements[14];
+        if (x !== void 0 && y !== void 0 && z !== void 0 && Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
+          return [x, y, z];
+        }
+      }
+      const position = bone.position;
+      if (position && typeof position.x === "number" && typeof position.y === "number" && typeof position.z === "number" && Number.isFinite(position.x) && Number.isFinite(position.y) && Number.isFinite(position.z)) {
+        return [position.x, position.y, position.z];
+      }
+    } catch {
+    }
+    return null;
+  };
+  const frameRoot = (root) => {
+    if (!camera) return;
+    const bounds = readBounds(root);
+    if (!bounds) return;
     const fovDeg = typeof camera.fov === "number" && camera.fov > 0 ? camera.fov : 30;
-    const halfFovRad = fovDeg * Math.PI / 360;
-    const distance = height / 2 * 1.1 / Math.tan(halfFovRad);
-    if (!Number.isFinite(distance) || distance <= 0) return;
-    camera.position?.set?.(cx, cy, cz + distance);
-    camera.lookAt?.(cx, cy, cz);
+    const frame = computeVrmViewFrame(bounds, readHeadPosition(), desiredView, fovDeg);
+    if (!frame) return;
+    camera.position?.set?.(frame.position[0], frame.position[1], frame.position[2]);
+    camera.lookAt?.(frame.target[0], frame.target[1], frame.target[2]);
   };
   return {
-    render(root) {
+    render(root, _dtSeconds, headBoneArg) {
       if (disposed) return;
+      const nextHead = headBoneArg ?? null;
+      const headChanged = nextHead !== headBone;
+      headBone = nextHead;
       if (!renderer) {
-        if (root) void ensure().catch(() => {
-        });
+        if (root) {
+          void ensure().catch((error) => {
+            pending = null;
+            if (isGraphicsMemoryError(error)) notifyGraphicsError(error);
+          });
+        }
         return;
       }
       syncCanvasSize();
+      checkGraphicsHealth();
       if (!root) {
         if (attached) {
+          renderApplier?.clear();
           scene?.remove(attached);
           attached = null;
         }
         renderer.render(scene, camera);
+        checkGraphicsHealth();
         return;
       }
       if (attached !== root) {
-        if (attached) scene?.remove(attached);
+        if (attached) {
+          renderApplier?.clear();
+          scene?.remove(attached);
+        }
         scene?.add(root);
         attached = root;
         frameRoot(root);
+        renderDirty = true;
+      } else if (headChanged && desiredView.kind === "face") {
+        frameRoot(root);
       }
+      if (renderDirty) applyRenderState();
       renderer.render(scene, camera);
+      checkGraphicsHealth();
+    },
+    setRender(settings) {
+      if (disposed) return;
+      desiredRender = resolveRenderSettings(settings);
+      renderDirty = true;
+      if (renderer && attached) applyRenderState();
+    },
+    setView(view, _options) {
+      if (disposed) return;
+      const request = normalizeVrmViewRequest(view);
+      if (!request) return;
+      desiredView = request;
+      if (attached) frameRoot(attached);
+    },
+    onGraphicsMemoryError(handler) {
+      graphicsErrorHandler = handler;
+      if (contextLostNotified) {
+        contextLostNotified = false;
+        notifyGraphicsError(new Error("WebGL context lost"));
+      }
+    },
+    onWarning(handler) {
+      warningHandler = handler;
     },
     dispose() {
       if (disposed) return;
       disposed = true;
+      graphicsErrorHandler = null;
+      warningHandler = null;
+      try {
+        canvas.removeEventListener?.("webglcontextlost", onContextLost);
+        canvas.removeEventListener?.("webglcontextrestored", onContextRestored);
+      } catch {
+      }
+      renderApplier?.dispose();
+      renderApplier = null;
       if (attached) scene?.remove(attached);
       attached = null;
       try {
@@ -1273,6 +3022,9 @@ function defaultVrmViewportFactory(target) {
       renderer = null;
       scene = null;
       camera = null;
+      ambientLight = null;
+      keyLight = null;
+      fillLight = null;
       if (ownedCanvas) {
         removeOwnedCanvas(ownedCanvas);
         ownedCanvas = null;
@@ -1309,6 +3061,16 @@ function readVrmOptions(raw) {
   if (typeof createViewport === "function") {
     options.createViewport = createViewport;
   }
+  const inspectModel = raw.inspectModel;
+  if (typeof inspectModel === "function") {
+    options.inspectModel = inspectModel;
+  }
+  const onEvent = raw.onEvent;
+  if (typeof onEvent === "function") {
+    options.onEvent = onEvent;
+  }
+  const onError = raw.onError;
+  if (typeof onError === "function") options.onError = onError;
   const log = raw.log;
   if (typeof log === "function") options.log = log;
   const motionRaw = raw.motion;
@@ -1320,6 +3082,31 @@ function readVrmOptions(raw) {
     if (motion.idle !== void 0 || motion.random !== void 0) options.motion = motion;
   }
   return options;
+}
+function parseRecord(value) {
+  if (typeof value === "string") {
+    try {
+      return maybeRecord(JSON.parse(value));
+    } catch {
+      return null;
+    }
+  }
+  return maybeRecord(value);
+}
+function viewFieldsFromRaw(raw, depth = 0) {
+  if (depth > 4) return {};
+  const record = parseRecord(raw);
+  if (!record) return {};
+  if (record.views !== void 0 || record.anchors !== void 0) {
+    return { views: record.views, anchors: record.anchors };
+  }
+  for (const key of ["manifest", "look", "body"]) {
+    if (record[key] !== void 0) {
+      const found = viewFieldsFromRaw(record[key], depth + 1);
+      if (found.views !== void 0 || found.anchors !== void 0) return found;
+    }
+  }
+  return {};
 }
 function maybeRecord(value) {
   if (typeof value === "string") {
@@ -1384,6 +3171,11 @@ var VrmAdapter = class {
   variant = VRM_VARIANT;
   log;
   loadModel;
+  usingDefaultLoader;
+  fetchBytes;
+  inspectModel;
+  emitHostEvent;
+  reportAdapterError;
   viewportFactory;
   motion;
   /** The stage's transition budget (ms): the crossfade used when no transition was requested. */
@@ -1392,6 +3184,10 @@ var VrmAdapter = class {
   lastCrossfadeMs;
   /** Blink switch (0.6.0): default on; applied to every rig the adapter creates. */
   blinkEnabled = true;
+  /** Current resolved render settings (0.7.0); defaults are Soft / today's look. */
+  renderSettings = resolveRenderSettings(null);
+  /** Current camera view request (D295, 0.9.0); kept across garment/stance changes. */
+  viewRequest = { kind: "body" };
   session = null;
   viewport = null;
   mounted = false;
@@ -1402,10 +3198,24 @@ var VrmAdapter = class {
   issues = [];
   warnings = [];
   logged = /* @__PURE__ */ new Set();
+  /** Texture quality context of the mounted/last load (0.8.0). */
+  textureContext = null;
+  /** Actual cap of the currently ready model (longest edge, px). */
+  textureCap = null;
+  /** Why the current cap was chosen (level / auto / shortage). */
+  textureReason = null;
+  retryingTextureShortage = false;
   constructor(createOptions, options = {}) {
     this.log = options.log ?? defaultLog();
     const fetchBytes = options.fetchBytes;
-    this.loadModel = options.loadModel ?? (typeof fetchBytes === "function" ? (url, format) => loadVrmModel(url, format, { fetchBytes }) : defaultVrmModelLoader);
+    this.fetchBytes = fetchBytes;
+    this.usingDefaultLoader = options.loadModel === void 0;
+    this.loadModel = options.loadModel ?? (typeof fetchBytes === "function" ? (url, format, loadOptions) => loadVrmModel(url, format, { ...loadOptions, fetchBytes }) : defaultVrmModelLoader);
+    this.inspectModel = options.inspectModel;
+    this.emitHostEvent = options.onEvent ?? createOptions.emitEvent ?? (() => {
+    });
+    this.reportAdapterError = options.onError ?? createOptions.reportError ?? (() => {
+    });
     this.viewportFactory = options.createViewport ?? defaultVrmViewportFactory;
     this.motion = options.motion ?? {};
     const budget = createOptions.transitionMs;
@@ -1437,7 +3247,10 @@ var VrmAdapter = class {
     }
     this.viewport = viewport;
     this.mounted = true;
-    this.render(0);
+    this.bindViewport(viewport);
+    this.pushRender();
+    this.pushView(0);
+    this.draw(0);
   }
   update(state, dtMs) {
     if (this.destroyed) return;
@@ -1467,7 +3280,7 @@ var VrmAdapter = class {
         this.warn(`vrm: model update failed: ${errorMessage(cause)}`);
       }
     }
-    this.render(dtSeconds);
+    this.draw(dtSeconds);
   }
   /** Mouth (viseme) channel: applied by the rig; never writes an emotion preset. */
   setSpeaking(viseme, amplitude) {
@@ -1480,18 +3293,36 @@ var VrmAdapter = class {
     if (this.destroyed) return;
     const token = ++this.loadToken;
     this.status = "loading";
+    this.retryingTextureShortage = false;
     try {
       const target = this.resolveTarget(manifest);
-      if (target.form === "b") {
-        await this.loadFormB(target, token);
-      } else {
-        await this.loadLook(target, token);
-      }
+      if (this.tryReuseLook(target)) return;
+      const prepared = await this.prepareTextureLoad(target);
+      if (this.destroyed || token !== this.loadToken) return;
+      const context = {
+        target,
+        requestedQuality: prepared.quality,
+        budgetBytes: prepared.budgetBytes,
+        textures: prepared.textures
+      };
+      this.textureContext = context;
+      const plan = planTextureQuality(context.textures, {
+        quality: context.requestedQuality,
+        budgetBytes: context.budgetBytes
+      });
+      await this.loadTargetWithRetries(
+        target,
+        token,
+        context,
+        plan.cap,
+        plan.reason,
+        prepared.buffers
+      );
     } catch (error) {
       if (token === this.loadToken && !this.destroyed) {
         this.clearSession();
         this.status = "failed";
-        this.render(0);
+        this.draw(0);
       }
       if (error instanceof VrmAdapterError) throw error;
       throw new VrmAdapterError("model_load_failed", errorMessage(error), { cause: error });
@@ -1518,23 +3349,52 @@ var VrmAdapter = class {
     this.session?.rig?.setBlinkEnabled(parsed.enabled);
   }
   /**
-   * The view transform belongs to the VRM renderer work (phase 7-1): the
-   * adapter reports `unsupported` instead of throwing, like the sheet adapter.
+   * Apply render settings without a remount (0.7.0): `{ render }` latest wins,
+   * `null` (like `{}`) returns to the built-in Soft look. Invalid fields are
+   * dropped with a warning and the rest applies; garments and the live root
+   * receive the style immediately.
    */
-  setView(_view, _options = {}) {
+  setRender(action) {
+    if (this.destroyed) return;
+    const issues = [];
+    const parsed = parseSetRenderPayload(action, issues);
+    if (!parsed) return;
+    for (const issue of issues) {
+      this.warn(`vrm: render ${issue.path}: ${issue.message}`);
+    }
+    this.renderSettings = resolveRenderSettings(parsed.render);
+    this.pushRender();
+    this.draw(0);
+  }
+  /**
+   * Answer the core view selection (D295, 0.9.0): `face` frames the head and
+   * shoulders (head ~60 % of the view height, upper part, centred); `body`,
+   * `null` or an empty name restore today's full-model 10 %-margin framing;
+   * other named manifest views use their geometry when it validates. An
+   * unknown or malformed view changes nothing and warns once (the deduped log
+   * keeps repeated identical unknowns to one warning).
+   */
+  setView(view, options = {}) {
     if (this.destroyed) {
       return { ok: false, code: "destroyed", reason: "vrm adapter was destroyed" };
     }
-    return {
-      ok: false,
-      code: "unsupported",
-      reason: "the VRM view transform is part of the VRM renderer work (phase 7-1)"
-    };
+    const resolution = resolveVrmViewInput(view, this.sessionViewPresets());
+    if (!resolution.ok) {
+      this.warn(resolution.message);
+      return { ok: false, code: resolution.code, reason: resolution.reason };
+    }
+    this.viewRequest = resolution.request;
+    const durationMs = typeof options.durationMs === "number" && Number.isFinite(options.durationMs) ? Math.max(0, options.durationMs) : 0;
+    this.pushView(durationMs);
+    this.draw(0);
+    return { ok: true, view: cloneViewPreset(resolution.view), applied: true };
   }
   destroy() {
     if (this.destroyed) return;
     this.destroyed = true;
     this.status = "destroyed";
+    this.retryingTextureShortage = false;
+    this.textureContext = null;
     this.clearSession();
     try {
       this.viewport?.dispose();
@@ -1565,7 +3425,7 @@ var VrmAdapter = class {
       safeDispose(removed.model);
     }
     this.applyGarmentHides(session);
-    this.render(0);
+    this.draw(0);
     return true;
   }
   /**
@@ -1604,7 +3464,7 @@ var VrmAdapter = class {
       garment.on = garment.libraryItemId !== null && onIds.has(garment.libraryItemId) || onIds.has(garment.id);
     }
     this.applyGarmentHides(session);
-    this.render(0);
+    this.draw(0);
   }
   /** The root node of the currently loaded model (null before the first load). */
   getSceneRoot() {
@@ -1630,7 +3490,15 @@ var VrmAdapter = class {
         restPose: false,
         expression: "neutral",
         blink: false
-      }
+      },
+      render: {
+        ...this.renderSettings,
+        outline: { ...this.renderSettings.outline },
+        shading: { ...this.renderSettings.shading },
+        light: { ...this.renderSettings.light },
+        tone: { ...this.renderSettings.tone }
+      },
+      textureQuality: this.textureDiagnostics()
     };
   }
   // -------------------------------------------------------------------------
@@ -1645,6 +3513,7 @@ var VrmAdapter = class {
     if (!parsed) {
       throw new VrmAdapterError("unsupported_document", "the document is not a VRM appearance");
     }
+    const raw = maybeRecord(input);
     return {
       form: parsed.form,
       appearanceId: parsed.appearanceId,
@@ -1654,10 +3523,219 @@ var VrmAdapter = class {
       body: parsed.body,
       garments: parsed.garments,
       garmentsOff: parsed.garmentsOff,
-      issues: parsed.issues
+      issues: parsed.issues,
+      renderRaw: raw?.render,
+      textureQualityRaw: raw?.textureQuality,
+      textureBudgetRaw: raw?.textureBudgetBytes
     };
   }
-  async loadLook(target, token) {
+  /** Form S state switch on an already-loaded look: no model reload (6-2). */
+  tryReuseLook(target) {
+    if (target.form === "b") return false;
+    const look = target.look;
+    const source = look?.source;
+    const existing = this.session;
+    if (!look || !source || !existing || existing.form !== "r" && existing.form !== "s" || existing.sourceUrl !== source.url) {
+      return false;
+    }
+    this.recordIssues(look.issues);
+    restoreVisibility(existing.authoredVisibility);
+    const hidden = this.applyLookVisibility(existing.root, look, target.state);
+    existing.form = target.form;
+    existing.appearanceId = target.appearanceId;
+    existing.manifest = look;
+    existing.state = target.state;
+    existing.libraryItemId = look.libraryItemId;
+    existing.hiddenNodes = hidden;
+    this.setDocumentRender(target.renderRaw);
+    this.status = "ready";
+    this.pushRender();
+    this.draw(0);
+    return true;
+  }
+  /**
+   * Read the model's texture sizes before any decode and resolve the quality
+   * and budget. The default loader fetches each model file once here and
+   * passes the bytes to parsing; an injected loader may supply `inspectModel`.
+   */
+  async prepareTextureLoad(target) {
+    const parsedQuality = parseTextureQuality(target.textureQualityRaw);
+    if (parsedQuality.warning) this.warn(`vrm: ${parsedQuality.warning}`);
+    const budget = resolveTextureBudgetBytes(target.textureBudgetRaw);
+    if (budget.warning) this.warn(`vrm: ${budget.warning}`);
+    const sources = this.modelSourcesForTarget(target);
+    const textures = [];
+    let buffers = null;
+    if (this.usingDefaultLoader) {
+      buffers = await this.prefetchModelBuffers(sources);
+      for (const entry of sources) {
+        const buffer = buffers.get(entry.source.url);
+        if (buffer) textures.push(...parseGlbTextureImages(buffer));
+      }
+    } else if (this.inspectModel) {
+      for (const entry of sources) {
+        try {
+          const found = await this.inspectModel(entry.source.url, entry.source.format);
+          if (!Array.isArray(found)) continue;
+          for (const item of found) {
+            if (!item || typeof item.width !== "number" || typeof item.height !== "number" || !Number.isFinite(item.width) || !Number.isFinite(item.height) || item.width <= 0 || item.height <= 0) {
+              continue;
+            }
+            textures.push({
+              ...item,
+              name: typeof item.name === "string" ? item.name : ""
+            });
+          }
+        } catch (cause) {
+          this.warn(
+            `vrm: texture inspection failed for ${entry.source.url}: ${errorMessage(cause)}`
+          );
+        }
+      }
+    }
+    return {
+      quality: parsedQuality.quality,
+      budgetBytes: budget.budgetBytes,
+      textures,
+      buffers
+    };
+  }
+  modelSourcesForTarget(target) {
+    const entries = [];
+    if (target.form === "b") {
+      const bodySource = target.body?.source;
+      if (bodySource) {
+        entries.push({ source: bodySource, label: "body", errorCode: "model_load_failed" });
+      }
+      for (const garment of [...target.garments, ...target.garmentsOff]) {
+        const source2 = garment.source;
+        if (!source2) continue;
+        entries.push({
+          source: source2,
+          label: `garment ${garment.libraryItemId ?? source2.url}`,
+          errorCode: "garment_load_failed"
+        });
+      }
+      return entries;
+    }
+    const source = target.look?.source;
+    if (source) entries.push({ source, label: "look", errorCode: "model_load_failed" });
+    return entries;
+  }
+  async prefetchModelBuffers(sources) {
+    const buffers = /* @__PURE__ */ new Map();
+    for (const entry of sources) {
+      if (buffers.has(entry.source.url)) continue;
+      try {
+        buffers.set(entry.source.url, await this.fetchModelBuffer(entry.source.url));
+      } catch (cause) {
+        throw new VrmAdapterError(
+          entry.errorCode,
+          `failed to load the ${entry.label} model: ${entry.source.url}`,
+          { cause }
+        );
+      }
+    }
+    return buffers;
+  }
+  async fetchModelBuffer(url) {
+    const fetchBytes = this.fetchBytes;
+    if (typeof fetchBytes === "function") {
+      let response2;
+      try {
+        response2 = await fetchBytes(url);
+      } catch (cause) {
+        throw new VrmRuntimeLoadError(`failed to load the model: ${url}`, { cause });
+      }
+      if (!response2 || response2.ok !== true) {
+        throw new VrmRuntimeLoadError(
+          `failed to load the model: ${url} (status ${response2?.status ?? "unknown"})`
+        );
+      }
+      try {
+        return await response2.arrayBuffer();
+      } catch (cause) {
+        throw new VrmRuntimeLoadError(`failed to load the model: ${url}`, { cause });
+      }
+    }
+    const fetchFn = globalThis.fetch;
+    if (typeof fetchFn !== "function") {
+      throw new VrmRuntimeLoadError(`failed to load the model: ${url}`);
+    }
+    let response;
+    try {
+      response = await fetchFn(url);
+    } catch (cause) {
+      throw new VrmRuntimeLoadError(`failed to load the model: ${url}`, { cause });
+    }
+    if (!response || response.ok !== true) {
+      throw new VrmRuntimeLoadError(
+        `failed to load the model: ${url} (status ${response?.status ?? "unknown"})`
+      );
+    }
+    try {
+      return await response.arrayBuffer();
+    } catch (cause) {
+      throw new VrmRuntimeLoadError(`failed to load the model: ${url}`, { cause });
+    }
+  }
+  async loadTargetWithRetries(target, token, context, initialCap, initialReason, initialBuffers) {
+    let cap = initialCap;
+    let reason = initialReason;
+    let buffers = initialBuffers;
+    while (true) {
+      try {
+        if (this.usingDefaultLoader && !buffers) {
+          buffers = await this.prefetchModelBuffers(this.modelSourcesForTarget(target));
+        }
+        const loaded = await this.loadTargetAtCap(target, token, cap, buffers);
+        if (!loaded || this.destroyed || token !== this.loadToken) {
+          buffers?.clear();
+          return;
+        }
+        this.status = "ready";
+        this.textureCap = cap;
+        this.textureReason = reason;
+        this.pushRender();
+        this.draw(0, true);
+        this.emitTextureNotice(context, cap, reason);
+        buffers?.clear();
+        return;
+      } catch (error) {
+        if (this.destroyed || token !== this.loadToken) throw error;
+        if (isGraphicsMemoryError(error)) {
+          const next = nextTextureCap(cap);
+          if (next === null) {
+            const memoryError = new VrmAdapterError(
+              "texture_memory_exhausted",
+              `texture memory exhausted at the ${cap}px floor: ${textureErrorText(error)}`,
+              { cause: error }
+            );
+            this.warn(`vrm: texture memory exhausted at ${cap}px`);
+            this.notifyAdapterError(memoryError);
+            throw memoryError;
+          }
+          this.warn(`vrm: texture memory shortage at ${cap}px; stepping down to ${next}px`);
+          reason = "shortage";
+          cap = next;
+          buffers?.clear();
+          buffers = null;
+          this.clearSession();
+          try {
+            this.viewport?.render(null, 0);
+          } catch {
+          }
+          continue;
+        }
+        throw error;
+      }
+    }
+  }
+  async loadTargetAtCap(target, token, cap, buffers) {
+    if (target.form === "b") return this.loadFormBAtCap(target, token, cap, buffers);
+    return this.loadLookAtCap(target, token, cap, buffers);
+  }
+  async loadLookAtCap(target, token, cap, buffers) {
     const look = target.look;
     if (!look) {
       throw new VrmAdapterError("unsupported_document", "the document has no look");
@@ -1667,24 +3745,16 @@ var VrmAdapter = class {
     if (!source) {
       throw new VrmAdapterError("missing_source", "the look has no model asset");
     }
-    const existing = this.session;
-    if (existing && (existing.form === "r" || existing.form === "s") && existing.sourceUrl === source.url) {
-      restoreVisibility(existing.authoredVisibility);
-      const hidden2 = this.applyLookVisibility(existing.root, look, target.state);
-      existing.form = target.form;
-      existing.appearanceId = target.appearanceId;
-      existing.manifest = look;
-      existing.state = target.state;
-      existing.libraryItemId = look.libraryItemId;
-      existing.hiddenNodes = hidden2;
-      this.status = "ready";
-      this.render(0);
-      return;
-    }
-    const model = await this.loadModelOrThrow(source, "model_load_failed", "look");
+    const model = await this.loadModelOrThrow(
+      source,
+      "model_load_failed",
+      "look",
+      cap,
+      buffers?.get(source.url)
+    );
     if (this.destroyed || token !== this.loadToken) {
       safeDispose(model);
-      return;
+      return false;
     }
     const authoredVisibility = snapshotVisibility(model.root);
     const hidden = this.applyLookVisibility(model.root, look, target.state);
@@ -1702,10 +3772,10 @@ var VrmAdapter = class {
       authoredVisibility,
       rig: null
     });
-    this.status = "ready";
-    this.render(0);
+    this.setDocumentRender(target.renderRaw);
+    return true;
   }
-  async loadFormB(target, token) {
+  async loadFormBAtCap(target, token, cap, buffers) {
     const body = target.body;
     if (!body) {
       throw new VrmAdapterError("unsupported_document", "the document has no body");
@@ -1715,10 +3785,16 @@ var VrmAdapter = class {
     if (!bodySource) {
       throw new VrmAdapterError("missing_source", "the body has no model asset");
     }
-    const bodyModel = await this.loadModelOrThrow(bodySource, "model_load_failed", "body");
+    const bodyModel = await this.loadModelOrThrow(
+      bodySource,
+      "model_load_failed",
+      "body",
+      cap,
+      buffers?.get(bodySource.url)
+    );
     if (this.destroyed || token !== this.loadToken) {
       safeDispose(bodyModel);
-      return;
+      return false;
     }
     const bodySkeleton = findSkeleton(bodyModel.root);
     const bodyArmature = body.armature ?? fitsBodyArmature(body.raw);
@@ -1739,7 +3815,9 @@ var VrmAdapter = class {
         const garmentModel = await this.loadModelOrThrow(
           garmentSource,
           "garment_load_failed",
-          `garment ${label}`
+          `garment ${label}`,
+          cap,
+          buffers?.get(garmentSource.url)
         );
         if (this.destroyed || token !== this.loadToken) {
           safeDispose(garmentModel);
@@ -1795,13 +3873,16 @@ var VrmAdapter = class {
     };
     this.applyGarmentHides(session);
     this.replaceSession(session);
-    this.status = "ready";
-    this.render(0);
+    this.setDocumentRender(target.renderRaw);
+    return true;
   }
-  async loadModelOrThrow(source, code, what) {
+  async loadModelOrThrow(source, code, what, textureCap, buffer) {
     this.modelLoads += 1;
     try {
-      const model = await this.loadModel(source.url, source.format);
+      const model = await this.loadModel(source.url, source.format, {
+        textureCap,
+        ...buffer !== void 0 ? { buffer } : {}
+      });
       if (!model || !model.root) {
         throw new Error("the loader returned no model root");
       }
@@ -1811,6 +3892,152 @@ var VrmAdapter = class {
         cause
       });
     }
+  }
+  emitTextureNotice(context, cap, reason) {
+    const notice = buildTextureQualityNotice(
+      context.textures,
+      context.requestedQuality,
+      cap,
+      reason
+    );
+    if (notice.shrunk > 0 || reason === "shortage") {
+      try {
+        this.emitHostEvent({ type: "texture_quality", payload: notice });
+      } catch {
+      }
+    }
+  }
+  notifyAdapterError(error) {
+    try {
+      this.reportAdapterError(error);
+    } catch {
+    }
+  }
+  textureDiagnostics() {
+    const context = this.textureContext;
+    const cap = this.textureCap;
+    if (!context || cap === null) return null;
+    return {
+      quality: context.requestedQuality,
+      cap,
+      shrunk: countShrunkTextures(context.textures, cap),
+      estimatedBytes: estimateTextureBytes(context.textures, cap),
+      originalEstimatedBytes: estimateTextureBytes(context.textures),
+      budgetBytes: context.budgetBytes,
+      reason: this.textureReason ?? "auto"
+    };
+  }
+  bindViewport(viewport) {
+    try {
+      viewport.onGraphicsMemoryError?.((error) => this.handleGraphicsMemoryShortage(error));
+    } catch {
+    }
+    try {
+      viewport.onWarning?.((message) => this.warn(message));
+    } catch {
+    }
+  }
+  /**
+   * Step down one texture level and reload when drawing reports a lost context
+   * or graphics out-of-memory. At the 256 px floor it stops and reports
+   * `texture_memory_exhausted`.
+   */
+  handleGraphicsMemoryShortage(cause) {
+    if (this.destroyed || this.retryingTextureShortage) return;
+    if (this.status !== "ready" || !this.session) return;
+    const context = this.textureContext;
+    const currentCap = this.textureCap;
+    if (!context || currentCap === null) return;
+    const next = nextTextureCap(currentCap);
+    if (next === null) {
+      this.failTextureMemory(currentCap, cause);
+      return;
+    }
+    this.retryingTextureShortage = true;
+    void this.retryAtLowerCap(context, currentCap, next).finally(() => {
+      this.retryingTextureShortage = false;
+    });
+  }
+  async retryAtLowerCap(context, previousCap, startCap) {
+    const target = context.target;
+    const token = ++this.loadToken;
+    this.status = "loading";
+    this.clearSession();
+    try {
+      this.viewport?.render(null, 0);
+    } catch {
+    }
+    this.warn(
+      `vrm: graphics memory shortage at ${previousCap}px; stepping down to ${startCap}px`
+    );
+    let cap = startCap;
+    let buffers = null;
+    while (true) {
+      if (this.destroyed || token !== this.loadToken) return;
+      try {
+        if (this.usingDefaultLoader && !buffers) {
+          buffers = await this.prefetchModelBuffers(this.modelSourcesForTarget(target));
+        }
+        const loaded = await this.loadTargetAtCap(target, token, cap, buffers);
+        if (!loaded || this.destroyed || token !== this.loadToken) {
+          buffers?.clear();
+          return;
+        }
+        this.status = "ready";
+        this.textureCap = cap;
+        this.textureReason = "shortage";
+        this.pushRender();
+        this.draw(0, true);
+        this.emitTextureNotice(context, cap, "shortage");
+        buffers?.clear();
+        return;
+      } catch (error) {
+        if (this.destroyed || token !== this.loadToken) return;
+        if (isGraphicsMemoryError(error)) {
+          const next = nextTextureCap(cap);
+          if (next === null) {
+            this.failTextureMemory(cap, error);
+            return;
+          }
+          this.warn(`vrm: texture memory shortage at ${cap}px; stepping down to ${next}px`);
+          cap = next;
+          buffers?.clear();
+          buffers = null;
+          this.clearSession();
+          try {
+            this.viewport?.render(null, 0);
+          } catch {
+          }
+          continue;
+        }
+        const failure = error instanceof VrmAdapterError ? error : new VrmAdapterError("model_load_failed", errorMessage(error), { cause: error });
+        this.clearSession();
+        this.status = "failed";
+        try {
+          this.viewport?.render(null, 0);
+        } catch {
+        }
+        this.warn(`vrm: texture reload failed: ${failure.message}`);
+        this.notifyAdapterError(failure);
+        return;
+      }
+    }
+  }
+  failTextureMemory(cap, cause) {
+    const error = new VrmAdapterError(
+      "texture_memory_exhausted",
+      `texture memory exhausted at the ${cap}px floor: ${textureErrorText(cause)}`,
+      { cause }
+    );
+    this.status = "failed";
+    this.clearSession();
+    this.textureCap = cap;
+    try {
+      this.viewport?.render(null, 0);
+    } catch {
+    }
+    this.warn(`vrm: texture memory exhausted at ${cap}px`);
+    this.notifyAdapterError(error);
   }
   // -------------------------------------------------------------------------
   // visibility
@@ -1892,11 +4119,84 @@ var VrmAdapter = class {
     if (!this.blinkEnabled) rig.setBlinkEnabled(false);
     return rig;
   }
-  render(dtSeconds) {
+  /**
+   * Validate and remember `document.render` at mount (0.7.0). Absent/null is
+   * the built-in default (Soft, today's look); invalid fields are dropped with
+   * a warning and the rest applies.
+   */
+  setDocumentRender(raw) {
+    if (raw === void 0 || raw === null) {
+      this.renderSettings = resolveRenderSettings(null);
+      return;
+    }
+    const result = validateRenderSettings(raw);
+    for (const issue of result.issues) {
+      this.warn(`vrm: render ${issue.path}: ${issue.message}`);
+    }
+    this.renderSettings = resolveRenderSettings(result.settings);
+  }
+  /** Hand the current resolved render settings to the viewport (if it takes them). */
+  pushRender() {
     if (!this.viewport) return;
     try {
-      this.viewport.render(this.session?.root ?? null, dtSeconds);
+      this.viewport.setRender?.(this.renderSettings);
     } catch (cause) {
+      this.warn(`vrm: render settings failed: ${errorMessage(cause)}`);
+    }
+  }
+  /** Hand the current view request to the viewport (if it takes one). */
+  pushView(durationMs) {
+    if (!this.viewport) return;
+    try {
+      this.viewport.setView?.(this.viewRequest, { durationMs });
+    } catch (cause) {
+      this.warn(`vrm: view failed: ${errorMessage(cause)}`);
+    }
+  }
+  /** The loaded VRM's head bone (normalized first, then raw, then a `head` node). */
+  headBoneForSession() {
+    const session = this.session;
+    if (!session) return null;
+    const humanoid = session.primary.vrm?.humanoid;
+    if (humanoid) {
+      try {
+        const normalized = humanoid.getNormalizedBoneNode?.("head");
+        if (normalized) return normalized;
+        const raw = humanoid.getRawBoneNode?.("head");
+        if (raw) return raw;
+      } catch {
+      }
+    }
+    let found = null;
+    walkNodes(session.root, (node) => {
+      if (found) return;
+      if (typeof node.name === "string" && node.name.toLowerCase() === "head") {
+        found = node;
+      }
+    });
+    return found ?? null;
+  }
+  /** Resolve manifest-declared views for direct `setView` names (D295). */
+  sessionViewPresets() {
+    const raw = this.session?.manifest.raw;
+    if (raw === void 0 || raw === null) return resolveViewPresets();
+    const fields = viewFieldsFromRaw(raw);
+    return resolveViewPresets(fields.views, fields.anchors);
+  }
+  draw(dtSeconds, throwOnMemory = false) {
+    if (!this.viewport) return;
+    try {
+      this.viewport.render(
+        this.session?.root ?? null,
+        dtSeconds,
+        this.headBoneForSession()
+      );
+    } catch (cause) {
+      if (isGraphicsMemoryError(cause)) {
+        if (throwOnMemory) throw cause;
+        this.handleGraphicsMemoryShortage(cause);
+        return;
+      }
       this.warn(`vrm: render failed: ${errorMessage(cause)}`);
     }
   }
@@ -1935,6 +4235,6 @@ if (!hasAdapter(VRM_VARIANT)) {
   registerAdapter(VRM_VARIANT, createVrmAdapter);
 }
 
-export { ARMATURE_HEIGHT_TOLERANCE_M, ARMATURE_SCALE_TOLERANCE, VRM_EMOTION_ALIASES, VRM_EMOTION_PRESETS, VRM_IDLE_MOTION, VRM_REST_POSE, VRM_VARIANT, VrmAdapter, VrmAdapterError, VrmMotionRig, VrmRuntimeLoadError, applyHides, applyOutfitState, attachGarment, compareArmatures, createVrmAdapter, defaultVrmModelLoader, defaultVrmViewportFactory, detachGarment, findSkeleton, fitsBodyArmature, loadVrmModel, parseArmatureSignature, parseVrmAppearance, parseVrmAppearanceManifest, parseVrmManifest, registerVrmAdapter, setGarmentVisible, vrmAppearanceRefusal, walkNodes };
+export { ARMATURE_HEIGHT_TOLERANCE_M, ARMATURE_SCALE_TOLERANCE, OUTLINE_PIXELS_PER_WIDTH, TEXTURE_CAP_PLUGIN_NAME, TOON_OUTLINE_DERIVE_SCALE, VRM_EMOTION_ALIASES, VRM_EMOTION_PRESETS, VRM_IDLE_MOTION, VRM_MATERIAL_RULES, VRM_REST_POSE, VRM_SHADOW_BIAS, VRM_SHADOW_MAP_SIZE, VRM_SHADOW_NORMAL_BIAS, VRM_VARIANT, VrmAdapter, VrmAdapterError, VrmMotionRig, VrmOutlineManager, VrmRenderApplier, VrmRuntimeLoadError, applyHides, applyOutfitState, attachGarment, buildPbrParameters, buildToonParameters, classifyVrmMaterial, collectVrmTextures, compareArmatures, createHullMesh, createTextureCapPlugin, createVrmAdapter, defaultVrmModelLoader, defaultVrmViewportFactory, detachGarment, findSkeleton, fitDirectionalShadowCamera, fitsBodyArmature, loadVrmModel, outlinePixelWidth, parseArmatureSignature, parseVrmAppearance, parseVrmAppearanceManifest, parseVrmManifest, registerVrmAdapter, setGarmentVisible, toonToonyFactor, vrmAppearanceRefusal, walkNodes };
 //# sourceMappingURL=index.js.map
 //# sourceMappingURL=index.js.map

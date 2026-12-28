@@ -249,6 +249,8 @@ describe('preferences persistence', () => {
         modeByEntity: { 'ent-1': 'fullscreen', bad: 'nope' as never },
         avatarsOff: true,
         blinkEnabled: false,
+        renderByEntity: {},
+        textureQuality: 'low',
       },
       storage,
     );
@@ -257,6 +259,8 @@ describe('preferences persistence', () => {
       modeByEntity: { 'ent-1': 'fullscreen' },
       avatarsOff: true,
       blinkEnabled: false,
+      renderByEntity: {},
+      textureQuality: 'low',
     });
   });
 
@@ -266,6 +270,8 @@ describe('preferences persistence', () => {
       modeByEntity: {},
       avatarsOff: false,
       blinkEnabled: true,
+      renderByEntity: {},
+      textureQuality: 'auto',
     });
   });
 
@@ -282,18 +288,42 @@ describe('preferences persistence', () => {
     expect(store.getState().modeByEntity['ent-1']).toBe('side-by-side');
     // Older stored preferences without the blink field default to blinking on.
     expect(store.getState().blinkEnabled).toBe(true);
+    // Older stored preferences without textureQuality default to Automatic.
+    expect(store.getState().textureQuality).toBe('auto');
 
     expect(store.setMode('ent-1', 'fullscreen')).toBe(true);
     expect(store.setMode('ent-1', 'nonsense' as never)).toBe(false);
     store.setAvatarsOff(true);
     store.setBlinkEnabled(false);
+    expect(store.setTextureQuality('medium')).toBe(true);
+    expect(store.setTextureQuality('nonsense' as never)).toBe(false);
 
     const parsed = JSON.parse(storage.map.get(AVATAR_STAGE_STORAGE_KEY) ?? '{}');
     expect(parsed).toEqual({
       modeByEntity: { 'ent-1': 'fullscreen' },
       avatarsOff: true,
       blinkEnabled: false,
+      renderByEntity: {},
+      textureQuality: 'medium',
     });
+  });
+
+  it('loads an invalid stored textureQuality as Automatic and persists valid values', async () => {
+    const storage = makeStorage({
+      [AVATAR_STAGE_STORAGE_KEY]: JSON.stringify({
+        textureQuality: 'ultra',
+      }),
+    });
+    await expect(loadAvatarPreferences(storage)).resolves.toMatchObject({
+      textureQuality: 'auto',
+    });
+
+    resetAvatarStageStore({ storage: makeStorage() });
+    expect(store.getState().textureQuality).toBe('auto');
+    expect(store.setTextureQuality('hi' as never)).toBe(false);
+    expect(store.getState().textureQuality).toBe('auto');
+    expect(store.setTextureQuality('high')).toBe(true);
+    expect(store.getState().textureQuality).toBe('high');
   });
 
   it('broadcasts the blink change to every live stage without re-seeding', () => {

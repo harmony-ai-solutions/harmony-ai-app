@@ -7,7 +7,115 @@
   "stage": {
     "loading": "Summoning avatar…",
     "unavailable": "Avatar unavailable",
-    "mountedLook": "Mounted look: {{lookId}}"
+    "mountedLook": "Mounted look: {{lookId}}",
+    "textureQualityNotice": "Texture quality was lowered on this device.",
+    "textureQualityExhausted": "This avatar is too detailed for this device."
+  },
+  "render": {
+    "title": "Lighting & shading",
+    "rowLabel": "Lighting & shading",
+    "rowHint": "Style, outline, shadow and light",
+    "view": {
+      "face": "Face",
+      "body": "Body",
+      "showFace": "Show the face",
+      "showBody": "Show the whole body"
+    },
+    "sections": {
+      "shading": "Shading",
+      "outline": "Outline",
+      "shadow": "Shadow",
+      "light": "Light"
+    },
+    "style": {
+      "label": "Style",
+      "soft": "Soft",
+      "toon": "Toon",
+      "anime": "Anime"
+    },
+    "outline": {
+      "hint": "Applies to Toon and Anime.",
+      "off": "Off",
+      "thin": "Thin",
+      "medium": "Medium",
+      "thick": "Thick",
+      "density": "Density",
+      "color": "Outline colour",
+      "colorChoices": {
+        "hers": "Hers",
+        "fixed": "Dark"
+      }
+    },
+    "shadow": {
+      "hint": "Applies to Toon and Anime.",
+      "type": "Type",
+      "types": {
+        "perfectSmooth": "Smooth",
+        "deepSharp": "Deep sharp",
+        "deepSmooth": "Deep smooth",
+        "boundary": "Crisp line",
+        "slightSmooth": "Light smooth",
+        "slightSharp": "Light sharp",
+        "none": "None",
+        "deepSmooth1": "Deep smooth 1",
+        "deepSmooth2": "Deep smooth 2",
+        "deepSmooth3": "Deep smooth 3"
+      },
+      "density": "Density",
+      "edge": "Edge",
+      "edgeCrisp": "Crisp",
+      "edgeSoft": "Soft",
+      "darkness": "Darkness",
+      "darknessLight": "Light",
+      "darknessDark": "Dark",
+      "reach": "Reach",
+      "color": "Shadow colour",
+      "tint": {
+        "hers": "Hers",
+        "neutral": "Neutral",
+        "warm": "Warm",
+        "cool": "Cool"
+      }
+    },
+    "light": {
+      "rim": "Rim light",
+      "rimOptions": {
+        "off": "Off",
+        "soft": "Soft",
+        "strong": "Strong"
+      },
+      "from": "From",
+      "direction": {
+        "left": "Left",
+        "frontLeft": "Front-left",
+        "front": "Front",
+        "frontRight": "Front-right",
+        "right": "Right"
+      },
+      "castShadows": "Cast shadows",
+      "castShadowsOptions": {
+        "off": "Off",
+        "soft": "Soft",
+        "strong": "Strong"
+      },
+      "height": "Light height",
+      "heightOptions": {
+        "low": "Low",
+        "normal": "Normal",
+        "high": "High",
+        "veryhigh": "Very high"
+      },
+      "brightness": "Brightness",
+      "warmth": "Warmth",
+      "warmthOptions": {
+        "cool": "Cool",
+        "neutral": "Neutral",
+        "warm": "Warm"
+      }
+    },
+    "details": "Details",
+    "reset": "Use the avatar's own settings",
+    "done": "Done"
   },
   "addAppearance": "Add appearance",
   "hud": {
@@ -34,6 +142,14 @@
     "avatarsOffHint": "Forces every chat back to the plain text view. Your per-character mode choices are remembered.",
     "blinking": "Blinking",
     "blinkingHint": "Avatars blink on their own from time to time.",
+    "textureQuality": "Texture quality",
+    "textureQualityHint": "Reloads 3D avatars.",
+    "textureQualityOptions": {
+      "auto": "Automatic",
+      "high": "High",
+      "medium": "Medium",
+      "low": "Low"
+    },
     "perEntityTitle": "Character modes",
     "perEntityHint": "Choose how each character appears in chat. Split and Call need an outfit first.",
     "noCharacters": "No characters yet.",

@@ -1,4 +1,201 @@
-import { A as AvatarStageState, V as Viseme, f as ViewPreset, g as SetGarmentsPayload, S as SetBlinkPayload, b as ViewTarget, c as ViewApplyOptions, d as ViewApplyResult, e as ViewMetrics } from './reducer-DHVT-vRF.cjs';
+import { A as AvatarStageState, V as Viseme, g as ViewPreset, i as SetGarmentsPayload, S as SetBlinkPayload, b as SetRenderPayload, c as ViewTarget, d as ViewApplyOptions, e as ViewApplyResult, f as ViewMetrics } from './reducer-DisYnm3T.cjs';
+
+/**
+ * Texture quality, the memory budget and the notice (0.8.0), renderer-free.
+ *
+ * A VRM's textures are shrunk before they reach the graphics memory: by a
+ * level the host chooses (`document.textureQuality`), or automatically from
+ * the device budget (`navigator.deviceMemory`, or `textureBudgetBytes` for
+ * checks). This module owns the pure parts:
+ *
+ *   - reading texture sizes from a `.vrm` / `.glb` file (PNG/JPEG/WebP
+ *     headers, before anything decodes);
+ *   - the estimate (width × height × 4 bytes, plus a third for mips);
+ *   - the device budget formula and level choice;
+ *   - the `texture_quality` notice shape and the shortage classification.
+ *
+ * No three.js import here: the core bundle stays renderer-free.
+ */
+/** The host-selected texture quality, or `auto` for the device budget. */
+type TextureQuality = "auto" | "high" | "medium" | "low";
+/** All texture quality values, in preference order. */
+declare const TEXTURE_QUALITY_VALUES: readonly TextureQuality[];
+/** Default when `document.textureQuality` is absent (or invalid). */
+declare const DEFAULT_TEXTURE_QUALITY: TextureQuality;
+/** Longest-edge caps in pixels for the three named levels. */
+declare const TEXTURE_QUALITY_CAPS: {
+    readonly high: 2048;
+    readonly medium: 1024;
+    readonly low: 512;
+};
+/** The lowest cap the shortage step-down may reach. */
+declare const TEXTURE_QUALITY_FLOOR_CAP = 256;
+/** Step-down caps, largest to smallest; the last is the floor. */
+declare const TEXTURE_QUALITY_CAP_STEPS: readonly number[];
+/** Bytes per MiB used by the budget formula (binary megabytes). */
+declare const TEXTURE_MIB: number;
+/** 128 MiB per GiB of reported device memory. */
+declare const TEXTURE_BUDGET_BYTES_PER_GIB: number;
+/** Budget floor: 256 MiB. */
+declare const TEXTURE_BUDGET_MIN_BYTES: number;
+/** Budget ceiling: 768 MiB. */
+declare const TEXTURE_BUDGET_MAX_BYTES: number;
+/** Budget when the device does not report memory: 384 MiB. */
+declare const TEXTURE_BUDGET_DEFAULT_BYTES: number;
+/** Why a `texture_quality` notice was emitted. */
+type TextureQualityReason = "level" | "auto" | "shortage";
+/** The payload of the host-directed `texture_quality` event. */
+interface TextureQualityNotice {
+    /** The requested/document quality (`auto` stays `auto`). */
+    quality: TextureQuality;
+    /** The actual longest-edge cap used, in pixels (2048/1024/512/256). */
+    cap: number;
+    /** How many model textures were shrunk by the cap. */
+    shrunk: number;
+    /** Estimated texture bytes at `cap` (width × height × 4 plus a third). */
+    estimated_bytes: number;
+    /** Why the cap was chosen: host level, auto budget, or shortage step-down. */
+    reason: TextureQualityReason;
+}
+/** Stage -> host event emitted after a load when textures were shrunk. */
+interface TextureQualityEvent {
+    type: "texture_quality";
+    payload: TextureQualityNotice;
+}
+/** Host-directed events the stage may emit (0.8.0: texture_quality). */
+type StageHostEvent = TextureQualityEvent;
+/** Sink for host-directed stage events. */
+type StageHostEventHandler = (event: StageHostEvent) => void;
+/** Host event type names (exact wire/API names). */
+declare const STAGE_HOST_EVENT_TYPE: {
+    readonly TEXTURE_QUALITY: "texture_quality";
+};
+/** One texture source and its decoded dimensions, read from a model file. */
+interface TextureImageInfo {
+    /** Texture name (the glTF texture name, else its source name, as three names the Texture). */
+    name: string;
+    /** Original width in pixels. */
+    width: number;
+    /** Original height in pixels. */
+    height: number;
+    /** glTF source index when parsed from a file. */
+    imageIndex?: number;
+    /** glTF texture index when parsed from a file. */
+    textureIndex?: number;
+    /** MIME type when known (from the glTF texture source or the header). */
+    mimeType?: string;
+}
+/** A parsed texture-quality setting. */
+interface TextureQualityParseResult {
+    /** Always a valid quality; `auto` on fallback. */
+    quality: TextureQuality;
+    /** False when the input was present but not one of the four values. */
+    valid: boolean;
+    /** Warning text when invalid, for the adapter/user. */
+    warning: string | null;
+}
+/** The result of planning one model's texture decoding. */
+interface TextureQualityPlan {
+    /** The requested quality (`auto` included). */
+    quality: TextureQuality;
+    /** Concrete cap in pixels for the chosen level. */
+    cap: number;
+    /** Number of textures whose longest edge exceeds `cap`. */
+    shrunk: number;
+    /** Estimated bytes at `cap`. */
+    estimatedBytes: number;
+    /** Estimated bytes at the original sizes. */
+    originalEstimatedBytes: number;
+    /** Why the cap was chosen initially (`level` or `auto`). */
+    reason: "level" | "auto";
+}
+/** Is `value` one of the four texture quality values? */
+declare function isTextureQuality(value: unknown): value is TextureQuality;
+/**
+ * Parse `document.textureQuality`. Absent / null is the default `auto` with no
+ * warning; an unknown value falls back to `auto` with a warning.
+ */
+declare function parseTextureQuality(value: unknown): TextureQualityParseResult;
+/**
+ * Parse an explicit `document.textureBudgetBytes` override. Absent/null means
+ * "use the device budget"; an invalid value yields a warning and `null`.
+ */
+declare function parseTextureBudgetBytes(value: unknown): {
+    budgetBytes: number | null;
+    valid: boolean;
+    warning: string | null;
+};
+/**
+ * The device budget in bytes: 128 MiB per GiB of `navigator.deviceMemory`,
+ * clamped to 256..768 MiB, or 384 MiB when the device does not say.
+ */
+declare function deviceTextureBudgetBytes(navigatorLike?: {
+    deviceMemory?: unknown;
+} | null): number;
+/** Resolve the budget for one load: document override, else the device formula. */
+declare function resolveTextureBudgetBytes(documentBudget?: unknown, navigatorLike?: {
+    deviceMemory?: unknown;
+} | null): {
+    budgetBytes: number;
+    source: "document" | "device" | "default";
+    warning: string | null;
+};
+/** PNG dimensions from the IHDR header (bytes 16..23). */
+declare function pngDimensions(input: ArrayBuffer | ArrayBufferView): {
+    width: number;
+    height: number;
+} | null;
+/** Read dimensions from PNG, JPEG, WebP or GIF bytes (no decode). */
+declare function imageDimensions(input: ArrayBuffer | ArrayBufferView): {
+    width: number;
+    height: number;
+} | null;
+/**
+ * Read the texture names and original dimensions from a `.vrm` / `.glb`
+ * ArrayBuffer using the glTF JSON chunk and the texture headers (PNG IHDR,
+ * JPEG SOF, WebP/GIF), without decoding any texture.
+ *
+ * Returns one entry per referenced texture source, named as three's
+ * `GLTFLoader` names its `Texture`: texture name, else source name, else
+ * `texture_<index>`. Unparseable files and unreferenced sources yield `[]`.
+ */
+declare function parseGlbTextureImages(input: ArrayBuffer | ArrayBufferView): TextureImageInfo[];
+/** Dimensions after capping the longest edge; under the cap stays unchanged. */
+declare function cappedTextureSize(width: number, height: number, cap: number | null | undefined): {
+    width: number;
+    height: number;
+};
+/**
+ * Estimated decoded bytes of one texture at `cap`: width × height × 4 bytes
+ * (RGBA8), plus a third for mipmaps, rounded up. A texture already under the
+ * cap is measured at its own size.
+ */
+declare function textureMemoryBytes(width: number, height: number, cap?: number | null): number;
+/** Estimated total bytes over every texture, optionally at a cap. */
+declare function estimateTextureBytes(textures: readonly TextureImageInfo[], cap?: number | null): number;
+/** How many textures have a longest edge above `cap`. */
+declare function countShrunkTextures(textures: readonly TextureImageInfo[], cap: number): number;
+/**
+ * Plan the decode for one model: pick a level (`auto`: the highest named level
+ * whose capped estimate fits the budget; if none fits, `low`), and report the
+ * cap, shrunk count and estimate.
+ */
+declare function planTextureQuality(textures: readonly TextureImageInfo[], options?: {
+    quality?: TextureQuality;
+    budgetBytes?: number;
+}): TextureQualityPlan;
+/** The next lower cap in the step-down chain, or null at the 256 px floor. */
+declare function nextTextureCap(cap: number): number | null;
+/** Build the `texture_quality` notice payload for a successful load at `cap`. */
+declare function buildTextureQualityNotice(textures: readonly TextureImageInfo[], quality: TextureQuality, cap: number, reason: TextureQualityReason): TextureQualityNotice;
+/**
+ * Whether an error means the graphics memory ran out or the WebGL context was
+ * lost (including a wrapped cause, e.g. a decode/model-load failure). Used to
+ * decide whether to step down a texture level and reload.
+ */
+declare function isGraphicsMemoryError(error: unknown): boolean;
+/** A text form of an error for logs/messages. */
+declare function textureErrorText(error: unknown): string;
 
 /**
  * The appearance-level document the stage receives (AvatarBundleSpec.md §10).
@@ -92,6 +289,18 @@ interface AppearanceDocument {
     garments_off: ResolvedLook[];
     /** The outfit's state in form S; null means the adapter's default state. */
     state: string | null;
+    /**
+     * Texture quality for 3D (VRM) models (0.8.0): `"auto"` (default when
+     * omitted), `"high"`, `"medium"` or `"low"`. Read at mount before textures
+     * decode; changing it is a re-seed by the host. An unknown value falls back
+     * to `"auto"` with a warning.
+     */
+    textureQuality?: TextureQuality;
+    /**
+     * Optional texture memory budget in bytes (0.8.0), replacing the device
+     * budget. Meant for tests and the emulator (README); ignored when invalid.
+     */
+    textureBudgetBytes?: number;
     /** Forward compatibility for fields a newer engine adds. */
     [key: string]: unknown;
 }
@@ -270,6 +479,17 @@ interface AdapterCreateOptions {
     now: () => number;
     /** Variant-owned options passed through verbatim from `createStage`. */
     options?: Record<string, unknown>;
+    /**
+     * Host-directed stage event sink (0.8.0): adapters may report notices such
+     * as `texture_quality` here; the stage forwards them to `onEvent`.
+     */
+    emitEvent?: (event: StageHostEvent) => void;
+    /**
+     * Adapter error sink (0.8.0): asynchronous adapter failures (for example
+     * `texture_memory_exhausted`) are reported here; the stage forwards them to
+     * `onError`.
+     */
+    reportError?: (error: unknown) => void;
 }
 /**
  * The lifecycle contract every variant implements.
@@ -313,6 +533,13 @@ interface StageAdapter {
      * expression, visemes, stance and idle are untouched.
      */
     setBlink?(action: SetBlinkPayload): void;
+    /**
+     * Apply render settings to the mounted appearance without a remount (0.7.0):
+     * `{ render: RenderSettings | null }`, latest wins. `null` (like `{}` or
+     * absent) means the built-in Soft look. Adapters without rendering settings
+     * (Rive, sheet) ignore it and never throw.
+     */
+    setRender?(action: SetRenderPayload): void;
     /**
      * Apply the view transform (0.2.0): a named manifest view (`"face"`,
      * `"body"`, any declared `views` key) or explicit geometry, eased over
@@ -393,4 +620,4 @@ declare function resolveTransitionMs(budget: TransitionBudgetName | number, opti
     reducedMotion?: boolean;
 }): number;
 
-export { type AppearanceManifest as A, unregisterAdapter as B, DuplicateAdapterError as D, type KnownStageVariant as K, type RegisterAdapterOptions as R, type StageAdapter as S, type TransitionOptions as T, type AppearanceDocument as a, type AdapterCreateOptions as b, type StageMountTarget as c, type TransitionReason as d, type AppearanceAsset as e, type AppearanceDocumentForm as f, type ResolvedLook as g, STAGE_VARIANTS as h, type StageAdapterFactory as i, TRANSITION_BUDGETS as j, TRANSITION_BUDGET_RANGE as k, type TransitionBudgetName as l, canRenderDocument as m, documentForm as n, documentLook as o, documentLookId as p, documentRenderRefusal as q, getAdapterFactory as r, hasAdapter as s, isAppearanceDocument as t, isResolvedLook as u, listAdapterVariants as v, parseAppearanceDocument as w, registerAdapter as x, resetAdapterRegistry as y, resolveTransitionMs as z };
+export { isResolvedLook as $, type AppearanceManifest as A, TRANSITION_BUDGET_RANGE as B, type TextureQualityEvent as C, DuplicateAdapterError as D, type TextureQualityNotice as E, type TextureQualityParseResult as F, type TextureQualityPlan as G, type TransitionBudgetName as H, buildTextureQualityNotice as I, canRenderDocument as J, type KnownStageVariant as K, cappedTextureSize as L, countShrunkTextures as M, deviceTextureBudgetBytes as N, documentForm as O, documentLook as P, documentLookId as Q, type RegisterAdapterOptions as R, type StageAdapter as S, type TransitionOptions as T, documentRenderRefusal as U, estimateTextureBytes as V, getAdapterFactory as W, hasAdapter as X, imageDimensions as Y, isAppearanceDocument as Z, isGraphicsMemoryError as _, type AppearanceDocument as a, isTextureQuality as a0, listAdapterVariants as a1, nextTextureCap as a2, parseAppearanceDocument as a3, parseGlbTextureImages as a4, parseTextureBudgetBytes as a5, parseTextureQuality as a6, planTextureQuality as a7, pngDimensions as a8, registerAdapter as a9, resetAdapterRegistry as aa, resolveTextureBudgetBytes as ab, resolveTransitionMs as ac, textureErrorText as ad, textureMemoryBytes as ae, unregisterAdapter as af, type AdapterCreateOptions as b, type StageMountTarget as c, type TransitionReason as d, type TextureImageInfo as e, type StageHostEvent as f, type TextureQuality as g, type TextureQualityReason as h, type AppearanceAsset as i, type AppearanceDocumentForm as j, DEFAULT_TEXTURE_QUALITY as k, type ResolvedLook as l, STAGE_HOST_EVENT_TYPE as m, STAGE_VARIANTS as n, type StageAdapterFactory as o, type StageHostEventHandler as p, TEXTURE_BUDGET_BYTES_PER_GIB as q, TEXTURE_BUDGET_DEFAULT_BYTES as r, TEXTURE_BUDGET_MAX_BYTES as s, TEXTURE_BUDGET_MIN_BYTES as t, TEXTURE_MIB as u, TEXTURE_QUALITY_CAPS as v, TEXTURE_QUALITY_CAP_STEPS as w, TEXTURE_QUALITY_FLOOR_CAP as x, TEXTURE_QUALITY_VALUES as y, TRANSITION_BUDGETS as z };

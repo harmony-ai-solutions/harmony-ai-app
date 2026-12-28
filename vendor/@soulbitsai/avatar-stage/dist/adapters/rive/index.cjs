@@ -1138,6 +1138,12 @@ var RiveAdapter = class {
     this.blinkScheduler.setEnabled(parsed.enabled);
   }
   /**
+   * Render settings (0.7.0) belong to the VRM renderer; a Rive look ignores
+   * `render` and answers `setRender` without an error.
+   */
+  setRender(_action) {
+  }
+  /**
    * The mouth channel. Writes the mapped viseme input (or `sil`) — always after
    * `update()` in the stage's frame order, which is what makes the mouth win.
    * `null` viseme maps to the canonical `sil` entry when the manifest declares

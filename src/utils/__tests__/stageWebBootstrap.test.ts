@@ -186,6 +186,46 @@ describe('stage-web bootstrap', () => {
     });
   });
 
+  it('forwards stage 0.8.0 host events and typed error codes to the host', async () => {
+    await withBoot(initWithVariant('vrm'), avatarStage => {
+      const options = avatarStage.createStage.mock.calls[0][0];
+      const event = {
+        type: 'texture_quality',
+        payload: {
+          quality: 'auto',
+          cap: 1024,
+          shrunk: 25,
+          estimated_bytes: 186297030,
+          reason: 'auto',
+        },
+      };
+      options.onEvent(event);
+      options.onError(
+        Object.assign(new Error('texture memory exhausted at the 256px floor'), {
+          code: 'texture_memory_exhausted',
+        }),
+      );
+
+      expect(mockPostMessage).toHaveBeenCalledWith(
+        JSON.stringify({
+          type: 'avatar-stage/host-event',
+          entityId: 'ent-1',
+          event,
+        }),
+        '*',
+      );
+      expect(mockPostMessage).toHaveBeenCalledWith(
+        JSON.stringify({
+          type: 'avatar-stage/error',
+          entityId: 'ent-1',
+          code: 'texture_memory_exhausted',
+          message: 'texture memory exhausted at the 256px floor',
+        }),
+        '*',
+      );
+    });
+  });
+
   it('rejects and reports a failed live re-seed', async () => {
     await withBoot(initWithVariant('sheet'), async (_avatarStage, win) => {
       const hook = jest.fn();

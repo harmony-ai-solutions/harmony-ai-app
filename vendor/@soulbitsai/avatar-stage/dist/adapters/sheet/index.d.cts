@@ -1,5 +1,5 @@
-import { A as AppearanceManifest, a as AppearanceDocument, c as StageMountTarget, d as TransitionReason, S as StageAdapter, b as AdapterCreateOptions, T as TransitionOptions, R as RegisterAdapterOptions } from '../../adapter-DxPQH29d.cjs';
-import { a as ViewPresets, A as AvatarStageState, V as Viseme, b as ViewTarget, c as ViewApplyOptions, d as ViewApplyResult } from '../../reducer-DHVT-vRF.cjs';
+import { A as AppearanceManifest, a as AppearanceDocument, c as StageMountTarget, d as TransitionReason, S as StageAdapter, b as AdapterCreateOptions, T as TransitionOptions, R as RegisterAdapterOptions } from '../../adapter-CnMn8SLe.cjs';
+import { a as ViewPresets, A as AvatarStageState, V as Viseme, b as SetRenderPayload, c as ViewTarget, d as ViewApplyOptions, e as ViewApplyResult } from '../../reducer-DisYnm3T.cjs';
 
 /**
  * `sheet` variant manifest: expression key -> poster + media sources.
@@ -726,6 +726,11 @@ declare class SheetAdapter implements StageAdapter {
     update(state: AvatarStageState, dtMs: number): void;
     /** The sheet has no mouth channel: clips carry their own baked animation. */
     setSpeaking(_viseme: Viseme | null, _amplitude: number): void;
+    /**
+     * Render settings (0.7.0) belong to the VRM renderer; a sheet look ignores
+     * `render` and answers `setRender` without an error.
+     */
+    setRender(_action: SetRenderPayload): void;
     /**
      * Views are **explicitly unsupported** on the sheet adapter: its media are
      * HTML `<img>`/`<video>` layers positioned with `object-fit: cover` inside a

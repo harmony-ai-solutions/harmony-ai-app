@@ -35,6 +35,7 @@ import {
   TextInput,
   TouchableOpacity,
   View,
+  useWindowDimensions,
 } from 'react-native';
 import * as RNFS from 'react-native-fs';
 import {
@@ -58,7 +59,19 @@ import { ThemedCard } from '../../components/themed/ThemedCard';
 import { ThemedEmptyState } from '../../components/themed/ThemedEmptyState';
 import { AvatarThumb } from '../../components/avatar/AvatarThumb';
 import { AvatarChip } from '../../components/avatar/AvatarChip';
+import { AvatarRenderSheet } from '../../components/avatar/AvatarRenderSheet';
+import { AvatarStageWebView } from '../../components/avatar/AvatarStageWebView';
 import { WatermarkBadge } from '../../components/avatar/WatermarkBadge';
+import {
+  authoredRender,
+  documentLook,
+  type AppearanceDocument,
+  type RenderSettings,
+} from '@soulbitsai/avatar-stage';
+import {
+  renderAvatarKeyFromAppearance,
+  renderAvatarKeyFromDocument,
+} from '../../utils/avatarRenderUtils';
 import type { Theme } from '../../theme/types';
 import type { RootStackParamList } from '../../navigation/AppNavigator';
 import {
@@ -89,6 +102,7 @@ import {
   createAppearance,
   deleteAppearance,
   downloadCardBackup,
+  fetchAppearanceDocument,
   getSet,
   listAppearances,
   listCardBackups,
@@ -117,7 +131,10 @@ import {
 } from '../../services/avatar/avatarService';
 import { normalizeAvatarStateSnapshot } from '../../store/avatarStageUtils';
 import type { AvatarStageSnapshotAppearance } from '../../store/avatarStageUtils';
-import { avatarStageActions } from '../../store/avatarStageStore';
+import {
+  avatarStageActions,
+  useAvatarStageStore,
+} from '../../store/avatarStageStore';
 import { hapticLightPress } from '../../utils/haptics';
 import { createLogger } from '../../utils/logger';
 
@@ -764,6 +781,8 @@ export const CharacterAppearancesScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
   const { showAlert } = useAppAlert();
   const { showToast } = useToast();
+  const { height: windowHeight } = useWindowDimensions();
+  const renderByEntity = useAvatarStageStore(state => state.renderByEntity);
 
   const { profileId, profileName } = route.params;
 
@@ -784,6 +803,10 @@ export const CharacterAppearancesScreen: React.FC = () => {
   const [saveErrors, setSaveErrors] = useState<AppearanceIssue[]>([]);
   const [menuId, setMenuId] = useState<string | null>(null);
   const [entityId, setEntityId] = useState<string | null>(null);
+  const [renderSheetOpen, setRenderSheetOpen] = useState(false);
+  const [previewView, setPreviewView] = useState<'face' | 'body'>('body');
+  const [activeRenderDocument, setActiveRenderDocument] =
+    useState<AppearanceDocument | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -996,6 +1019,129 @@ export const CharacterAppearancesScreen: React.FC = () => {
     [outfitEntries, outfitIsUnlocked],
   );
   const useOutfits = setDetails.length > 0;
+
+  // ── Active avatar (for the preview and "Lighting & shading") ────────────
+  const activeAppearance = useMemo(
+    () => visibleAppearances.find(appearance => appearance.isActive) ?? null,
+    [visibleAppearances],
+  );
+  const activeAppearanceId = activeAppearance?.id ?? null;
+  const activeOutfitEntry = activeAppearance?.outfitRowId
+    ? outfitByRowId.get(activeAppearance.outfitRowId) ?? null
+    : null;
+  const activeItem = useMemo(() => {
+    if (!activeAppearance) return null;
+    const outfitEntry = activeAppearance.outfitRowId
+      ? outfitByRowId.get(activeAppearance.outfitRowId)
+      : null;
+    return (
+      outfitEntry?.lookItem ??
+      itemsById.get(activeAppearance.libraryItemId) ??
+      null
+    );
+  }, [activeAppearance, outfitByRowId, itemsById]);
+
+  useEffect(() => {
+    setActiveRenderDocument(null);
+    if (!activeAppearanceId) return undefined;
+    let cancelled = false;
+    const fetchDoc = fetchAppearanceDocument as unknown;
+    if (typeof fetchDoc !== 'function') return undefined;
+    try {
+      Promise.resolve(
+        (fetchDoc as (
+          profile: string,
+          appearance: string,
+          stance?: string,
+        ) => Promise<AppearanceDocument>)(profileId, activeAppearanceId, ''),
+      )
+        .then(document => {
+          if (!cancelled) setActiveRenderDocument(document ?? null);
+        })
+        .catch(documentError => {
+          log.debug(
+            'failed to read the active appearance document:',
+            String(documentError),
+          );
+          if (!cancelled) setActiveRenderDocument(null);
+        });
+    } catch {
+      if (!cancelled) setActiveRenderDocument(null);
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [profileId, activeAppearanceId]);
+
+  useEffect(() => {
+    setRenderSheetOpen(false);
+    setPreviewView('body');
+  }, [activeAppearanceId]);
+
+  const activeVariant = useMemo(() => {
+    const documentVariant = activeRenderDocument
+      ? documentLook(activeRenderDocument)?.variant
+      : '';
+    const variant =
+      documentVariant || activeItem?.variant || activeOutfitEntry?.lookItem?.variant || '';
+    return typeof variant === 'string' ? variant.trim().toLowerCase() : '';
+  }, [activeRenderDocument, activeItem, activeOutfitEntry]);
+  const activeIs3D = activeVariant === 'vrm';
+
+  const activeAvatarKey = useMemo(() => {
+    const fromDocument = activeRenderDocument
+      ? renderAvatarKeyFromDocument(activeRenderDocument)
+      : '';
+    if (fromDocument !== '') return fromDocument;
+    return renderAvatarKeyFromAppearance(activeAppearance);
+  }, [activeRenderDocument, activeAppearance]);
+
+  const activeAuthoredRender = useMemo<RenderSettings>(
+    () => (activeRenderDocument ? authoredRender(activeRenderDocument) : {}),
+    [activeRenderDocument],
+  );
+
+  useEffect(() => {
+    if (!entityId || !activeRenderDocument || activeAvatarKey === '') return;
+    avatarStageActions.rememberAuthoredRender(
+      entityId,
+      activeAvatarKey,
+      activeAuthoredRender,
+    );
+  }, [entityId, activeRenderDocument, activeAvatarKey, activeAuthoredRender]);
+
+  const activeRenderOverrides: RenderSettings =
+    entityId && activeAvatarKey
+      ? renderByEntity[entityId]?.[activeAvatarKey] ?? {}
+      : {};
+
+  /**
+   * Face / Body switch (phase 15-4, D295): sends `view_change` to the
+   * appearances screen's preview handle only. The chat stage handle is never
+   * touched.
+   */
+  const handlePreviewViewChange = useCallback(
+    (view: 'face' | 'body') => {
+      setPreviewView(view);
+      if (!entityId) return;
+      const handle = avatarStageActions.getStageHandle(entityId, 'preview');
+      if (!handle) return;
+      try {
+        handle.dispatch({
+          type: 'view_change',
+          payload: { view: view === 'face' ? 'face' : null },
+        });
+      } catch {
+        /* a destroyed preview handle must not throw into the UI */
+      }
+    },
+    [entityId],
+  );
+
+  const previewHeight = Math.max(
+    160,
+    Math.min(300, Math.round(windowHeight * 0.3)),
+  );
 
   const openAdd = () => {
     setSaveErrors([]);
@@ -1324,12 +1470,36 @@ export const CharacterAppearancesScreen: React.FC = () => {
         }
       />
 
-      <ScrollView
-        contentContainerStyle={[
-          styles.content,
-          { paddingBottom: insets.bottom + 32 },
-        ]}
-      >
+      {activeIs3D && entityId && activeAppearance ? (
+        <View
+          style={[
+            styles.previewStage,
+            {
+              height: previewHeight,
+              backgroundColor: theme?.colors.background.base,
+              borderColor: theme?.colors.border.default,
+            },
+          ]}
+          testID="character-appearances-preview"
+        >
+          <AvatarStageWebView
+            key={`${entityId}:${activeAppearance.id}`}
+            entityId={entityId}
+            mode="side-by-side"
+            preview
+            testID="character-appearances-stage"
+          />
+        </View>
+      ) : null}
+
+      <View style={styles.body}>
+        <ScrollView
+          style={styles.flex}
+          contentContainerStyle={[
+            styles.content,
+            { paddingBottom: insets.bottom + 32 },
+          ]}
+        >
         {error ? (
           <View
             style={[
@@ -1749,6 +1919,50 @@ export const CharacterAppearancesScreen: React.FC = () => {
                   })}
                 </View>
               ) : null}
+
+              {appearance.isActive &&
+              activeIs3D &&
+              entityId &&
+              activeAppearance?.id === appearance.id ? (
+                <TouchableOpacity
+                  onPress={() => {
+                    hapticLightPress();
+                    setRenderSheetOpen(true);
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('render.rowLabel')}
+                  testID="character-appearances-open-render"
+                  style={[
+                    styles.renderRow,
+                    {
+                      borderColor: theme?.colors.border.default,
+                      backgroundColor: theme?.colors.background.surface,
+                    },
+                  ]}
+                >
+                  <Icon
+                    name="tune-variant"
+                    size={20}
+                    color={accent || theme?.colors.text.secondary}
+                  />
+                  <View style={styles.flex}>
+                    <ThemedText size={15} weight="medium">
+                      {t('render.rowLabel')}
+                    </ThemedText>
+                    <ThemedText
+                      size={13}
+                      style={{ color: theme?.colors.text.secondary }}
+                    >
+                      {t('render.rowHint')}
+                    </ThemedText>
+                  </View>
+                  <Icon
+                    name="chevron-right"
+                    size={20}
+                    color={theme?.colors.text.secondary}
+                  />
+                </TouchableOpacity>
+              ) : null}
             </View>
           );
         })}
@@ -1898,7 +2112,35 @@ export const CharacterAppearancesScreen: React.FC = () => {
             ))}
           </View>
         ) : null}
-      </ScrollView>
+        </ScrollView>
+
+        {activeIs3D && entityId && activeAppearance && activeAvatarKey !== '' ? (
+          <AvatarRenderSheet
+            visible={renderSheetOpen}
+            authored={activeAuthoredRender}
+            overrides={activeRenderOverrides}
+            onChange={next => {
+              avatarStageActions.setRenderOverrides(
+                entityId,
+                activeAvatarKey,
+                next,
+                activeAuthoredRender,
+              );
+            }}
+            onReset={() => {
+              avatarStageActions.setRenderOverrides(
+                entityId,
+                activeAvatarKey,
+                null,
+                activeAuthoredRender,
+              );
+            }}
+            onDone={() => setRenderSheetOpen(false)}
+            previewView={previewView}
+            onPreviewViewChange={handlePreviewViewChange}
+          />
+        ) : null}
+      </View>
 
       <AppearanceLibraryPicker
         visible={pickerOpen}
@@ -1928,6 +2170,25 @@ function inputStyle(theme: Theme | null | undefined) {
 const styles = StyleSheet.create({
   container: { flex: 1 },
   flex: { flex: 1 },
+  body: { flex: 1 },
+  previewStage: {
+    marginHorizontal: 16,
+    marginTop: 4,
+    borderRadius: 14,
+    overflow: 'hidden',
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  renderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    minHeight: 52,
+    marginTop: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
   content: { paddingHorizontal: 16, paddingTop: 8, gap: 12 },
   headerChip: {
     flexDirection: 'row',
