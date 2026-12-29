@@ -1,7 +1,7 @@
 import { planTextureQuality, parseTextureQuality, resolveTextureBudgetBytes, parseGlbTextureImages, isGraphicsMemoryError, nextTextureCap, textureErrorText, buildTextureQualityNotice, estimateTextureBytes, countShrunkTextures, imageDimensions, cappedTextureSize } from '../../chunk-P2LAYIJD.js';
-import { resolveRenderSettings, parseSetBlinkPayload, parseSetRenderPayload, parseSetGarmentsPayload, validateRenderSettings, parseAppearanceDocument, documentRenderRefusal, documentForm, VRM1_VISEME_PRESETS, BlinkScheduler, envelopeStep, toVrm1Preset, lightDirectionPosition, oppositeLightDirection, RENDER_SHADOW_RADIUS, RENDER_SHADOW_STRENGTHS, RENDER_SHADOW_TYPE_RULES } from '../../chunk-B7EZJCSY.js';
-import { hasAdapter, registerAdapter, cloneViewPreset, resolveViewPresets, clampViewPreset, VIEW_DEFAULTS, resolveViewTarget, viewsEqual, DuplicateAdapterError } from '../../chunk-YQPIJCGB.js';
-export { DuplicateAdapterError } from '../../chunk-YQPIJCGB.js';
+import { resolveRenderSettings, RENDER_DEFAULTS, parseSetBlinkPayload, parseSetRenderPayload, parseSetGarmentsPayload, validateRenderSettings, parseAppearanceDocument, documentRenderRefusal, documentForm, VRM1_VISEME_PRESETS, BlinkScheduler, envelopeStep, toVrm1Preset, lightDirectionPosition, oppositeLightDirection, RENDER_SHADOW_RADIUS, RENDER_SHADOW_STRENGTHS, RENDER_SHADOW_TYPE_RULES } from '../../chunk-OHOVVDFK.js';
+import { hasAdapter, registerAdapter, cloneViewPreset, resolveViewPresets, clampViewPreset, VIEW_DEFAULTS, resolveViewTarget, viewsEqual, DuplicateAdapterError } from '../../chunk-BYLNQ677.js';
+export { DuplicateAdapterError } from '../../chunk-BYLNQ677.js';
 
 // src/adapters/vrm/framing.ts
 var BODY_FRAME_MARGIN = 1.1;
@@ -531,6 +531,7 @@ var AUTHORED_KEYS = [
   "source",
   "expressions",
   "visemes",
+  "blink",
   "stances",
   "idleMotions",
   "render"
@@ -625,6 +626,379 @@ function collectHides(raw, issues) {
   }
   return names;
 }
+function noteIssue(issues, code, path, message, severity = "warning") {
+  issues.push({ code, severity, path, message });
+}
+function noteUnknownFields(value, allowed, path, issues) {
+  for (const key of Object.keys(value)) {
+    if (allowed.includes(key)) continue;
+    noteIssue(
+      issues,
+      "unknown_field",
+      path === "" ? key : `${path}.${key}`,
+      `unknown field "${key}" is ignored`
+    );
+  }
+}
+function parseMorphWeights(value, path, code, issues) {
+  if (value === void 0 || value === null) return null;
+  if (!isRecord2(value)) {
+    noteIssue(issues, code, path, `${path} is not an object; ignored`);
+    return null;
+  }
+  const weights = {};
+  for (const [rawName, rawWeight] of Object.entries(value)) {
+    const name = rawName.trim();
+    if (name === "") continue;
+    if (typeof rawWeight !== "number" || !Number.isFinite(rawWeight) || rawWeight < 0) {
+      noteIssue(
+        issues,
+        code,
+        `${path}.${name}`,
+        `${path}.${name} must be a non-negative number; skipped`
+      );
+      continue;
+    }
+    weights[name] = rawWeight;
+  }
+  return weights;
+}
+function parseStringField(value, path, code, issues) {
+  if (value === void 0 || value === null) return null;
+  if (typeof value !== "string" || value.trim() === "") {
+    noteIssue(issues, code, path, `${path} must be a non-empty string; ignored`);
+    return null;
+  }
+  return value.trim();
+}
+var GRADE_FIELDS = [
+  "at",
+  "preset",
+  "morphs",
+  "mouth",
+  "closesEyes",
+  "eyesOpen",
+  "closedEyesMaxSeconds",
+  "closedEyesWhile"
+];
+function parseGrades(raw, path, issues) {
+  if (!Array.isArray(raw)) {
+    noteIssue(issues, "malformed_expressions", path, `${path} is not an array; ignored`);
+    return [];
+  }
+  if (raw.length < 1 || raw.length > 4) {
+    noteIssue(
+      issues,
+      "malformed_expressions",
+      path,
+      `${path} must have one to four entries; got ${raw.length}`
+    );
+  }
+  const parsed = [];
+  for (let index = 0; index < raw.length; index += 1) {
+    const item = raw[index];
+    const itemPath = `${path}[${index}]`;
+    if (!isRecord2(item)) {
+      noteIssue(issues, "malformed_expressions", itemPath, `${itemPath} is not an object; skipped`);
+      continue;
+    }
+    noteUnknownFields(item, GRADE_FIELDS, itemPath, issues);
+    const atRaw = item.at;
+    if (typeof atRaw !== "number" || !Number.isFinite(atRaw) || atRaw < 0 || atRaw > 1) {
+      noteIssue(
+        issues,
+        "malformed_expressions",
+        `${itemPath}.at`,
+        `${itemPath}.at must be a number from 0 to 1; grade skipped`
+      );
+      continue;
+    }
+    const preset = parseStringField(
+      item.preset,
+      `${itemPath}.preset`,
+      "malformed_expressions",
+      issues
+    );
+    const morphs = parseMorphWeights(item.morphs, `${itemPath}.morphs`, "malformed_expressions", issues) ?? {};
+    const mouth = parseMorphWeights(item.mouth, `${itemPath}.mouth`, "malformed_expressions", issues) ?? {};
+    let closesEyes = false;
+    if (item.closesEyes !== void 0 && item.closesEyes !== null) {
+      if (typeof item.closesEyes === "boolean") {
+        closesEyes = item.closesEyes;
+      } else {
+        noteIssue(
+          issues,
+          "malformed_expressions",
+          `${itemPath}.closesEyes`,
+          `${itemPath}.closesEyes must be a boolean; using false`
+        );
+      }
+    }
+    let eyesOpen = null;
+    if (item.eyesOpen !== void 0 && item.eyesOpen !== null) {
+      eyesOpen = parseMorphWeights(
+        item.eyesOpen,
+        `${itemPath}.eyesOpen`,
+        "malformed_expressions",
+        issues
+      );
+    }
+    let closedEyesMaxSeconds = 5;
+    if (item.closedEyesMaxSeconds !== void 0 && item.closedEyesMaxSeconds !== null) {
+      if (typeof item.closedEyesMaxSeconds === "number" && Number.isFinite(item.closedEyesMaxSeconds) && item.closedEyesMaxSeconds >= 0) {
+        closedEyesMaxSeconds = item.closedEyesMaxSeconds;
+      } else {
+        noteIssue(
+          issues,
+          "malformed_expressions",
+          `${itemPath}.closedEyesMaxSeconds`,
+          `${itemPath}.closedEyesMaxSeconds must be a non-negative finite number; using 5`
+        );
+      }
+    }
+    let closedEyesWhile = "speaking";
+    if (item.closedEyesWhile !== void 0 && item.closedEyesWhile !== null) {
+      if (item.closedEyesWhile === "speaking" || item.closedEyesWhile === "always") {
+        closedEyesWhile = item.closedEyesWhile;
+      } else {
+        noteIssue(
+          issues,
+          "malformed_expressions",
+          `${itemPath}.closedEyesWhile`,
+          `${itemPath}.closedEyesWhile must be "speaking" or "always"; using "speaking"`
+        );
+      }
+    }
+    parsed.push({
+      at: atRaw,
+      preset,
+      morphs,
+      mouth,
+      closesEyes,
+      eyesOpen,
+      closedEyesMaxSeconds,
+      closedEyesWhile
+    });
+  }
+  for (let index = 1; index < parsed.length; index += 1) {
+    if (parsed[index].at <= parsed[index - 1].at) {
+      noteIssue(
+        issues,
+        "malformed_expressions",
+        path,
+        `${path} must be strictly ascending by at; sorted ascending`
+      );
+      break;
+    }
+  }
+  parsed.sort((a, b) => a.at - b.at);
+  if (parsed.length > 0 && parsed[0].at !== 0) {
+    noteIssue(
+      issues,
+      "malformed_expressions",
+      `${path}[0].at`,
+      `${path} must start at at = 0; got ${parsed[0].at}`
+    );
+  }
+  if (parsed.length > 0 && parsed[parsed.length - 1].at >= 1) {
+    noteIssue(
+      issues,
+      "malformed_expressions",
+      `${path}[${parsed.length - 1}].at`,
+      `${path} must end below at = 1; got ${parsed[parsed.length - 1].at}`
+    );
+  }
+  return parsed;
+}
+function parseExpressions(raw, issues) {
+  const map = /* @__PURE__ */ new Map();
+  if (raw === void 0 || raw === null) return map;
+  if (!isRecord2(raw)) {
+    noteIssue(issues, "malformed_expressions", "expressions", "expressions is not an object; ignored");
+    return map;
+  }
+  const allowed = [
+    "preset",
+    "morphs",
+    "mouth",
+    "grades",
+    "blink",
+    "head",
+    "gaze",
+    "scaleWithIntensity"
+  ];
+  for (const [rawKey, rawSpec] of Object.entries(raw)) {
+    const key = rawKey.trim();
+    if (key === "") continue;
+    const path = `expressions.${key}`;
+    if (!isRecord2(rawSpec)) {
+      noteIssue(issues, "malformed_expressions", path, `${path} is not an object; skipped`);
+      continue;
+    }
+    noteUnknownFields(rawSpec, allowed, path, issues);
+    const hasOwn = (field) => Object.prototype.hasOwnProperty.call(rawSpec, field);
+    const hasGrades = hasOwn("grades");
+    const hasSingle = hasOwn("preset") || hasOwn("morphs") || hasOwn("mouth");
+    if (hasGrades && hasSingle) {
+      noteIssue(
+        issues,
+        "malformed_expressions",
+        path,
+        `${path} declares both the single form (preset/morphs/mouth) and grades; grades used`
+      );
+    }
+    let preset = null;
+    let morphs = {};
+    let mouth = {};
+    let grades;
+    if (hasGrades) {
+      grades = parseGrades(rawSpec.grades, `${path}.grades`, issues);
+    } else {
+      preset = parseStringField(
+        rawSpec.preset,
+        `${path}.preset`,
+        "malformed_expressions",
+        issues
+      );
+      morphs = parseMorphWeights(rawSpec.morphs, `${path}.morphs`, "malformed_expressions", issues) ?? {};
+      mouth = parseMorphWeights(rawSpec.mouth, `${path}.mouth`, "malformed_expressions", issues) ?? {};
+    }
+    let blink = "additive";
+    if (rawSpec.blink !== void 0 && rawSpec.blink !== null) {
+      if (rawSpec.blink === "additive" || rawSpec.blink === "none") {
+        blink = rawSpec.blink;
+      } else {
+        noteIssue(
+          issues,
+          "malformed_expressions",
+          `${path}.blink`,
+          `${path}.blink must be "additive" or "none"; using "additive"`
+        );
+      }
+    }
+    let head = null;
+    if (rawSpec.head !== void 0 && rawSpec.head !== null) {
+      if (!isRecord2(rawSpec.head)) {
+        noteIssue(
+          issues,
+          "malformed_expressions",
+          `${path}.head`,
+          `${path}.head is not an object; ignored`
+        );
+      } else {
+        noteUnknownFields(rawSpec.head, ["pitch", "yaw", "roll"], `${path}.head`, issues);
+        const parsedHead = {};
+        for (const axis of ["pitch", "yaw", "roll"]) {
+          const value = rawSpec.head[axis];
+          if (value === void 0 || value === null) continue;
+          if (typeof value !== "number" || !Number.isFinite(value)) {
+            noteIssue(
+              issues,
+              "malformed_expressions",
+              `${path}.head.${axis}`,
+              `${path}.head.${axis} must be a finite number; ignored`
+            );
+            continue;
+          }
+          parsedHead[axis] = value;
+        }
+        head = parsedHead;
+      }
+    }
+    const gaze = parseStringField(rawSpec.gaze, `${path}.gaze`, "malformed_expressions", issues);
+    let scaleWithIntensity = !hasGrades;
+    if (rawSpec.scaleWithIntensity !== void 0 && rawSpec.scaleWithIntensity !== null) {
+      if (typeof rawSpec.scaleWithIntensity === "boolean") {
+        scaleWithIntensity = rawSpec.scaleWithIntensity;
+      } else {
+        noteIssue(
+          issues,
+          "malformed_expressions",
+          `${path}.scaleWithIntensity`,
+          `${path}.scaleWithIntensity must be a boolean; using ${scaleWithIntensity}`
+        );
+      }
+    }
+    const composed = hasGrades ? (grades?.length ?? 0) > 0 : Object.keys(morphs).length > 0 || Object.keys(mouth).length > 0;
+    const base = {
+      preset,
+      morphs,
+      mouth,
+      blink,
+      head,
+      gaze,
+      scaleWithIntensity,
+      composed
+    };
+    if (hasGrades) {
+      base.grades = grades ?? [];
+    }
+    map.set(key, base);
+  }
+  return map;
+}
+function parseVisemes(raw, issues) {
+  const map = /* @__PURE__ */ new Map();
+  if (raw === void 0 || raw === null) return map;
+  if (!isRecord2(raw)) {
+    noteIssue(issues, "malformed_visemes", "visemes", "visemes is not an object; ignored");
+    return map;
+  }
+  const allowed = ["morphs", "preset"];
+  for (const [rawKey, rawSpec] of Object.entries(raw)) {
+    const key = rawKey.trim();
+    if (key === "") continue;
+    const path = `visemes.${key}`;
+    if (!isRecord2(rawSpec)) {
+      noteIssue(issues, "malformed_visemes", path, `${path} is not an object; skipped`);
+      continue;
+    }
+    noteUnknownFields(rawSpec, allowed, path, issues);
+    const preset = parseStringField(rawSpec.preset, `${path}.preset`, "malformed_visemes", issues);
+    const morphs = parseMorphWeights(rawSpec.morphs, `${path}.morphs`, "malformed_visemes", issues) ?? {};
+    map.set(key, { preset, morphs });
+  }
+  return map;
+}
+function parseBlink(raw, issues) {
+  if (raw === void 0 || raw === null) return null;
+  if (!isRecord2(raw)) {
+    noteIssue(issues, "malformed_blink", "blink", "blink is not an object; ignored");
+    return null;
+  }
+  noteUnknownFields(raw, ["morphs", "interval", "duration"], "blink", issues);
+  let morphs = null;
+  if (raw.morphs !== void 0 && raw.morphs !== null) {
+    morphs = parseMorphWeights(raw.morphs, "blink.morphs", "malformed_blink", issues);
+  }
+  let interval = null;
+  if (raw.interval !== void 0 && raw.interval !== null) {
+    if (Array.isArray(raw.interval) && raw.interval.length === 2 && typeof raw.interval[0] === "number" && typeof raw.interval[1] === "number" && Number.isFinite(raw.interval[0]) && Number.isFinite(raw.interval[1]) && raw.interval[0] >= 0 && raw.interval[1] >= 0 && raw.interval[0] <= raw.interval[1]) {
+      interval = [raw.interval[0], raw.interval[1]];
+    } else {
+      noteIssue(
+        issues,
+        "malformed_blink",
+        "blink.interval",
+        "blink.interval must be [min, max] in non-negative seconds with min <= max; ignored"
+      );
+    }
+  }
+  let duration = null;
+  if (raw.duration !== void 0 && raw.duration !== null) {
+    if (typeof raw.duration === "number" && Number.isFinite(raw.duration) && raw.duration > 0) {
+      duration = raw.duration;
+    } else {
+      noteIssue(
+        issues,
+        "malformed_blink",
+        "blink.duration",
+        "blink.duration must be a positive number of milliseconds; ignored"
+      );
+    }
+  }
+  return { morphs, interval, duration };
+}
 function collectRender(value, issues) {
   if (value === void 0 || value === null) return null;
   const decoded = maybeJson(value);
@@ -703,6 +1077,9 @@ function parseVrmManifest(source, options = {}) {
   }
   const hides = collectHides(doc.hides, issues);
   const render = collectRender(doc.render, issues);
+  const expressions = parseExpressions(doc.expressions, issues);
+  const visemes = parseVisemes(doc.visemes, issues);
+  const blink = parseBlink(doc.blink, issues);
   return {
     id: asString(raw.id) ?? null,
     libraryItemId: asString(raw.library_item_id) ?? null,
@@ -714,6 +1091,9 @@ function parseVrmManifest(source, options = {}) {
     attach,
     hides,
     render,
+    expressions,
+    visemes,
+    blink,
     issues,
     raw: source
   };
@@ -792,7 +1172,471 @@ function parseVrmAppearanceManifest(manifest) {
   return parseVrmManifest(manifest, { formatHint: "vrm" });
 }
 
+// src/adapters/vrm/face.ts
+var GROUPS = ["eyes", "brows", "mouth"];
+var EPSILON = 1e-4;
+function clamp01(value) {
+  if (!Number.isFinite(value)) return 0;
+  if (value < 0) return 0;
+  if (value > 1) return 1;
+  return value;
+}
+function walkNodes2(root, visit) {
+  if (typeof root.traverse === "function") {
+    root.traverse((node) => visit(node));
+    return;
+  }
+  const seen = /* @__PURE__ */ new Set();
+  const stack = [root];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (seen.has(node)) continue;
+    seen.add(node);
+    visit(node);
+    const children = node.children;
+    if (Array.isArray(children)) {
+      for (let index = children.length - 1; index >= 0; index -= 1) {
+        const child = children[index];
+        if (child) stack.push(child);
+      }
+    }
+  }
+}
+function classifyFaceMorph(name, fallback = "eyes") {
+  const lower2 = name.toLowerCase();
+  if (lower2.includes("eyebrow") || lower2.startsWith("brow") || lower2.includes(" brow")) {
+    return "brows";
+  }
+  if (lower2.includes("mouth")) return "mouth";
+  return fallback;
+}
+function blendGradeWeights(grades, intensity) {
+  const count = grades.length;
+  const weights = new Array(count).fill(0);
+  if (count === 0) return weights;
+  const level = clamp01(
+    typeof intensity === "number" && Number.isFinite(intensity) ? intensity : 0
+  );
+  if (count === 1 || level <= (grades[0]?.at ?? 0)) {
+    weights[0] = 1;
+    return weights;
+  }
+  const last = grades[count - 1].at;
+  if (level >= last) {
+    weights[count - 1] = 1;
+    return weights;
+  }
+  for (let index = 0; index < count - 1; index += 1) {
+    const lower2 = grades[index].at;
+    const upper = grades[index + 1].at;
+    if (level <= upper) {
+      if (upper <= lower2) {
+        weights[index + 1] = 1;
+        return weights;
+      }
+      const t = clamp01((level - lower2) / (upper - lower2));
+      weights[index] = 1 - t;
+      weights[index + 1] = t;
+      return weights;
+    }
+  }
+  weights[count - 1] = 1;
+  return weights;
+}
+function addWeight(target, name, weight) {
+  if (typeof weight !== "number" || !Number.isFinite(weight) || weight === 0) return;
+  target[name] = (target[name] ?? 0) + weight;
+}
+function eyesOnlyMap(source) {
+  const out = {};
+  for (const [name, weight] of Object.entries(source)) addWeight(out, name, weight);
+  return out;
+}
+var VrmFaceChannel = class {
+  bindings = /* @__PURE__ */ new Map();
+  tracks = {
+    eyes: /* @__PURE__ */ new Map(),
+    brows: /* @__PURE__ */ new Map(),
+    mouth: /* @__PURE__ */ new Map()
+  };
+  touched = /* @__PURE__ */ new Set();
+  lastApplied = /* @__PURE__ */ new Map();
+  crossfadeMs = 0;
+  mouthYield = 0;
+  speakingActive = false;
+  gradeState = null;
+  visemeMorphs = null;
+  visemeWeight = 0;
+  blinkMorphs = null;
+  blinkWeight = 0;
+  constructor(root) {
+    if (root) {
+      walkNodes2(root, (node) => {
+        const dictionary = node.morphTargetDictionary;
+        const influences = node.morphTargetInfluences;
+        if (!dictionary || typeof dictionary !== "object" || !Array.isArray(influences)) return;
+        for (const [name, rawIndex] of Object.entries(dictionary)) {
+          if (typeof rawIndex !== "number" || !Number.isInteger(rawIndex)) continue;
+          if (rawIndex < 0 || rawIndex >= influences.length) continue;
+          let refs = this.bindings.get(name);
+          if (!refs) {
+            refs = [];
+            this.bindings.set(name, refs);
+          }
+          refs.push({ influences, index: rawIndex });
+        }
+      });
+    }
+  }
+  /** Does the model carry this morph name on at least one mesh? */
+  hasMorph(name) {
+    return this.bindings.has(name);
+  }
+  /** Every morph name the model exposes through its meshes. */
+  morphNames() {
+    return [...this.bindings.keys()];
+  }
+  /**
+   * Referenced morph names the model does not have, deduplicated in first
+   * reference order. The adapter reports each as one load issue.
+   */
+  missingMorphs(required) {
+    const missing = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const name of required) {
+      if (seen.has(name)) continue;
+      seen.add(name);
+      if (!this.bindings.has(name)) missing.push(name);
+    }
+    return missing;
+  }
+  /**
+   * Set the composed expression target groups. The given groups replace the
+   * previous target; morphs that disappear fade to zero. Every target is
+   * scaled by `intensity` unless `scaleWithIntensity === false`.
+   */
+  setExpression(weights, options = {}) {
+    this.gradeState = null;
+    const budget = typeof options.crossfadeMs === "number" && Number.isFinite(options.crossfadeMs) ? Math.max(0, options.crossfadeMs) : 0;
+    this.crossfadeMs = budget;
+    const intensity = clamp01(
+      typeof options.intensity === "number" && Number.isFinite(options.intensity) ? options.intensity : 1
+    );
+    const factor = options.scaleWithIntensity === false ? 1 : intensity;
+    this.setTargets(weights, factor);
+  }
+  /**
+   * Set a graded expression (0.12.0): blends neighbouring grades by
+   * `intensity` and applies the closing-eyes rule. `resetRule` resets the
+   * per-expression closed-eyes budgets (expression key changed); an intensity
+   * change for the same key passes `resetRule: false` to keep the budget.
+   */
+  setGradedExpression(grades, options = {}) {
+    const budget = typeof options.crossfadeMs === "number" && Number.isFinite(options.crossfadeMs) ? Math.max(0, options.crossfadeMs) : 0;
+    this.crossfadeMs = budget;
+    if (typeof options.speaking === "boolean") this.speakingActive = options.speaking;
+    const sorted = [...grades].sort((a, b) => a.at - b.at);
+    if (sorted.length === 0) {
+      this.gradeState = null;
+      this.setTargets({ eyes: {}, brows: {}, mouth: {} }, 1);
+      return;
+    }
+    const intensity = clamp01(
+      typeof options.intensity === "number" && Number.isFinite(options.intensity) ? options.intensity : 1
+    );
+    const reset = options.resetRule === true || this.gradeState === null;
+    const elapsedMs = reset ? sorted.map(() => 0) : sorted.map((_, index) => this.gradeState?.elapsedMs[index] ?? 0);
+    const spent = reset ? sorted.map(() => false) : sorted.map((_, index) => this.gradeState?.spent[index] ?? false);
+    this.gradeState = {
+      grades: sorted,
+      intensity,
+      scaleWithIntensity: options.scaleWithIntensity === true,
+      elapsedMs,
+      spent
+    };
+    this.applyGradeTargets();
+  }
+  /** Alias for `setGradedExpression` (0.12.0). */
+  setGrades(grades, options = {}) {
+    this.setGradedExpression(grades, options);
+  }
+  /** Speaking-window state for `closedEyesWhile: "speaking"` (0.12.0). */
+  setSpeakingActive(active) {
+    const next = active === true;
+    if (next === this.speakingActive) return;
+    this.speakingActive = next;
+    if (this.gradeState) this.applyGradeTargets();
+  }
+  /** Alias for `setSpeakingActive`. */
+  setSpeakingWindow(active) {
+    this.setSpeakingActive(active);
+  }
+  setTargets(weights, factor) {
+    const budget = this.crossfadeMs;
+    const nextTargets = {
+      eyes: /* @__PURE__ */ new Map(),
+      brows: /* @__PURE__ */ new Map(),
+      mouth: /* @__PURE__ */ new Map()
+    };
+    for (const group of GROUPS) {
+      const source = weights[group] ?? {};
+      for (const [name, rawWeight] of Object.entries(source)) {
+        if (!this.bindings.has(name)) continue;
+        if (typeof rawWeight !== "number" || !Number.isFinite(rawWeight)) continue;
+        const target = clamp01(rawWeight * factor);
+        nextTargets[group].set(name, target);
+        if (target > 0) this.touched.add(name);
+      }
+    }
+    for (const group of GROUPS) {
+      const tracks = this.tracks[group];
+      const targets = nextTargets[group];
+      for (const [name, target] of targets) {
+        let track = tracks.get(name);
+        if (!track) {
+          track = { current: 0, target };
+          tracks.set(name, track);
+        }
+        track.target = target;
+        if (budget <= 0) track.current = target;
+      }
+      for (const [name, track] of tracks) {
+        if (targets.has(name)) continue;
+        track.target = 0;
+        if (budget <= 0) track.current = 0;
+      }
+    }
+  }
+  baseGradeGroups(grade) {
+    const groups = { eyes: {}, brows: {}, mouth: {} };
+    for (const [name, weight] of Object.entries(grade.morphs)) {
+      const group = classifyFaceMorph(name, "eyes");
+      addWeight(groups[group], name, weight);
+    }
+    for (const [name, weight] of Object.entries(grade.mouth)) {
+      addWeight(groups.mouth, name, weight);
+    }
+    return groups;
+  }
+  closedEyesAllowed(index) {
+    const state = this.gradeState;
+    if (!state) return false;
+    const grade = state.grades[index];
+    if (!grade || !grade.closesEyes) return true;
+    const maxMs = Math.max(0, grade.closedEyesMaxSeconds * 1e3);
+    const withinBudget = !state.spent[index] && (state.elapsedMs[index] ?? 0) < maxMs;
+    const speakingOk = grade.closedEyesWhile === "always" || this.speakingActive;
+    return withinBudget && speakingOk;
+  }
+  applyGradeTargets() {
+    const state = this.gradeState;
+    if (!state) return;
+    const weights = blendGradeWeights(state.grades, state.intensity);
+    const base = state.grades.map((grade) => this.baseGradeGroups(grade));
+    const totals = { eyes: {}, brows: {}, mouth: {} };
+    for (let index = 0; index < state.grades.length; index += 1) {
+      const blend = weights[index] ?? 0;
+      if (blend <= 0) continue;
+      const grade = state.grades[index];
+      const groups = base[index];
+      let eyes = groups.eyes;
+      if (grade.closesEyes && !this.closedEyesAllowed(index)) {
+        if (grade.eyesOpen !== null) {
+          eyes = eyesOnlyMap(grade.eyesOpen);
+        } else {
+          let fallback = null;
+          for (let lower2 = index - 1; lower2 >= 0; lower2 -= 1) {
+            if (!state.grades[lower2].closesEyes) {
+              fallback = base[lower2].eyes;
+              break;
+            }
+          }
+          eyes = fallback !== null ? { ...fallback } : {};
+        }
+      }
+      for (const [name, weight] of Object.entries(eyes)) {
+        addWeight(totals.eyes, name, weight * blend);
+      }
+      for (const [name, weight] of Object.entries(groups.brows)) {
+        addWeight(totals.brows, name, weight * blend);
+      }
+      for (const [name, weight] of Object.entries(groups.mouth)) {
+        addWeight(totals.mouth, name, weight * blend);
+      }
+    }
+    const factor = state.scaleWithIntensity ? state.intensity : 1;
+    this.setTargets(totals, factor);
+  }
+  advanceGradeRule(dtMs) {
+    const state = this.gradeState;
+    if (!state) return;
+    const weights = blendGradeWeights(state.grades, state.intensity);
+    for (let index = 0; index < state.grades.length; index += 1) {
+      const grade = state.grades[index];
+      if (!grade.closesEyes) continue;
+      if (state.spent[index]) continue;
+      const maxMs = Math.max(0, grade.closedEyesMaxSeconds * 1e3);
+      const speakingOk = grade.closedEyesWhile === "always" || this.speakingActive;
+      const shown = speakingOk && (weights[index] ?? 0) > 0 && maxMs > 0 && (state.elapsedMs[index] ?? 0) < maxMs;
+      if (!shown) continue;
+      const next = (state.elapsedMs[index] ?? 0) + dtMs;
+      if (next >= maxMs) {
+        state.elapsedMs[index] = maxMs;
+        state.spent[index] = true;
+      } else {
+        state.elapsedMs[index] = next;
+      }
+    }
+  }
+  /** Fade the whole expression out (toward zero) within `crossfadeMs`. */
+  clearExpression(crossfadeMs = 0) {
+    this.setExpression(
+      { eyes: {}, brows: {}, mouth: {} },
+      { crossfadeMs, scaleWithIntensity: false }
+    );
+  }
+  /** The mouth group's yield factor from an active viseme (0..1). */
+  setMouthYield(weight) {
+    this.mouthYield = clamp01(weight);
+  }
+  /** Raw viseme morphs and their current smoothed weight (0..1). */
+  setVisemeMorphs(morphs, weight) {
+    this.visemeMorphs = morphs;
+    this.visemeWeight = clamp01(weight);
+    if (morphs && this.visemeWeight > 0) {
+      for (const name of Object.keys(morphs)) {
+        if (this.bindings.has(name)) this.touched.add(name);
+      }
+    }
+  }
+  /** Raw blink morphs (configured from `manifest.blink.morphs`) and weight. */
+  setBlinkMorphs(morphs, weight) {
+    this.blinkMorphs = morphs;
+    this.blinkWeight = clamp01(weight);
+    if (morphs && this.blinkWeight > 0) {
+      for (const name of Object.keys(morphs)) {
+        if (this.bindings.has(name)) this.touched.add(name);
+      }
+    }
+  }
+  /** Advance the per-target cross-fades and the graded closing-eyes rule. */
+  update(dtMs, options = {}) {
+    const dt = typeof dtMs === "number" && Number.isFinite(dtMs) ? Math.max(0, dtMs) : 0;
+    if (typeof options.speaking === "boolean") {
+      this.speakingActive = options.speaking;
+    }
+    if (this.gradeState) {
+      this.advanceGradeRule(dt);
+      this.applyGradeTargets();
+    }
+    const budget = this.crossfadeMs;
+    const envelope = { attackMs: budget, releaseMs: budget, floor: 0 };
+    for (const group of GROUPS) {
+      for (const track of this.tracks[group].values()) {
+        if (budget <= 0) {
+          track.current = track.target;
+          continue;
+        }
+        let next = envelopeStep(track.current, track.target, dt, envelope);
+        if (Math.abs(next - track.target) < EPSILON) next = track.target;
+        track.current = next;
+      }
+    }
+  }
+  /**
+   * Write the current applied weights to the model's morph-target influences.
+   * `force` rewrites every touched target even when unchanged (needed after the
+   * VRM expression manager clears its bound morphs during `vrm.update()`).
+   */
+  apply(force = false) {
+    const contributions = /* @__PURE__ */ new Map();
+    const add = (name, value) => {
+      if (value === 0 || !this.bindings.has(name)) return;
+      contributions.set(name, (contributions.get(name) ?? 0) + value);
+    };
+    for (const group of GROUPS) {
+      for (const [name, track] of this.tracks[group]) {
+        const value = group === "mouth" ? track.current * (1 - this.mouthYield) : track.current;
+        add(name, value);
+      }
+    }
+    if (this.visemeMorphs && this.visemeWeight > 0) {
+      for (const [name, weight] of Object.entries(this.visemeMorphs)) {
+        if (typeof weight !== "number" || !Number.isFinite(weight)) continue;
+        add(name, weight * this.visemeWeight);
+      }
+    }
+    if (this.blinkMorphs && this.blinkWeight > 0) {
+      for (const [name, weight] of Object.entries(this.blinkMorphs)) {
+        if (typeof weight !== "number" || !Number.isFinite(weight)) continue;
+        add(name, weight * this.blinkWeight);
+      }
+    }
+    for (const name of this.touched) {
+      const value = clamp01(contributions.get(name) ?? 0);
+      const previous = this.lastApplied.get(name) ?? 0;
+      if (!force && Math.abs(value - previous) < 1e-9) continue;
+      const refs = this.bindings.get(name);
+      if (!refs) continue;
+      for (const ref of refs) {
+        ref.influences[ref.index] = value;
+      }
+      this.lastApplied.set(name, value);
+    }
+  }
+  /** Last applied weight of a morph name (0 before any write). */
+  getAppliedWeight(name) {
+    return this.lastApplied.get(name) ?? 0;
+  }
+  /** Current cross-fade weight of a target in one group (for diagnostics/tests). */
+  getCurrentWeight(group, name) {
+    return this.tracks[group].get(name)?.current ?? 0;
+  }
+  /** Current target weight of a target in one group (for diagnostics/tests). */
+  getTargetWeight(group, name) {
+    return this.tracks[group].get(name)?.target ?? 0;
+  }
+  /** Grade blend weights at the current graded intensity (for diagnostics/tests). */
+  getGradeBlendWeights() {
+    const state = this.gradeState;
+    if (!state) return [];
+    return blendGradeWeights(state.grades, state.intensity);
+  }
+  /** True when one grade's closed-eyes budget has been spent this activation. */
+  isGradeClosedEyesSpent(index) {
+    return this.gradeState?.spent[index] === true;
+  }
+  /**
+   * True while the expression has the eyes closed (0.12.2): a `closesEyes`
+   * grade has positive blend weight at the current intensity (from the moment
+   * its weight starts rising) and the closing-eyes rule allows its closed eyes
+   * to show. False when no closing grade is showing its closed face.
+   */
+  hasClosedEyes() {
+    const state = this.gradeState;
+    if (!state) return false;
+    const factor = state.scaleWithIntensity ? state.intensity : 1;
+    if (factor <= 0) return false;
+    const weights = blendGradeWeights(state.grades, state.intensity);
+    for (let index = 0; index < state.grades.length; index += 1) {
+      const grade = state.grades[index];
+      if (!grade.closesEyes) continue;
+      if ((weights[index] ?? 0) <= 0) continue;
+      if (this.closedEyesAllowed(index)) return true;
+    }
+    return false;
+  }
+};
+
 // src/adapters/vrm/motion.ts
+function grammarMap(value) {
+  if (!value) return /* @__PURE__ */ new Map();
+  if (value instanceof Map) return value;
+  if (typeof value === "object") {
+    return new Map(Object.entries(value));
+  }
+  return /* @__PURE__ */ new Map();
+}
 var VRM_EMOTION_PRESETS = [
   "happy",
   "angry",
@@ -874,16 +1718,25 @@ function axisAngleQuaternion(axis, radians) {
     w: Math.cos(half)
   };
 }
-function clamp01(value) {
+function clamp012(value) {
   if (!Number.isFinite(value)) return 0;
   if (value < 0) return 0;
   if (value > 1) return 1;
   return value;
 }
+function expressionIntensityOf(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return 1;
+  return clamp012(value);
+}
 var VrmMotionRig = class {
   expressionManager;
   expressionMap;
   visemeMap;
+  expressions;
+  visemes;
+  blinkSpec;
+  face;
+  missingMorphs;
   tracks;
   hasRestPose;
   emotionNames;
@@ -896,20 +1749,35 @@ var VrmMotionRig = class {
   visemeCurrent;
   visemeIndex = /* @__PURE__ */ new Map();
   hasBlink;
+  usesBlinkMorphs;
+  blinkMorphs;
   blinkScheduler;
   envelopeOptions = { attackMs: 0, releaseMs: 0 };
   elapsedSeconds = 0;
   lastDtMs = 0;
   mouthWeight = 0;
+  rawVisemeMorphs = null;
+  rawVisemeCurrent = 0;
   expressionKey = "neutral";
   activeExpressionPreset = null;
+  activeComposed = false;
+  expressionIntensity = 1;
   expressionCrossfadeMs = 0;
+  lastRuleKey = null;
+  speakingActive = false;
   blinkWeight = 0;
+  blinkHostEnabled = true;
+  expressionBlinkNone = false;
+  expressionClosedEyes = false;
   constructor(vrm, options = {}) {
     const humanoid = vrm?.humanoid ?? null;
     this.expressionManager = vrm?.expressionManager ?? null;
     this.expressionMap = options.expressionMap ?? {};
     this.visemeMap = options.visemeMap ?? {};
+    this.expressions = grammarMap(options.expressions);
+    this.visemes = grammarMap(options.visemes);
+    this.blinkSpec = options.blink ?? null;
+    this.face = options.root ? new VrmFaceChannel(options.root) : null;
     const nodeCache = /* @__PURE__ */ new Map();
     const getNode = (bone) => {
       if (!humanoid || typeof humanoid.getNormalizedBoneNode !== "function") return null;
@@ -975,6 +1843,9 @@ var VrmMotionRig = class {
     for (const key of Object.keys(this.expressionMap)) {
       addUnique(emotionNames, this.expressionMap[key]);
     }
+    for (const spec of this.expressions.values()) {
+      addUnique(emotionNames, spec.preset);
+    }
     this.emotionNames = emotionNames;
     this.emotionAvailable = emotionNames.map((name) => this.hasExpression(name));
     this.emotionCurrent = emotionNames.map(() => 0);
@@ -985,19 +1856,57 @@ var VrmMotionRig = class {
     for (const key of Object.keys(this.visemeMap)) {
       addUnique(visemeNames, this.visemeMap[key]);
     }
+    for (const spec of this.visemes.values()) {
+      addUnique(visemeNames, spec.preset);
+    }
     this.visemeNames = visemeNames;
     this.visemeAvailable = visemeNames.map((name) => this.hasExpression(name));
     this.visemeCurrent = visemeNames.map(() => 0);
     visemeNames.forEach((name, index) => this.visemeIndex.set(name, index));
-    this.hasBlink = this.expressionManager !== null && typeof this.expressionManager.setValue === "function" && this.hasExpression("blink");
-    this.blinkScheduler = this.hasBlink ? new BlinkScheduler({ random: options.random }) : null;
+    const required = [];
+    for (const spec of this.expressions.values()) {
+      required.push(...Object.keys(spec.morphs), ...Object.keys(spec.mouth));
+    }
+    for (const spec of this.visemes.values()) {
+      required.push(...Object.keys(spec.morphs));
+    }
+    this.blinkMorphs = this.blinkSpec?.morphs ?? null;
+    this.usesBlinkMorphs = this.blinkSpec !== null && this.blinkSpec.morphs !== null;
+    if (this.blinkMorphs) required.push(...Object.keys(this.blinkMorphs));
+    if (this.face) {
+      this.missingMorphs = this.face.missingMorphs(required);
+    } else {
+      this.missingMorphs = [...new Set(required)];
+    }
+    const hasBlinkMorphTarget = this.blinkMorphs !== null && this.face !== null && Object.keys(this.blinkMorphs).some((name) => this.face.hasMorph(name));
+    this.hasBlink = this.usesBlinkMorphs ? hasBlinkMorphTarget : this.expressionManager !== null && typeof this.expressionManager.setValue === "function" && this.hasExpression("blink");
+    if (this.hasBlink) {
+      const schedulerOptions = { random: options.random };
+      if (this.blinkSpec?.interval) {
+        schedulerOptions.intervalMs = [
+          this.blinkSpec.interval[0] * 1e3,
+          this.blinkSpec.interval[1] * 1e3
+        ];
+      }
+      if (typeof this.blinkSpec?.duration === "number") {
+        schedulerOptions.durationMs = this.blinkSpec.duration;
+      }
+      this.blinkScheduler = new BlinkScheduler(schedulerOptions);
+    } else {
+      this.blinkScheduler = null;
+    }
+    if (this.expressions.has("neutral")) this.setExpression("neutral", 0, 1);
   }
   /**
    * Advance the rig by `dtMs`: write the rest + idle pose to the normalized
    * bones, smooth and apply the expression weights (scaled by mouth weight),
    * and advance/write the blink weight. Never writes a viseme preset.
    */
-  update(dtMs) {
+  update(dtMs, options = {}) {
+    if (typeof options.speaking === "boolean") {
+      this.speakingActive = options.speaking;
+      this.face?.setSpeakingActive(this.speakingActive);
+    }
     const dt = typeof dtMs === "number" && Number.isFinite(dtMs) ? Math.max(0, dtMs) : 0;
     this.lastDtMs = dt;
     this.elapsedSeconds += dt / 1e3;
@@ -1037,52 +1946,175 @@ var VrmMotionRig = class {
       if (Math.abs(next - target) < 1e-4) next = target;
       this.emotionCurrent[i] = next;
     }
+    this.syncBlinkEnabled();
     this.updateBlink(dt);
+    if (this.face) {
+      this.face.setMouthYield(this.mouthWeight);
+      this.face.setVisemeMorphs(this.rawVisemeMorphs, this.rawVisemeCurrent);
+      this.face.setBlinkMorphs(this.usesBlinkMorphs ? this.blinkMorphs : null, this.blinkWeight);
+      this.face.update(dt, { speaking: this.speakingActive });
+      this.face.apply();
+    }
+    this.syncBlinkEnabled();
     this.applyExpressionAndBlink();
+  }
+  /**
+   * Re-apply the raw morph-target layer after the VRM's own update (the
+   * expression manager clears and reapplies its bound presets there).
+   */
+  applyFace() {
+    this.face?.apply(true);
+  }
+  /** Reference a raw morph missing from the model at load (deduplicated). */
+  getMissingMorphNames() {
+    return [...this.missingMorphs];
+  }
+  syncBlinkEnabled() {
+    const closed = this.face !== null && this.face.hasClosedEyes();
+    const freshFirstDelay = this.expressionClosedEyes && !closed;
+    this.expressionClosedEyes = closed;
+    const active = this.blinkHostEnabled && !this.expressionBlinkNone && !closed;
+    this.blinkScheduler?.setEnabled(active, { freshFirstDelay });
+    if (!active) this.blinkWeight = 0;
   }
   /**
    * Turn the shared blink scheduler on or off (0.6.0). Disabling stops the
    * schedule at once and leaves the face as it is (no blink weight).
    */
   setBlinkEnabled(enabled) {
-    this.blinkScheduler?.setEnabled(enabled);
-    if (!enabled) this.blinkWeight = 0;
+    this.blinkHostEnabled = enabled === true;
+    this.syncBlinkEnabled();
+  }
+  /** Speaking-window state for the closing-eyes rule (0.12.0). */
+  setSpeakingActive(active) {
+    this.speakingActive = active === true;
+    this.face?.setSpeakingActive(this.speakingActive);
+    this.syncBlinkEnabled();
+  }
+  /** Alias for `setSpeakingActive`. */
+  setSpeakingWindow(active) {
+    this.setSpeakingActive(active);
   }
   /**
-   * Pose channel: blend toward the preset for `key` within `crossfadeMs`
-   * (`<= 0` snaps). The preset is `expression_map[key]` when it names an
-   * existing expression, else the alias in `VRM_EMOTION_ALIASES[key]` when it
-   * exists on the model, else `key` itself when it is one of the five emotion
-   * presets; `neutral` and every other key mean no preset (all weights → 0).
+   * Expression (pose) channel: blend toward `key` within `crossfadeMs`
+   * (`<= 0` snaps), at the engine `intensity` (0..1, default 1). A manifest
+   * `expressions[key]` entry with raw morphs composes through the face
+   * channel, and a `grades` entry blends its neighbouring grades through the
+   * face channel; a preset-only entry, `expression_map`, an alias or a plain
+   * preset name keeps the 0.4.0 preset path.
    */
-  setExpression(key, crossfadeMs) {
+  setExpression(key, crossfadeMs, intensity = 1) {
     const requested = typeof key === "string" && key.trim() !== "" ? key : "neutral";
+    const level = expressionIntensityOf(intensity);
+    const keyChanged = this.lastRuleKey !== requested;
+    this.lastRuleKey = requested;
     this.expressionKey = requested;
-    const targetIndex = this.resolveExpressionTarget(requested);
-    this.activeExpressionPreset = targetIndex >= 0 ? this.emotionNames[targetIndex] ?? null : null;
+    this.expressionIntensity = level;
     this.expressionCrossfadeMs = typeof crossfadeMs === "number" && Number.isFinite(crossfadeMs) ? Math.max(0, crossfadeMs) : 0;
+    const spec = this.expressions.get(requested) ?? null;
+    let targetIndex = -1;
+    let targetWeight = 1;
+    let presetTargets = null;
+    if (spec && Array.isArray(spec.grades)) {
+      const grades = spec.grades;
+      this.activeComposed = true;
+      const gradeWeights = blendGradeWeights(grades, level);
+      const factor = spec.scaleWithIntensity ? level : 1;
+      presetTargets = this.emotionNames.map(() => 0);
+      let dominantPreset = null;
+      let dominantWeight = 0;
+      for (let index = 0; index < grades.length; index += 1) {
+        const grade = grades[index];
+        const blend = gradeWeights[index] ?? 0;
+        if (grade.preset === null || blend <= 0) continue;
+        const presetIndex = this.findEmotionIndex(grade.preset);
+        if (presetIndex < 0) continue;
+        const weight = Math.min(1, (presetTargets[presetIndex] ?? 0) + blend * factor);
+        presetTargets[presetIndex] = weight;
+        if (weight > dominantWeight) {
+          dominantWeight = weight;
+          dominantPreset = this.emotionNames[presetIndex] ?? null;
+        }
+      }
+      this.activeExpressionPreset = dominantPreset;
+      this.face?.setGradedExpression(grades, {
+        intensity: level,
+        scaleWithIntensity: spec.scaleWithIntensity,
+        crossfadeMs: this.expressionCrossfadeMs,
+        resetRule: keyChanged,
+        speaking: this.speakingActive
+      });
+      this.expressionBlinkNone = spec.blink === "none";
+    } else if (spec) {
+      if (spec.composed) {
+        this.activeComposed = true;
+        const presetIndex = spec.preset !== null ? this.findEmotionIndex(spec.preset) : -1;
+        targetIndex = presetIndex;
+        targetWeight = spec.scaleWithIntensity ? level : 1;
+        const weights = { eyes: {}, brows: {}, mouth: {} };
+        for (const [name, weight] of Object.entries(spec.morphs)) {
+          const group = classifyFaceMorph(name, "eyes");
+          weights[group][name] = (weights[group][name] ?? 0) + weight;
+        }
+        for (const [name, weight] of Object.entries(spec.mouth)) {
+          weights.mouth[name] = (weights.mouth[name] ?? 0) + weight;
+        }
+        this.face?.setExpression(weights, {
+          intensity: level,
+          scaleWithIntensity: spec.scaleWithIntensity,
+          crossfadeMs: this.expressionCrossfadeMs
+        });
+      } else {
+        this.activeComposed = false;
+        targetIndex = spec.preset !== null ? this.findEmotionIndex(spec.preset) : -1;
+        targetWeight = 1;
+        this.face?.clearExpression(this.expressionCrossfadeMs);
+      }
+      this.expressionBlinkNone = spec.blink === "none";
+    } else {
+      this.activeComposed = false;
+      targetIndex = this.resolveExpressionTarget(requested);
+      targetWeight = 1;
+      this.face?.clearExpression(this.expressionCrossfadeMs);
+      this.expressionBlinkNone = false;
+    }
+    if (!presetTargets) {
+      this.activeExpressionPreset = targetIndex >= 0 ? this.emotionNames[targetIndex] ?? null : null;
+    }
     for (let i = 0; i < this.emotionNames.length; i += 1) {
-      const target = i === targetIndex ? 1 : 0;
+      const target = presetTargets ? presetTargets[i] ?? 0 : i === targetIndex ? targetWeight : 0;
       this.emotionTarget[i] = target;
       if (this.expressionCrossfadeMs <= 0) this.emotionCurrent[i] = target;
     }
+    this.syncBlinkEnabled();
   }
   /**
    * Mouth channel: drive `viseme` at `amplitude` (clamped 0..1) with ~40 ms
    * attack / ~120 ms release smoothing; `viseme === null` closes every viseme.
-   * The preset is `viseme_map[viseme]` when it names an existing expression,
-   * else the core's `toVrm1Preset(viseme)`. `sil` with no manifest mapping is
-   * silence (every viseme weight → 0) regardless of amplitude. Never writes an
+   * Resolution is `visemes[viseme]` (raw morphs and/or a preset), else a legacy
+   * `viseme_map` target, else the core's `toVrm1Preset(viseme)`. `sil` with no
+   * manifest mapping is silence regardless of amplitude. Never writes an
    * emotion preset.
    */
   setSpeaking(viseme, amplitude) {
     let targetIndex = -1;
-    let weight = 0;
+    let rawTarget = 0;
+    let resolution = {
+      targetIndex: -1,
+      rawMorphs: null
+    };
     if (viseme !== null && viseme !== void 0) {
-      targetIndex = this.resolveVisemeTarget(viseme);
-      if (targetIndex >= 0) {
-        weight = typeof amplitude === "number" && Number.isFinite(amplitude) ? Math.min(1, Math.max(0, amplitude)) : 0;
-      }
+      resolution = this.resolveViseme(viseme);
+      targetIndex = resolution.targetIndex;
+    }
+    const amplitudeValue = typeof amplitude === "number" && Number.isFinite(amplitude) ? Math.min(1, Math.max(0, amplitude)) : 0;
+    const weight = targetIndex >= 0 || resolution.rawMorphs !== null ? amplitudeValue : 0;
+    if (viseme !== null && viseme !== void 0 && amplitudeValue > 0) {
+      this.speakingActive = true;
+    }
+    if (resolution.rawMorphs !== null) {
+      this.rawVisemeMorphs = resolution.rawMorphs;
+      rawTarget = weight;
     }
     const dt = this.lastDtMs;
     let mouthWeight = 0;
@@ -1095,14 +2127,28 @@ var VrmMotionRig = class {
       this.visemeCurrent[i] = next;
       if (next > mouthWeight) mouthWeight = next;
     }
+    let nextRaw = envelopeStep(this.rawVisemeCurrent, rawTarget, dt, MOUTH_ENVELOPE);
+    if (Math.abs(nextRaw - rawTarget) < 1e-4) nextRaw = rawTarget;
+    else if (nextRaw < 1e-4 && rawTarget === 0) nextRaw = 0;
+    this.rawVisemeCurrent = nextRaw;
+    if (nextRaw === 0 && resolution.rawMorphs === null) this.rawVisemeMorphs = null;
+    if (nextRaw > mouthWeight) mouthWeight = nextRaw;
     this.mouthWeight = mouthWeight;
+    if (this.face) {
+      this.face.setSpeakingActive(this.speakingActive);
+      this.syncBlinkEnabled();
+      this.face.setMouthYield(this.mouthWeight);
+      this.face.setVisemeMorphs(this.rawVisemeMorphs, this.rawVisemeCurrent);
+      this.face.setBlinkMorphs(this.usesBlinkMorphs ? this.blinkMorphs : null, this.blinkWeight);
+      this.face.apply();
+    }
     const manager = this.expressionManager;
     if (!manager || typeof manager.setValue !== "function") return;
     for (let i = 0; i < this.visemeNames.length; i += 1) {
       if (this.visemeAvailable[i] !== true) continue;
       const name = this.visemeNames[i];
       if (!name) continue;
-      const applied = clamp01(this.visemeCurrent[i] ?? 0);
+      const applied = clamp012(this.visemeCurrent[i] ?? 0);
       try {
         manager.setValue(name, applied);
       } catch {
@@ -1116,6 +2162,10 @@ var VrmMotionRig = class {
   /** The last requested expression key (`"neutral"` initially). */
   getExpressionKey() {
     return this.expressionKey;
+  }
+  /** The last intensity passed to `setExpression` (0..1). */
+  getExpressionIntensity() {
+    return this.expressionIntensity;
   }
   /** The active expression preset, or `null` when no emotion preset applies. */
   getExpressionPreset() {
@@ -1176,17 +2226,26 @@ var VrmMotionRig = class {
     }
     return -1;
   }
-  resolveVisemeTarget(viseme) {
-    if (typeof viseme !== "string") return -1;
+  resolveViseme(viseme) {
+    if (typeof viseme !== "string") return { targetIndex: -1, rawMorphs: null };
+    const spec = this.visemes.get(viseme);
+    if (spec) {
+      const targetIndex = spec.preset !== null ? this.findVisemeIndex(spec.preset) : -1;
+      const rawMorphs = Object.keys(spec.morphs).length > 0 ? spec.morphs : null;
+      return { targetIndex, rawMorphs };
+    }
     if (Object.prototype.hasOwnProperty.call(this.visemeMap, viseme)) {
       const mapped = this.visemeMap[viseme];
       if (typeof mapped === "string" && mapped.trim() !== "") {
         const mappedIndex = this.findVisemeIndex(mapped.trim());
-        if (mappedIndex >= 0) return mappedIndex;
+        if (mappedIndex >= 0) return { targetIndex: mappedIndex, rawMorphs: null };
       }
     }
-    if (viseme === "sil") return -1;
-    return this.findVisemeIndex(toVrm1Preset(viseme));
+    if (viseme === "sil") return { targetIndex: -1, rawMorphs: null };
+    return {
+      targetIndex: this.findVisemeIndex(toVrm1Preset(viseme)),
+      rawMorphs: null
+    };
   }
   updateBlink(dtMs) {
     if (!this.hasBlink || !this.blinkScheduler) {
@@ -1196,7 +2255,7 @@ var VrmMotionRig = class {
     const documentLike = globalThis.document;
     const hidden = documentLike?.hidden === true || documentLike?.visibilityState === "hidden";
     try {
-      this.blinkWeight = clamp01(this.blinkScheduler.update(dtMs, { hidden }).weight);
+      this.blinkWeight = clamp012(this.blinkScheduler.update(dtMs, { hidden }).weight);
     } catch {
       this.blinkWeight = 0;
     }
@@ -1204,20 +2263,20 @@ var VrmMotionRig = class {
   applyExpressionAndBlink() {
     const manager = this.expressionManager;
     if (!manager || typeof manager.setValue !== "function") return;
-    const scale = 1 - 0.5 * this.mouthWeight;
+    const scale = this.activeComposed ? 1 : 1 - 0.5 * this.mouthWeight;
     for (let i = 0; i < this.emotionNames.length; i += 1) {
       if (this.emotionAvailable[i] !== true) continue;
       const name = this.emotionNames[i];
       if (!name) continue;
-      const applied = clamp01((this.emotionCurrent[i] ?? 0) * scale);
+      const applied = clamp012((this.emotionCurrent[i] ?? 0) * scale);
       try {
         manager.setValue(name, applied);
       } catch {
       }
     }
-    if (this.hasBlink) {
+    if (this.hasBlink && !this.usesBlinkMorphs) {
       try {
-        manager.setValue("blink", clamp01(this.blinkWeight));
+        manager.setValue("blink", clamp012(this.blinkWeight));
       } catch {
       }
     }
@@ -1477,7 +2536,7 @@ function colorClone(value, THREE) {
   }
   return typeof THREE.Color === "function" ? new THREE.Color(16777215) : null;
 }
-function clamp012(value) {
+function clamp013(value) {
   if (!Number.isFinite(value)) return 0;
   return Math.min(1, Math.max(0, value));
 }
@@ -2004,14 +3063,14 @@ var VrmRenderApplier = class {
         cloned.shadeColorFactor = new this.three.Color(settings.shading.colorOverride);
       }
     }
-    const rimScale = clamp012(settings.shading.rim);
+    const rimScale = clamp013(settings.shading.rim);
     const baseRim = original.parametricRimColorFactor;
     if (baseRim && typeof baseRim.clone === "function") {
       cloned.parametricRimColorFactor = baseRim.clone().multiplyScalar(rimScale);
     } else if (typeof this.three.Color === "function") {
       cloned.parametricRimColorFactor = new this.three.Color(0, 0, 0);
     }
-    const effectiveDensity = rule.noShadow ? 0 : clamp012(settings.shading.density);
+    const effectiveDensity = rule.noShadow ? 0 : clamp013(settings.shading.density);
     patchAnimeMToon(cloned, effectiveDensity, rule.boundary, rule.span);
     cloned.needsUpdate = true;
     return cloned;
@@ -2041,7 +3100,7 @@ var VrmRenderApplier = class {
     if (authoredWidth <= 0 || !Number.isFinite(widthFactor) || widthFactor <= 0) {
       outlineClone.visible = false;
     }
-    const density = clamp012(settings.outline.density);
+    const density = clamp013(settings.outline.density);
     const baseOpacity = typeof outlineSource.opacity === "number" && Number.isFinite(outlineSource.opacity) ? outlineSource.opacity : 1;
     outlineClone.opacity = baseOpacity * density;
     if (density < 1) {
@@ -2350,6 +3409,42 @@ function collectVrmTextures(root) {
 var VRM_SHADOW_MAP_SIZE = 1024;
 var VRM_SHADOW_BIAS = -5e-4;
 var VRM_SHADOW_NORMAL_BIAS = 0.02;
+function modelHasToonMaterials(root) {
+  if (!root) return false;
+  const seen = /* @__PURE__ */ new Set();
+  let found = false;
+  const hasToon = (node) => {
+    const raw = node.material;
+    if (!raw) return false;
+    const materials = Array.isArray(raw) ? raw : [raw];
+    return materials.some((material) => material?.isMToonMaterial === true);
+  };
+  const visit = (node) => {
+    if (found || seen.has(node)) return;
+    seen.add(node);
+    if (hasToon(node)) {
+      found = true;
+      return;
+    }
+    if (Array.isArray(node.children)) {
+      for (const child of node.children) {
+        if (child) visit(child);
+        if (found) return;
+      }
+      return;
+    }
+    if (typeof node.traverse === "function") {
+      try {
+        node.traverse((child) => {
+          if (child && child !== node) visit(child);
+        });
+      } catch {
+      }
+    }
+  };
+  visit(root);
+  return found;
+}
 var VrmRuntimeLoadError = class extends Error {
   constructor(message, options) {
     super(message, options);
@@ -3184,8 +4279,12 @@ var VrmAdapter = class {
   lastCrossfadeMs;
   /** Blink switch (0.6.0): default on; applied to every rig the adapter creates. */
   blinkEnabled = true;
-  /** Current resolved render settings (0.7.0); defaults are Soft / today's look. */
+  /** Current resolved render settings (0.7.0). */
   renderSettings = resolveRenderSettings(null);
+  /** The last document/setRender input, kept so a model change can re-resolve. */
+  renderInput = null;
+  /** Model-derived built-in style (0.12.1, D309): anime with toon materials, else pbr. */
+  builtInStyle = RENDER_DEFAULTS.style;
   /** Current camera view request (D295, 0.9.0); kept across garment/stance changes. */
   viewRequest = { kind: "body" };
   session = null;
@@ -3259,10 +4358,12 @@ var VrmAdapter = class {
     const vrm = session?.primary.vrm ?? null;
     const rig = session?.rig ?? null;
     if (rig) {
+      rig.setSpeakingActive(state.speaking.active === true);
       const key = state.expression.key;
-      if (typeof key === "string" && key !== "" && key !== rig.getExpressionKey()) {
+      const intensity = state.expression.intensity;
+      if (typeof key === "string" && key !== "" && (key !== rig.getExpressionKey() || typeof intensity === "number" && intensity !== rig.getExpressionIntensity())) {
         try {
-          rig.setExpression(key, this.lastCrossfadeMs);
+          rig.setExpression(key, this.lastCrossfadeMs, intensity);
         } catch (cause) {
           this.warn(`vrm: expression update failed: ${errorMessage(cause)}`);
         }
@@ -3278,6 +4379,13 @@ var VrmAdapter = class {
         vrm.update(dtSeconds);
       } catch (cause) {
         this.warn(`vrm: model update failed: ${errorMessage(cause)}`);
+      }
+    }
+    if (rig) {
+      try {
+        rig.applyFace();
+      } catch (cause) {
+        this.warn(`vrm: face update failed: ${errorMessage(cause)}`);
       }
     }
     this.draw(dtSeconds);
@@ -3328,13 +4436,18 @@ var VrmAdapter = class {
       throw new VrmAdapterError("model_load_failed", errorMessage(error), { cause: error });
     }
   }
-  /** Pose channel: blend the rig toward the state's expression key. */
+  /** Pose channel: blend the rig toward the state's expression key and intensity. */
   transition(state, options) {
     if (this.destroyed) return;
     this.lastCrossfadeMs = options.crossfadeMs;
     const rig = this.session?.rig ?? null;
     if (!rig) return;
-    rig.setExpression(state.expression.key, options.crossfadeMs);
+    rig.setSpeakingActive(state.speaking.active === true);
+    rig.setExpression(
+      state.expression.key,
+      options.crossfadeMs,
+      state.expression.intensity
+    );
   }
   /**
    * Blink switch (0.6.0): turns the shared blink scheduler on or off. Off stops
@@ -3362,9 +4475,17 @@ var VrmAdapter = class {
     for (const issue of issues) {
       this.warn(`vrm: render ${issue.path}: ${issue.message}`);
     }
-    this.renderSettings = resolveRenderSettings(parsed.render);
+    this.renderInput = parsed.render;
+    this.recomputeRender();
     this.pushRender();
     this.draw(0);
+  }
+  /**
+   * The effective built-in style of the loaded model (0.12.1, D309): `"anime"`
+   * when the appearance has at least one toon material, else `"pbr"`.
+   */
+  getBuiltInStyle() {
+    return this.builtInStyle;
   }
   /**
    * Answer the core view selection (D295, 0.9.0): `face` frames the head and
@@ -3498,6 +4619,7 @@ var VrmAdapter = class {
         light: { ...this.renderSettings.light },
         tone: { ...this.renderSettings.tone }
       },
+      builtInStyle: this.builtInStyle,
       textureQuality: this.textureDiagnostics()
     };
   }
@@ -3547,6 +4669,8 @@ var VrmAdapter = class {
     existing.state = target.state;
     existing.libraryItemId = look.libraryItemId;
     existing.hiddenNodes = hidden;
+    if (existing.rig) this.appendMissingMorphIssues(existing.rig, look);
+    this.evaluateBuiltInStyle([existing.primary, ...existing.garments.map((garment) => garment.model)]);
     this.setDocumentRender(target.renderRaw);
     this.status = "ready";
     this.pushRender();
@@ -3772,6 +4896,7 @@ var VrmAdapter = class {
       authoredVisibility,
       rig: null
     });
+    this.evaluateBuiltInStyle([model]);
     this.setDocumentRender(target.renderRaw);
     return true;
   }
@@ -3873,6 +4998,10 @@ var VrmAdapter = class {
     };
     this.applyGarmentHides(session);
     this.replaceSession(session);
+    this.evaluateBuiltInStyle([
+      bodyModel,
+      ...loadedGarments.map((garment) => garment.model)
+    ]);
     this.setDocumentRender(target.renderRaw);
     return true;
   }
@@ -4091,6 +5220,7 @@ var VrmAdapter = class {
     this.clearSession();
     next.rig = this.createRig(next.primary, next.manifest);
     this.session = next;
+    if (next.rig) this.appendMissingMorphIssues(next.rig, next.manifest);
   }
   clearSession() {
     const session = this.session;
@@ -4099,6 +5229,23 @@ var VrmAdapter = class {
     session.rig = null;
     for (const garment of session.garments) safeDispose(garment.model);
     safeDispose(session.primary);
+    this.builtInStyle = RENDER_DEFAULTS.style;
+    this.recomputeRender();
+  }
+  /**
+   * Decide the built-in style from the loaded models (0.12.1, D309): `"anime"`
+   * when at least one carries a toon material (`VRMC_materials_mtoon`), else
+   * `"pbr"`. The current render input is re-resolved so an absent `style`
+   * follows the model while an authored one stays.
+   */
+  evaluateBuiltInStyle(models) {
+    const next = models.some((model) => modelHasToonMaterials(model.root)) ? "anime" : "pbr";
+    this.builtInStyle = next;
+    this.recomputeRender();
+  }
+  /** Resolve the last render input against the current model-derived built-in style. */
+  recomputeRender() {
+    this.renderSettings = resolveRenderSettings(this.renderInput, this.builtInStyle);
   }
   /**
    * Create the motion rig when the primary model has a humanoid or an
@@ -4108,32 +5255,76 @@ var VrmAdapter = class {
   createRig(model, manifest) {
     const vrm = model.vrm ?? null;
     if (!vrm) return null;
-    if (vrm.humanoid == null && vrm.expressionManager == null) return null;
+    const hasFaceGrammar = (manifest?.expressions.size ?? 0) > 0 || (manifest?.visemes.size ?? 0) > 0 || manifest?.blink != null;
+    if (vrm.humanoid == null && vrm.expressionManager == null && !hasFaceGrammar) return null;
     const maps = readChannelMaps(manifest?.raw);
     const rig = new VrmMotionRig(vrm, {
       idle: this.motion.idle,
       random: this.motion.random,
       expressionMap: maps.expressionMap,
-      visemeMap: maps.visemeMap
+      visemeMap: maps.visemeMap,
+      expressions: manifest?.expressions,
+      visemes: manifest?.visemes,
+      blink: manifest?.blink ?? null,
+      root: model.root
     });
     if (!this.blinkEnabled) rig.setBlinkEnabled(false);
     return rig;
   }
+  /** The first manifest location referencing a morph name (for missing-morph issues). */
+  morphReferencePath(manifest, morph) {
+    if (!manifest) return "morphs";
+    for (const [key, spec] of manifest.expressions) {
+      if (Object.prototype.hasOwnProperty.call(spec.morphs, morph)) {
+        return `expressions.${key}.morphs.${morph}`;
+      }
+      if (Object.prototype.hasOwnProperty.call(spec.mouth, morph)) {
+        return `expressions.${key}.mouth.${morph}`;
+      }
+    }
+    for (const [key, spec] of manifest.visemes) {
+      if (Object.prototype.hasOwnProperty.call(spec.morphs, morph)) {
+        return `visemes.${key}.morphs.${morph}`;
+      }
+    }
+    if (manifest.blink?.morphs && Object.prototype.hasOwnProperty.call(manifest.blink.morphs, morph)) {
+      return `blink.morphs.${morph}`;
+    }
+    return "morphs";
+  }
+  /** Append one structured issue per raw morph name the loaded model lacks. */
+  appendMissingMorphIssues(rig, manifest) {
+    const missing = rig.getMissingMorphNames();
+    if (missing.length === 0) return;
+    const issues = missing.map((morph) => ({
+      code: "missing_morph",
+      severity: "warning",
+      path: this.morphReferencePath(manifest, morph),
+      message: `morph "${morph}" is not on the model; skipped`
+    }));
+    this.issues = [...this.issues, ...issues];
+    for (const issue of issues) {
+      this.log(`vrm: ${issue.severity} (${issue.code}): ${issue.message}`);
+    }
+  }
   /**
    * Validate and remember `document.render` at mount (0.7.0). Absent/null is
-   * the built-in default (Soft, today's look); invalid fields are dropped with
-   * a warning and the rest applies.
+   * the built-in default, which follows the model since 0.12.1 (Anime for a
+   * toon model, else Soft); an authored `style` always wins. Invalid fields are
+   * dropped with a warning and the rest applies.
    */
   setDocumentRender(raw) {
     if (raw === void 0 || raw === null) {
-      this.renderSettings = resolveRenderSettings(null);
+      this.renderInput = null;
+      this.recomputeRender();
       return;
     }
     const result = validateRenderSettings(raw);
     for (const issue of result.issues) {
       this.warn(`vrm: render ${issue.path}: ${issue.message}`);
     }
-    this.renderSettings = resolveRenderSettings(result.settings);
+    this.renderInput = result.settings;
+    this.recomputeRender();
   }
   /** Hand the current resolved render settings to the viewport (if it takes them). */
   pushRender() {
@@ -4235,6 +5426,6 @@ if (!hasAdapter(VRM_VARIANT)) {
   registerAdapter(VRM_VARIANT, createVrmAdapter);
 }
 
-export { ARMATURE_HEIGHT_TOLERANCE_M, ARMATURE_SCALE_TOLERANCE, OUTLINE_PIXELS_PER_WIDTH, TEXTURE_CAP_PLUGIN_NAME, TOON_OUTLINE_DERIVE_SCALE, VRM_EMOTION_ALIASES, VRM_EMOTION_PRESETS, VRM_IDLE_MOTION, VRM_MATERIAL_RULES, VRM_REST_POSE, VRM_SHADOW_BIAS, VRM_SHADOW_MAP_SIZE, VRM_SHADOW_NORMAL_BIAS, VRM_VARIANT, VrmAdapter, VrmAdapterError, VrmMotionRig, VrmOutlineManager, VrmRenderApplier, VrmRuntimeLoadError, applyHides, applyOutfitState, attachGarment, buildPbrParameters, buildToonParameters, classifyVrmMaterial, collectVrmTextures, compareArmatures, createHullMesh, createTextureCapPlugin, createVrmAdapter, defaultVrmModelLoader, defaultVrmViewportFactory, detachGarment, findSkeleton, fitDirectionalShadowCamera, fitsBodyArmature, loadVrmModel, outlinePixelWidth, parseArmatureSignature, parseVrmAppearance, parseVrmAppearanceManifest, parseVrmManifest, registerVrmAdapter, setGarmentVisible, toonToonyFactor, vrmAppearanceRefusal, walkNodes };
+export { ARMATURE_HEIGHT_TOLERANCE_M, ARMATURE_SCALE_TOLERANCE, OUTLINE_PIXELS_PER_WIDTH, TEXTURE_CAP_PLUGIN_NAME, TOON_OUTLINE_DERIVE_SCALE, VRM_EMOTION_ALIASES, VRM_EMOTION_PRESETS, VRM_IDLE_MOTION, VRM_MATERIAL_RULES, VRM_REST_POSE, VRM_SHADOW_BIAS, VRM_SHADOW_MAP_SIZE, VRM_SHADOW_NORMAL_BIAS, VRM_VARIANT, VrmAdapter, VrmAdapterError, VrmFaceChannel, VrmMotionRig, VrmOutlineManager, VrmRenderApplier, VrmRuntimeLoadError, applyHides, applyOutfitState, attachGarment, blendGradeWeights, buildPbrParameters, buildToonParameters, classifyFaceMorph, classifyVrmMaterial, collectVrmTextures, compareArmatures, createHullMesh, createTextureCapPlugin, createVrmAdapter, defaultVrmModelLoader, defaultVrmViewportFactory, detachGarment, findSkeleton, fitDirectionalShadowCamera, fitsBodyArmature, loadVrmModel, modelHasToonMaterials, outlinePixelWidth, parseArmatureSignature, parseVrmAppearance, parseVrmAppearanceManifest, parseVrmManifest, registerVrmAdapter, setGarmentVisible, toonToonyFactor, vrmAppearanceRefusal, walkNodes };
 //# sourceMappingURL=index.js.map
 //# sourceMappingURL=index.js.map

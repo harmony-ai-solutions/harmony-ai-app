@@ -336,6 +336,20 @@ try {
     $badLookCode = if ($badLook.Json) { [string]$badLook.Json.code } else { '' }
     Check ($badLookCode -eq 'invalid_manifest') 'dangling look code is invalid_manifest' "code=$badLookCode body=$($badLook.Body)"
 
+    # A VRM look whose manifest names a morph the model lacks (face-grammar gate).
+    $unknownMorph = Join-Path $WorkDir 'unknown-morph.sba'
+    New-ModifiedBundle -Source $clothesBundle -Dest $unknownMorph -Mutate {
+        param($manifest)
+        $look = $manifest.looks | Where-Object { [string]$_.id -eq 'body' } | Select-Object -First 1
+        $lookManifest = $look.library_item.manifest_json | ConvertFrom-Json
+        $lookManifest.expressions.neutral.morphs | Add-Member -NotePropertyName 'No Such Morph' -NotePropertyValue 1 -Force
+        $look.library_item.manifest_json = ($lookManifest | ConvertTo-Json -Depth 100 -Compress)
+    }
+    $badMorph = Invoke-ApiBundle -Path '/api/avatar/library/install-bundle' -FilePath $unknownMorph -Name 'install-unknown-morph'
+    Check ($badMorph.Status -eq 422) 'unknown morph name answers 422' "status=$($badMorph.Status) body=$($badMorph.Body)"
+    $badMorphCode = if ($badMorph.Json) { [string]$badMorph.Json.code } else { '' }
+    Check ($badMorphCode -eq 'invalid_manifest') 'unknown morph name code is invalid_manifest' "code=$badMorphCode body=$($badMorph.Body)"
+
     $afterBroken = Get-AvatarState -Tag 'after-broken'
     Check $afterBroken.Ok 'lists sets and library after the broken bundles' $afterBroken.Signature
     Check ($afterBroken.Signature -eq $beforeBroken.Signature) 'broken bundles installed nothing (sets and library unchanged)' "before=$($beforeBroken.Signature) after=$($afterBroken.Signature)"

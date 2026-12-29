@@ -289,6 +289,28 @@ describe('parseAvatarEngineEvent', () => {
     expect(plan.stageEvent).toMatchObject({ type: 'AI_EXPRESSION_UPDATE', t: 1234 });
   });
 
+  it('forwards dominant_intensity on AI_EXPRESSION_UPDATE to the stage event', () => {
+    const plan = parseAvatarEngineEvent(
+      'AI_EXPRESSION_UPDATE',
+      {
+        entity_id: 'ent-1',
+        emotional_state: 'happy',
+        facial_expression: 'joy',
+        dominant_emotion: 'joy',
+        dominant_intensity: 7.5,
+        expression_key: 'joy',
+      },
+      55,
+    );
+    expect(plan?.kind).toBe('expression');
+    if (plan?.kind !== 'expression') throw new Error('wrong kind');
+    expect(plan.stageEvent).toMatchObject({
+      type: 'AI_EXPRESSION_UPDATE',
+      t: 55,
+      payload: { dominant_intensity: 7.5 },
+    });
+  });
+
   it('wraps APPEARANCE_UPDATE', () => {
     const plan = parseAvatarEngineEvent(
       'APPEARANCE_UPDATE',

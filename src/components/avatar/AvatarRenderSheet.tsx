@@ -68,6 +68,12 @@ export interface AvatarRenderSheetProps {
   authored: RenderSettings;
   /** The stored per-avatar overrides (`{}` when unchanged). */
   overrides: RenderSettings;
+  /**
+   * The built-in style the preview stage reports for this model (stage
+   * 0.12.1, D309). Used only when neither `authored` nor `overrides` names a
+   * style; `null` keeps Soft (`pbr`) as the fallback.
+   */
+  builtInStyle?: RenderStyle | null;
   /** Called with the next complete override set on every control change. */
   onChange: (next: RenderSettings) => void;
   /** "Use the avatar's own settings": clear this avatar's changes. */
@@ -171,6 +177,7 @@ export const AvatarRenderSheet: React.FC<AvatarRenderSheetProps> = ({
   visible,
   authored,
   overrides,
+  builtInStyle = null,
   onChange,
   onReset,
   onDone,
@@ -191,7 +198,7 @@ export const AvatarRenderSheet: React.FC<AvatarRenderSheetProps> = ({
 
   const accent = theme.colors.accent.primary;
   const effective = effectiveRenderSettings(authored, overrides);
-  const resolved = resolveRenderSettings(effective);
+  const resolved = resolveRenderSettings(effective, builtInStyle ?? undefined);
   const outlineChoice = outlineChoiceForWidth(resolved.outline.width);
   const outlineColorChoice = outlineColorChoiceForMode(resolved.outline.colorMode);
   const rimChoice = rimChoiceForValue(resolved.shading.rim);
@@ -214,6 +221,7 @@ export const AvatarRenderSheet: React.FC<AvatarRenderSheetProps> = ({
     hapticLightPress();
     const style = resolveRenderSettings(
       effectiveRenderSettings(authored, overridesRef.current),
+      builtInStyle ?? undefined,
     ).style;
     commit(patchShadowColor(overridesRef.current, style, choice));
   };

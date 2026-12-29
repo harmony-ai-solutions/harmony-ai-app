@@ -1586,6 +1586,181 @@ describe('CharacterAppearancesScreen — Lighting & shading', () => {
     ).toBe(true);
   });
 
+  it('follows the preview stage built-in style when neither tier names a style', async () => {
+    primeVrm();
+    const previewHandle = {
+      dispatch: jest.fn(),
+      snapshot: () => ({ built_in_style: 'anime' }) as never,
+      destroy: jest.fn(),
+    } as StageHandle;
+    avatarStageActions.registerStageHandle('ent-1', previewHandle, 'preview');
+
+    const screen = await render(<CharacterAppearancesScreen />);
+    const row = await screen.findByTestId('character-appearances-open-render');
+    await act(async () => {
+      fireEvent.press(row);
+    });
+    expect(await screen.findByTestId('render-sheet')).toBeTruthy();
+
+    const anime = resolveRenderSettings({}, 'anime');
+    expect(
+      screen.getByTestId('render-style-anime').props.accessibilityState.selected,
+    ).toBe(true);
+    expect(
+      screen.getByTestId('render-style-soft').props.accessibilityState.selected,
+    ).toBe(false);
+    // Anime's built-in 0.2 outline highlights the nearest chip (Thin).
+    expect(
+      screen.getByTestId('render-outline-thin').props.accessibilityState.selected,
+    ).toBe(true);
+    expect(
+      screen.getByTestId('render-shadow-type-deepSmooth3').props.accessibilityState
+        .selected,
+    ).toBe(true);
+    expect(
+      screen.getByTestId('render-cast-shadows-strong').props.accessibilityState
+        .selected,
+    ).toBe(true);
+    expect(screen.getByTestId('render-shadow-density').props.value).toBe(
+      anime.shading.density,
+    );
+    expect(screen.getByTestId('render-light-left').props.accessibilityState.selected).toBe(
+      anime.light.direction === 'left',
+    );
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('render-details'));
+    });
+    expect(
+      screen.getByTestId('render-light-height-normal').props.accessibilityState.selected,
+    ).toBe(true);
+    expect(
+      screen.getByTestId('render-shadow-color-hers').props.accessibilityState.selected,
+    ).toBe(true);
+  });
+
+  it('keeps Soft as the fallback when the preview reports a null built-in style', async () => {
+    primeVrm();
+    const previewHandle = {
+      dispatch: jest.fn(),
+      snapshot: () => ({ built_in_style: null }) as never,
+      destroy: jest.fn(),
+    } as StageHandle;
+    avatarStageActions.registerStageHandle('ent-1', previewHandle, 'preview');
+
+    const screen = await render(<CharacterAppearancesScreen />);
+    const row = await screen.findByTestId('character-appearances-open-render');
+    await act(async () => {
+      fireEvent.press(row);
+    });
+    expect(await screen.findByTestId('render-sheet')).toBeTruthy();
+
+    const soft = resolveRenderSettings({});
+    expect(
+      screen.getByTestId('render-style-soft').props.accessibilityState.selected,
+    ).toBe(true);
+    expect(screen.getByTestId('render-shadow-density').props.value).toBe(
+      soft.shading.density,
+    );
+    expect(
+      screen.getByTestId('render-cast-shadows-off').props.accessibilityState.selected,
+    ).toBe(soft.light.shadows === 'off');
+  });
+
+  it('never lets the chat stage report drive the sheet', async () => {
+    primeVrm();
+    const mainHandle = {
+      dispatch: jest.fn(),
+      snapshot: () => ({ built_in_style: 'anime' }) as never,
+      destroy: jest.fn(),
+    } as StageHandle;
+    const previewHandle = {
+      dispatch: jest.fn(),
+      snapshot: () => ({ built_in_style: 'pbr' }) as never,
+      destroy: jest.fn(),
+    } as StageHandle;
+    avatarStageActions.registerStageHandle('ent-1', mainHandle, 'main');
+    avatarStageActions.registerStageHandle('ent-1', previewHandle, 'preview');
+
+    const screen = await render(<CharacterAppearancesScreen />);
+    const row = await screen.findByTestId('character-appearances-open-render');
+    await act(async () => {
+      fireEvent.press(row);
+    });
+    expect(await screen.findByTestId('render-sheet')).toBeTruthy();
+    expect(
+      screen.getByTestId('render-style-soft').props.accessibilityState.selected,
+    ).toBe(true);
+    expect(
+      screen.getByTestId('render-style-anime').props.accessibilityState.selected,
+    ).toBe(false);
+  });
+
+  it('falls back to Soft when only the chat stage reports a built-in style', async () => {
+    primeVrm();
+    const mainHandle = {
+      dispatch: jest.fn(),
+      snapshot: () => ({ built_in_style: 'anime' }) as never,
+      destroy: jest.fn(),
+    } as StageHandle;
+    avatarStageActions.registerStageHandle('ent-1', mainHandle, 'main');
+
+    const screen = await render(<CharacterAppearancesScreen />);
+    const row = await screen.findByTestId('character-appearances-open-render');
+    await act(async () => {
+      fireEvent.press(row);
+    });
+    expect(await screen.findByTestId('render-sheet')).toBeTruthy();
+    expect(
+      screen.getByTestId('render-style-soft').props.accessibilityState.selected,
+    ).toBe(true);
+    expect(
+      screen.getByTestId('render-style-anime').props.accessibilityState.selected,
+    ).toBe(false);
+  });
+
+  it('lets an authored style win over the preview built-in style from either tier', async () => {
+    primeVrm({ style: 'toon' });
+    const previewHandle = {
+      dispatch: jest.fn(),
+      snapshot: () => ({ built_in_style: 'anime' }) as never,
+      destroy: jest.fn(),
+    } as StageHandle;
+    avatarStageActions.registerStageHandle('ent-1', previewHandle, 'preview');
+
+    const screen = await render(<CharacterAppearancesScreen />);
+    const row = await screen.findByTestId('character-appearances-open-render');
+    await act(async () => {
+      fireEvent.press(row);
+    });
+    expect(await screen.findByTestId('render-sheet')).toBeTruthy();
+    expect(
+      screen.getByTestId('render-style-toon').props.accessibilityState.selected,
+    ).toBe(true);
+    expect(
+      screen.getByTestId('render-style-anime').props.accessibilityState.selected,
+    ).toBe(false);
+
+    // A user-authored style also wins over the built-in report.
+    avatarStageActions.setRenderOverrides('ent-1', 'set-1', { style: 'pbr' }, {
+      style: 'toon',
+    });
+    await act(async () => {});
+    expect(
+      screen.getByTestId('render-style-soft').props.accessibilityState.selected,
+    ).toBe(true);
+    expect(
+      screen.getByTestId('render-style-anime').props.accessibilityState.selected,
+    ).toBe(false);
+
+    // Clearing the user tier returns to the set's authored style, not the report.
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('render-reset'));
+    });
+    expect(
+      screen.getByTestId('render-style-toon').props.accessibilityState.selected,
+    ).toBe(true);
+  });
+
   it('seeds authored defaults into the sheet controls', async () => {
     primeVrm({
       style: 'toon',

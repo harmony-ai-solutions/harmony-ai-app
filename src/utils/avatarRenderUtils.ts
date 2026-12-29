@@ -387,3 +387,25 @@ export const RENDER_STYLE_CHOICES: ReadonlyArray<RenderStyle> = [
   'toon',
   'anime',
 ];
+
+/**
+ * The built-in style the stage reports for the loaded model (stage 0.12.1,
+ * D309), read from a stage handle's `snapshot()` telemetry: the wire state's
+ * `built_in_style` (`stage/state`), with the stage state's camelCase
+ * `builtInStyle` accepted for a direct Stage instance. Anything unknown or
+ * absent is `null` (the sheet then keeps Soft as the fallback).
+ */
+export function builtInStyleFromStageSnapshot(
+  snapshot: unknown,
+): RenderStyle | null {
+  if (!snapshot || typeof snapshot !== 'object') return null;
+  const record = snapshot as Record<string, unknown>;
+  const raw =
+    record.built_in_style !== undefined
+      ? record.built_in_style
+      : record.builtInStyle;
+  return typeof raw === 'string' &&
+    (RENDER_STYLE_CHOICES as readonly string[]).includes(raw)
+    ? (raw as RenderStyle)
+    : null;
+}

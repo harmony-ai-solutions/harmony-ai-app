@@ -1,6 +1,6 @@
-import { c as StageMountTarget, A as AppearanceManifest, S as StageAdapter, b as AdapterCreateOptions, e as TextureImageInfo, f as StageHostEvent, a as AppearanceDocument, T as TransitionOptions, g as TextureQuality, h as TextureQualityReason, R as RegisterAdapterOptions } from '../../adapter-CnMn8SLe.cjs';
-export { D as DuplicateAdapterError } from '../../adapter-CnMn8SLe.cjs';
-import { g as ViewPreset, R as ResolvedRenderSettings, h as RenderSettings, V as Viseme, A as AvatarStageState, S as SetBlinkPayload, b as SetRenderPayload, c as ViewTarget, d as ViewApplyOptions, e as ViewApplyResult, i as SetGarmentsPayload } from '../../reducer-DisYnm3T.cjs';
+import { c as StageMountTarget, A as AppearanceManifest, S as StageAdapter, b as AdapterCreateOptions, e as TextureImageInfo, f as StageHostEvent, a as AppearanceDocument, T as TransitionOptions, g as TextureQuality, h as TextureQualityReason, R as RegisterAdapterOptions } from '../../adapter-uE_Pcyly.cjs';
+export { D as DuplicateAdapterError } from '../../adapter-uE_Pcyly.cjs';
+import { g as ViewPreset, R as ResolvedRenderSettings, h as RenderSettings, V as Viseme, A as AvatarStageState, S as SetBlinkPayload, b as SetRenderPayload, i as RenderStyle, c as ViewTarget, d as ViewApplyOptions, e as ViewApplyResult, j as SetGarmentsPayload } from '../../reducer-D04dFm2o.cjs';
 import * as THREE from 'three';
 
 /**
@@ -288,6 +288,19 @@ interface VrmNodeLike {
     parent?: VrmNodeLike | null;
     isSkinnedMesh?: boolean;
     isMesh?: boolean;
+    /**
+     * Raw morph-target surface of a mesh (0.11.0, 7-4a): the model's shape
+     * names and their influence array. The face channel writes these directly
+     * after the VRM's expression manager has updated a frame.
+     */
+    morphTargetDictionary?: Record<string, number>;
+    morphTargetInfluences?: number[];
+    /**
+     * Material or materials of a mesh (0.12.1, D309): the VRM adapter reads
+     * `isMToonMaterial` (set by three-vrm for `VRMC_materials_mtoon`) to decide
+     * the model's built-in style.
+     */
+    material?: VrmMaterialLike | VrmMaterialLike[] | null;
     skeleton?: VrmSkeletonLike | null;
     bindMatrix?: unknown;
     bind?(skeleton: VrmSkeletonLike, bindMatrix?: unknown): void;
@@ -295,6 +308,11 @@ interface VrmNodeLike {
     remove?(child: VrmNodeLike): void;
     traverse?(callback: (node: VrmNodeLike) => void): void;
     updateMatrixWorld?(force?: boolean): void;
+}
+/** Minimal material surface: three-vrm's MToonMaterial carries `isMToonMaterial`. */
+interface VrmMaterialLike {
+    isMToonMaterial?: boolean;
+    [key: string]: unknown;
 }
 /** Minimal bone surface (three's `Bone`). */
 interface VrmBoneLike {
@@ -340,6 +358,12 @@ interface VrmLike {
     update?(deltaSeconds: number): void;
     dispose?(): void;
 }
+/**
+ * Does this loaded model carry at least one toon material (`VRMC_materials_mtoon`,
+ * loaded by three-vrm as `MToonMaterial` with `isMToonMaterial === true`)?
+ * Walks every node's material(s); the rule is at least one (0.12.1, D309).
+ */
+declare function modelHasToonMaterials(root: VrmNodeLike | null | undefined): boolean;
 /** Model formats the loader understands. */
 type VrmModelFormat = "vrm" | "glb";
 /** One loaded model (a VRM look/body or a garment `.glb`). */
@@ -558,8 +582,78 @@ interface VrmModelSource {
     /** `.vrm` (VRM look/body) or `.glb` (garment). */
     format: VrmModelFormat;
 }
+/** Head pose requested by one expression (parsed now, applied in a later slice). */
+interface VrmHeadSpec {
+    pitch?: number;
+    yaw?: number;
+    roll?: number;
+}
+/**
+ * One grade of a graded expression (0.12.0, D305): a face shown in full at
+ * intensity `at`. Graded expressions blend neighbouring grades linearly.
+ */
+interface VrmGradeSpec {
+    /** Intensity from 0 to 1 at which this face is shown in full. */
+    at: number;
+    /** Optional VRM preset used as a base for this grade. */
+    preset: string | null;
+    /** Eye and brow morph weights (by the model's morph names). */
+    morphs: Record<string, number>;
+    /** Mouth morph weights (by the model's morph names). */
+    mouth: Record<string, number>;
+    /** This grade's face closes the eyes and obeys the closing-eyes rule. */
+    closesEyes: boolean;
+    /** Replacement eyes when the closed eyes are not allowed; null = fallback. */
+    eyesOpen: Record<string, number> | null;
+    /** Maximum seconds the eyes may stay closed per expression activation (default 5). */
+    closedEyesMaxSeconds: number;
+    /** When the closed eyes are allowed: while speaking (default) or always. */
+    closedEyesWhile: "speaking" | "always";
+}
+/**
+ * One manifest-composed expression (0.11.0, 7-4a; grades 0.12.0): the model's
+ * own morphs in three groups (eyes, brows, mouth). `morphs` carries the eyes
+ * and brows; the face channel classifies a morph name as eyes or brows.
+ * `mouth` is the mouth group, which yields to an active viseme. An expression
+ * uses either the single form (the fields below, no `grades`) or the graded
+ * form (`grades` present, single-form fields absent/ignored).
+ */
+interface VrmExpressionSpec {
+    /** Optional VRM preset used as a base. */
+    preset: string | null;
+    /** Eye and brow morph weights (by the model's morph names). */
+    morphs: Record<string, number>;
+    /** Mouth morph weights (by the model's morph names). */
+    mouth: Record<string, number>;
+    /** `"additive"` (default) or `"none"`: suspends blinking while active. */
+    blink: "additive" | "none";
+    /** Parsed now; applied in the gaze/head slice. */
+    head: VrmHeadSpec | null;
+    /** Parsed now; applied in the gaze slice. */
+    gaze: string | null;
+    /** Scale all morph weights by the engine's intensity (default true single, false graded). */
+    scaleWithIntensity: boolean;
+    /** True when the expression carries raw eye/brow or mouth morph weights or grades. */
+    composed: boolean;
+    /** Grades when this is a graded expression; undefined for the single form. */
+    grades?: VrmGradeSpec[];
+}
+/** One manifest viseme mapping (0.11.0): raw morphs, a preset, or both. */
+interface VrmVisemeSpec {
+    preset: string | null;
+    morphs: Record<string, number>;
+}
+/** Manifest blink block (0.11.0): raw morphs, interval (seconds) and duration (ms). */
+interface VrmBlinkSpec {
+    /** Raw blink morph weights when `blink.morphs` was declared; null when absent. */
+    morphs: Record<string, number> | null;
+    /** Regular blink interval bounds in seconds, when declared. */
+    interval: [number, number] | null;
+    /** Whole blink curve duration in ms, when declared. */
+    duration: number | null;
+}
 /** Structured issue codes (never thrown). */
-type VrmManifestIssueCode = "not_an_object" | "missing_source" | "malformed_outfit_state" | "malformed_armature" | "malformed_hides" | "malformed_attach" | "malformed_render";
+type VrmManifestIssueCode = "not_an_object" | "missing_source" | "malformed_outfit_state" | "malformed_armature" | "malformed_hides" | "malformed_attach" | "malformed_render" | "malformed_expressions" | "malformed_visemes" | "malformed_blink" | "unknown_field" | "missing_morph";
 /** One structured parse/validation note. */
 interface VrmManifestIssue {
     code: VrmManifestIssueCode;
@@ -599,6 +693,12 @@ interface VrmManifest {
      * are dropped with `malformed_render` issues.
      */
     render: RenderSettings | null;
+    /** Authored expression grammar (`manifest.expressions`, 0.11.0). */
+    expressions: Map<string, VrmExpressionSpec>;
+    /** Authored viseme grammar (`manifest.visemes`, 0.11.0). */
+    visemes: Map<string, VrmVisemeSpec>;
+    /** Authored blink block (`manifest.blink`, 0.11.0), or null when absent. */
+    blink: VrmBlinkSpec | null;
     /** Structured parse/validation notes (never thrown). */
     issues: VrmManifestIssue[];
     /** The untouched input document, for diagnostics/forward compatibility. */
@@ -653,8 +753,9 @@ declare function parseVrmAppearance(source: unknown): ParsedVrmAppearance | null
 declare function parseVrmAppearanceManifest(manifest: AppearanceManifest): VrmManifest;
 
 /**
- * The VRM motion rig (phase 7-1, first slice): relaxed standing rest pose,
- * additive idle motion, blinking, expression presets and lip-sync visemes.
+ * The VRM motion rig (phase 7-1, first slice; face channel 0.11.0, 7-4a):
+ * relaxed standing rest pose, additive idle motion, blinking, expression
+ * presets and composed raw morph expressions, and lip-sync visemes.
  *
  * The rig is written against the small structural surfaces in `runtime.ts`
  * (`VrmHumanoidLike`, `VrmExpressionManagerLike`, `VrmBoneNodeLike`) and never
@@ -668,29 +769,32 @@ declare function parseVrmAppearanceManifest(manifest: AppearanceManifest): VrmMa
  *     faces +Z and its left is +X. Per bone the final rotation is
  *     `rest × idle1 × idle2 × …` (idle applied after rest). `idle: false`
  *     disables the idle layer (rest pose only).
- *   - **Expression (pose channel)** — only the five emotion presets
- *     (`happy`, `angry`, `sad`, `relaxed`, `surprised`) and a manifest
- *     `expression_map` target are ever written. The engine's core names
- *     (`joy`, `sadness`, …) resolve through `VRM_EMOTION_ALIASES` after
- *     `expression_map` and before the plain preset name. Written in `update()`,
- *     scaled by the mouth-wins factor.
- *   - **Blink** — `setValue('blink', w)`, written in `update()`; the timing
- *     comes from the shared `BlinkScheduler` (`src/blink.ts`, 0.6.0): close
- *     80 ms, hold 70 ms, open 170 ms, varied intervals and occasional double
- *     blinks; skipped when the model has no `blink` expression.
- *   - **Mouth (viseme channel)** — only the five VRM 1.0 viseme presets
- *     (`aa`, `ih`, `ou`, `ee`, `oh`) and a manifest `viseme_map` target are
- *     ever written. `sil` with no manifest mapping is silence (all viseme
- *     weights → 0), whatever the amplitude. Written in `setSpeaking()`, which
+ *   - **Expression (pose channel)** — a manifest `expressions[key]` entry with
+ *     raw morphs is composed through `VrmFaceChannel` (`face.ts`), scaled by
+ *     the engine intensity unless `scaleWithIntensity: false`; its mouth group
+ *     yields to an active viseme while eyes and brows stay. Resolution order
+ *     is `expressions[key]`, legacy `expression_map`, `VRM_EMOTION_ALIASES`,
+ *     then a VRM preset name. An expression resolved to a file preset (a
+ *     preset-only entry, `expression_map`, alias or preset name) keeps the
+ *     0.4.0 manager path and its `1 - 0.5 × mouthWeight` halving.
+ *   - **Blink** — the shared `BlinkScheduler` (`src/blink.ts`, 0.6.0), with
+ *     optional manifest `interval`/`duration`; `blink.morphs` writes raw morphs
+ *     through the face channel instead of the `blink` preset, and an active
+ *     expression with `blink: "none"` suspends the scheduler. While the face
+ *     channel reports the eyes closed (0.12.2) a running blink is released at
+ *     once and no blink starts; when the eyes open the scheduler resumes with
+ *     a fresh first delay. Open eyes keep the blink additive.
+ *   - **Mouth (viseme channel)** — `visemes[viseme]` (raw morphs and/or a
+ *     preset), else a legacy `viseme_map` target, else the five VRM 1.0 vowel
+ *     presets / vowel fallback. `sil` is closed unless mapped. `setSpeaking()`
  *     never writes an emotion or blink preset; `update()` never writes a
  *     viseme preset.
  *
  * ## Mouth wins
  *
- * Where the rig sums morph weights, an open mouth would add to the emotion
- * weight. The emotion weight actually applied is therefore scaled by
- * `1 - 0.5 × mouthWeight`, where `mouthWeight` is the largest viseme weight
- * currently applied (from the previous `setSpeaking()`).
+ * For a file-preset expression the manager weight is scaled by
+ * `1 - 0.5 × mouthWeight` (0.4.0 path). A composed expression instead scales
+ * only its mouth group's raw weights by `1 - mouthWeight`; eyes and brows stay.
  */
 
 /** Rotation axes used by the pose tables. */
@@ -726,6 +830,14 @@ interface VrmMotionOptions {
     expressionMap?: Record<string, string>;
     /** Canonical viseme -> variant-native expression name from the loaded manifest. */
     visemeMap?: Record<string, string>;
+    /** Parsed manifest expression grammar (0.11.0); a Map or a plain record. */
+    expressions?: ReadonlyMap<string, VrmExpressionSpec> | Record<string, VrmExpressionSpec>;
+    /** Parsed manifest viseme grammar (0.11.0); a Map or a plain record. */
+    visemes?: ReadonlyMap<string, VrmVisemeSpec> | Record<string, VrmVisemeSpec>;
+    /** Parsed manifest blink block (0.11.0). */
+    blink?: VrmBlinkSpec | null;
+    /** Model root whose meshes carry the raw morph targets (`morphTargetDictionary`). */
+    root?: VrmNodeLike | null;
 }
 /** Motion diagnostics reported by `VrmAdapter.getDiagnostics().motion`. */
 interface VrmMotionDiagnostics {
@@ -771,6 +883,11 @@ declare class VrmMotionRig {
     private readonly expressionManager;
     private readonly expressionMap;
     private readonly visemeMap;
+    private readonly expressions;
+    private readonly visemes;
+    private readonly blinkSpec;
+    private readonly face;
+    private readonly missingMorphs;
     private readonly tracks;
     private readonly hasRestPose;
     private readonly emotionNames;
@@ -783,41 +900,67 @@ declare class VrmMotionRig {
     private readonly visemeCurrent;
     private readonly visemeIndex;
     private readonly hasBlink;
+    private readonly usesBlinkMorphs;
+    private readonly blinkMorphs;
     private readonly blinkScheduler;
     private readonly envelopeOptions;
     private elapsedSeconds;
     private lastDtMs;
     private mouthWeight;
+    private rawVisemeMorphs;
+    private rawVisemeCurrent;
     private expressionKey;
     private activeExpressionPreset;
+    private activeComposed;
+    private expressionIntensity;
     private expressionCrossfadeMs;
+    private lastRuleKey;
+    private speakingActive;
     private blinkWeight;
+    private blinkHostEnabled;
+    private expressionBlinkNone;
+    private expressionClosedEyes;
     constructor(vrm: VrmLike | null | undefined, options?: VrmMotionOptions);
     /**
      * Advance the rig by `dtMs`: write the rest + idle pose to the normalized
      * bones, smooth and apply the expression weights (scaled by mouth weight),
      * and advance/write the blink weight. Never writes a viseme preset.
      */
-    update(dtMs: number): void;
+    update(dtMs: number, options?: {
+        speaking?: boolean;
+    }): void;
+    /**
+     * Re-apply the raw morph-target layer after the VRM's own update (the
+     * expression manager clears and reapplies its bound presets there).
+     */
+    applyFace(): void;
+    /** Reference a raw morph missing from the model at load (deduplicated). */
+    getMissingMorphNames(): string[];
+    private syncBlinkEnabled;
     /**
      * Turn the shared blink scheduler on or off (0.6.0). Disabling stops the
      * schedule at once and leaves the face as it is (no blink weight).
      */
     setBlinkEnabled(enabled: boolean): void;
+    /** Speaking-window state for the closing-eyes rule (0.12.0). */
+    setSpeakingActive(active: boolean): void;
+    /** Alias for `setSpeakingActive`. */
+    setSpeakingWindow(active: boolean): void;
     /**
-     * Pose channel: blend toward the preset for `key` within `crossfadeMs`
-     * (`<= 0` snaps). The preset is `expression_map[key]` when it names an
-     * existing expression, else the alias in `VRM_EMOTION_ALIASES[key]` when it
-     * exists on the model, else `key` itself when it is one of the five emotion
-     * presets; `neutral` and every other key mean no preset (all weights → 0).
+     * Expression (pose) channel: blend toward `key` within `crossfadeMs`
+     * (`<= 0` snaps), at the engine `intensity` (0..1, default 1). A manifest
+     * `expressions[key]` entry with raw morphs composes through the face
+     * channel, and a `grades` entry blends its neighbouring grades through the
+     * face channel; a preset-only entry, `expression_map`, an alias or a plain
+     * preset name keeps the 0.4.0 preset path.
      */
-    setExpression(key: string, crossfadeMs: number): void;
+    setExpression(key: string, crossfadeMs: number, intensity?: number): void;
     /**
      * Mouth channel: drive `viseme` at `amplitude` (clamped 0..1) with ~40 ms
      * attack / ~120 ms release smoothing; `viseme === null` closes every viseme.
-     * The preset is `viseme_map[viseme]` when it names an existing expression,
-     * else the core's `toVrm1Preset(viseme)`. `sil` with no manifest mapping is
-     * silence (every viseme weight → 0) regardless of amplitude. Never writes an
+     * Resolution is `visemes[viseme]` (raw morphs and/or a preset), else a legacy
+     * `viseme_map` target, else the core's `toVrm1Preset(viseme)`. `sil` with no
+     * manifest mapping is silence regardless of amplitude. Never writes an
      * emotion preset.
      */
     setSpeaking(viseme: Viseme | null, amplitude: number): void;
@@ -825,6 +968,8 @@ declare class VrmMotionRig {
     getElapsedSeconds(): number;
     /** The last requested expression key (`"neutral"` initially). */
     getExpressionKey(): string;
+    /** The last intensity passed to `setExpression` (0..1). */
+    getExpressionIntensity(): number;
     /** The active expression preset, or `null` when no emotion preset applies. */
     getExpressionPreset(): string | null;
     /** The largest viseme weight currently applied (0..1). */
@@ -837,7 +982,7 @@ declare class VrmMotionRig {
     private findEmotionIndex;
     private findVisemeIndex;
     private resolveExpressionTarget;
-    private resolveVisemeTarget;
+    private resolveViseme;
     private updateBlink;
     private applyExpressionAndBlink;
 }
@@ -980,8 +1125,15 @@ interface VrmAdapterDiagnostics {
     issues: VrmManifestIssue[];
     /** Motion rig diagnostics (rest pose, active expression, blink). */
     motion: VrmMotionDiagnostics;
-    /** Current resolved render settings (0.7.0; defaults are Soft / today's look). */
+    /** Current resolved render settings (0.7.0; built-in style follows the model since 0.12.1). */
     render: ResolvedRenderSettings;
+    /**
+     * Effective built-in style (0.12.1, D309): `"anime"` when the loaded model
+     * has at least one toon material (`VRMC_materials_mtoon`), else `"pbr"`.
+     * It applies whenever render settings do not author `style`; an authored
+     * style from either tier still wins. `"pbr"` before a model is loaded.
+     */
+    builtInStyle: RenderStyle;
     /** Texture quality plan of the loaded model (0.8.0), or null before a load. */
     textureQuality: VrmTextureQualityDiagnostics | null;
 }
@@ -1003,8 +1155,12 @@ declare class VrmAdapter implements StageAdapter {
     private lastCrossfadeMs;
     /** Blink switch (0.6.0): default on; applied to every rig the adapter creates. */
     private blinkEnabled;
-    /** Current resolved render settings (0.7.0); defaults are Soft / today's look. */
+    /** Current resolved render settings (0.7.0). */
     private renderSettings;
+    /** The last document/setRender input, kept so a model change can re-resolve. */
+    private renderInput;
+    /** Model-derived built-in style (0.12.1, D309): anime with toon materials, else pbr. */
+    private builtInStyle;
     /** Current camera view request (D295, 0.9.0); kept across garment/stance changes. */
     private viewRequest;
     private session;
@@ -1030,7 +1186,7 @@ declare class VrmAdapter implements StageAdapter {
     /** Mouth (viseme) channel: applied by the rig; never writes an emotion preset. */
     setSpeaking(viseme: Viseme | null, amplitude: number): void;
     loadAppearance(manifest: AppearanceManifest | AppearanceDocument): Promise<void>;
-    /** Pose channel: blend the rig toward the state's expression key. */
+    /** Pose channel: blend the rig toward the state's expression key and intensity. */
     transition(state: AvatarStageState, options: TransitionOptions): void;
     /**
      * Blink switch (0.6.0): turns the shared blink scheduler on or off. Off stops
@@ -1045,6 +1201,11 @@ declare class VrmAdapter implements StageAdapter {
      * receive the style immediately.
      */
     setRender(action: SetRenderPayload): void;
+    /**
+     * The effective built-in style of the loaded model (0.12.1, D309): `"anime"`
+     * when the appearance has at least one toon material, else `"pbr"`.
+     */
+    getBuiltInStyle(): RenderStyle;
     /**
      * Answer the core view selection (D295, 0.9.0): `face` frames the head and
      * shoulders (head ~60 % of the view height, upper part, centred); `body`,
@@ -1110,15 +1271,29 @@ declare class VrmAdapter implements StageAdapter {
     private replaceSession;
     private clearSession;
     /**
+     * Decide the built-in style from the loaded models (0.12.1, D309): `"anime"`
+     * when at least one carries a toon material (`VRMC_materials_mtoon`), else
+     * `"pbr"`. The current render input is re-resolved so an absent `style`
+     * follows the model while an authored one stays.
+     */
+    private evaluateBuiltInStyle;
+    /** Resolve the last render input against the current model-derived built-in style. */
+    private recomputeRender;
+    /**
      * Create the motion rig when the primary model has a humanoid or an
      * expression manager; the loaded look's (or body's) channel maps feed it.
      * A plain glTF / garment has neither and gets no rig.
      */
     private createRig;
+    /** The first manifest location referencing a morph name (for missing-morph issues). */
+    private morphReferencePath;
+    /** Append one structured issue per raw morph name the loaded model lacks. */
+    private appendMissingMorphIssues;
     /**
      * Validate and remember `document.render` at mount (0.7.0). Absent/null is
-     * the built-in default (Soft, today's look); invalid fields are dropped with
-     * a warning and the rest applies.
+     * the built-in default, which follows the model since 0.12.1 (Anime for a
+     * toon model, else Soft); an authored `style` always wins. Invalid fields are
+     * dropped with a warning and the rest applies.
      */
     private setDocumentRender;
     /** Hand the current resolved render settings to the viewport (if it takes them). */
@@ -1250,4 +1425,160 @@ declare function attachGarment(bodyRoot: VrmNodeLike, garmentRoot: VrmNodeLike, 
 /** Detach a garment root from the body root (used when a garment is removed). */
 declare function detachGarment(bodyRoot: VrmNodeLike, garmentRoot: VrmNodeLike): boolean;
 
-export { ARMATURE_HEIGHT_TOLERANCE_M, ARMATURE_SCALE_TOLERANCE, type ArmatureComparison, type ArmatureSignature, type DirectionalShadowCameraFit, type GarmentAttachResult, type GltfTextureParserLike, type HidesResult, type LoadedVrmModel, type MToonMaterialConstructor, OUTLINE_PIXELS_PER_WIDTH, type OutfitState, type ParseVrmManifestOptions, type ParsedVrmAppearance, TEXTURE_CAP_PLUGIN_NAME, TOON_OUTLINE_DERIVE_SCALE, type TextureCapPluginOptions, VRM_EMOTION_ALIASES, VRM_EMOTION_PRESETS, VRM_IDLE_MOTION, VRM_MATERIAL_RULES, VRM_REST_POSE, VRM_SHADOW_BIAS, VRM_SHADOW_MAP_SIZE, VRM_SHADOW_NORMAL_BIAS, VRM_VARIANT, type VisibilityResult, VrmAdapter, type VrmAdapterDiagnostics, VrmAdapterError, type VrmAdapterErrorCode, type VrmAdapterOptions, type VrmAdapterStatus, type VrmBoneLike, type VrmBoneNodeLike, type VrmBytesFetch, type VrmExpressionManagerLike, type VrmHumanoidLike, type VrmIdleMotionEntry, type VrmLike, type VrmLog, type VrmManifest, type VrmManifestIssue, type VrmManifestIssueCode, type VrmMaterialKind, type VrmMaterialKindRule, type VrmModelFormat, type VrmModelInspector, type VrmModelLoadOptions, type VrmModelLoader, type VrmModelSource, type VrmMotionDiagnostics, type VrmMotionOptions, VrmMotionRig, type VrmNodeLike, VrmOutlineManager, VrmRenderApplier, type VrmRenderApplierOptions, type VrmRestPoseEntry, type VrmRotationAxis, VrmRuntimeLoadError, type VrmSkeletonLike, type VrmTextureQualityDiagnostics, type VrmTextureSize, type VrmViewport, type VrmViewportFactory, applyHides, applyOutfitState, attachGarment, buildPbrParameters, buildToonParameters, classifyVrmMaterial, collectVrmTextures, compareArmatures, createHullMesh, createTextureCapPlugin, createVrmAdapter, defaultVrmModelLoader, defaultVrmViewportFactory, detachGarment, findSkeleton, fitDirectionalShadowCamera, fitsBodyArmature, loadVrmModel, outlinePixelWidth, parseArmatureSignature, parseVrmAppearance, parseVrmAppearanceManifest, parseVrmManifest, registerVrmAdapter, setGarmentVisible, toonToonyFactor, vrmAppearanceRefusal, walkNodes };
+/**
+ * Raw morph-target face channel (0.11.0, 7-4a; graded faces 0.12.0, D305).
+ *
+ * The channel writes a VRM model's own morph-target influences directly in
+ * three groups — eyes, brows and mouth:
+ *
+ *   - `setExpression` takes the composed groups with their target weights;
+ *     every target is cross-faded from its current weight to the new target
+ *     within the stage's transition budget (`crossfadeMs`), and intensity
+ *     scaling is applied here (`scaleWithIntensity: false` leaves the weights
+ *     unscaled);
+ *   - `setGradedExpression` blends the two neighbouring grades by intensity
+ *     (below the first and above the last the nearest grade holds) and applies
+ *     the closing-eyes rule: a `closesEyes` grade shows its closed eyes only
+ *     while allowed (`closedEyesWhile`) and for at most
+ *     `closedEyesMaxSeconds` of shown time per expression activation, then
+ *     uses `eyesOpen`, the nearest lower non-closing grade's eyes, or no eyes;
+ *   - the mouth group's applied weight is multiplied by `1 − mouthYield` so an
+ *     active viseme only takes over the expression's mouth (eyes and brows
+ *     stay);
+ *   - other raw layers (a manifest viseme's morphs, blink morphs) add on top of
+ *     the expression weights.
+ *
+ * Only morphs present in the model's `morphTargetDictionary` (on all meshes
+ * that carry the dictionary) are ever written; a name the model lacks is never
+ * written and is reported through `missingMorphs()`.
+ *
+ * The channel is written against the structural `VrmNodeLike` surface and is
+ * renderer-free: tests use plain fake nodes and influence arrays.
+ */
+
+/** The three expression morph groups. */
+type VrmFaceGroup = "eyes" | "brows" | "mouth";
+/** Target weights for the three groups, keyed by the model's morph names. */
+type VrmFaceGroupWeights = Record<VrmFaceGroup, Record<string, number>>;
+/** Options for `VrmFaceChannel.setExpression`. */
+interface VrmFaceExpressionOptions {
+    /** Engine intensity on the 0..1 scale (default 1). */
+    intensity?: number;
+    /** Scale all target weights by intensity (default true). */
+    scaleWithIntensity?: boolean;
+    /** Cross-fade budget in ms (`<= 0` snaps). */
+    crossfadeMs?: number;
+}
+/** Options for `VrmFaceChannel.setGradedExpression` (0.12.0). */
+interface VrmFaceGradeOptions {
+    /** Engine intensity on the 0..1 scale (default 1). */
+    intensity?: number;
+    /** Scale the blended result by intensity (graded default: false). */
+    scaleWithIntensity?: boolean;
+    /** Cross-fade budget in ms (`<= 0` snaps). */
+    crossfadeMs?: number;
+    /** Reset the closing-eyes budget (expression key changed). */
+    resetRule?: boolean;
+    /** Speaking-window state at the moment of the call. */
+    speaking?: boolean;
+}
+/**
+ * Classify a morph name into the eyes or brows group (mouth weights are
+ * authored in the explicit `mouth` group). Morph names the model uses here are
+ * prefixed `Eye …` / `Eyebrow …`; other names fall back to the caller's group.
+ */
+declare function classifyFaceMorph(name: string, fallback?: Exclude<VrmFaceGroup, "mouth">): VrmFaceGroup;
+/**
+ * Linear blend weights for the grades at `intensity` (0.12.0). Below the
+ * first grade and above the last the nearest grade holds; between two they
+ * split linearly and sum to 1.
+ */
+declare function blendGradeWeights(grades: readonly {
+    at: number;
+}[], intensity: number): number[];
+/** The raw morph-target face channel for one loaded model. */
+declare class VrmFaceChannel {
+    private readonly bindings;
+    private readonly tracks;
+    private readonly touched;
+    private readonly lastApplied;
+    private crossfadeMs;
+    private mouthYield;
+    private speakingActive;
+    private gradeState;
+    private visemeMorphs;
+    private visemeWeight;
+    private blinkMorphs;
+    private blinkWeight;
+    constructor(root: VrmNodeLike | null | undefined);
+    /** Does the model carry this morph name on at least one mesh? */
+    hasMorph(name: string): boolean;
+    /** Every morph name the model exposes through its meshes. */
+    morphNames(): string[];
+    /**
+     * Referenced morph names the model does not have, deduplicated in first
+     * reference order. The adapter reports each as one load issue.
+     */
+    missingMorphs(required: Iterable<string>): string[];
+    /**
+     * Set the composed expression target groups. The given groups replace the
+     * previous target; morphs that disappear fade to zero. Every target is
+     * scaled by `intensity` unless `scaleWithIntensity === false`.
+     */
+    setExpression(weights: VrmFaceGroupWeights, options?: VrmFaceExpressionOptions): void;
+    /**
+     * Set a graded expression (0.12.0): blends neighbouring grades by
+     * `intensity` and applies the closing-eyes rule. `resetRule` resets the
+     * per-expression closed-eyes budgets (expression key changed); an intensity
+     * change for the same key passes `resetRule: false` to keep the budget.
+     */
+    setGradedExpression(grades: readonly VrmGradeSpec[], options?: VrmFaceGradeOptions): void;
+    /** Alias for `setGradedExpression` (0.12.0). */
+    setGrades(grades: readonly VrmGradeSpec[], options?: VrmFaceGradeOptions): void;
+    /** Speaking-window state for `closedEyesWhile: "speaking"` (0.12.0). */
+    setSpeakingActive(active: boolean): void;
+    /** Alias for `setSpeakingActive`. */
+    setSpeakingWindow(active: boolean): void;
+    private setTargets;
+    private baseGradeGroups;
+    private closedEyesAllowed;
+    private applyGradeTargets;
+    private advanceGradeRule;
+    /** Fade the whole expression out (toward zero) within `crossfadeMs`. */
+    clearExpression(crossfadeMs?: number): void;
+    /** The mouth group's yield factor from an active viseme (0..1). */
+    setMouthYield(weight: number): void;
+    /** Raw viseme morphs and their current smoothed weight (0..1). */
+    setVisemeMorphs(morphs: Record<string, number> | null, weight: number): void;
+    /** Raw blink morphs (configured from `manifest.blink.morphs`) and weight. */
+    setBlinkMorphs(morphs: Record<string, number> | null, weight: number): void;
+    /** Advance the per-target cross-fades and the graded closing-eyes rule. */
+    update(dtMs: number, options?: {
+        speaking?: boolean;
+    }): void;
+    /**
+     * Write the current applied weights to the model's morph-target influences.
+     * `force` rewrites every touched target even when unchanged (needed after the
+     * VRM expression manager clears its bound morphs during `vrm.update()`).
+     */
+    apply(force?: boolean): void;
+    /** Last applied weight of a morph name (0 before any write). */
+    getAppliedWeight(name: string): number;
+    /** Current cross-fade weight of a target in one group (for diagnostics/tests). */
+    getCurrentWeight(group: VrmFaceGroup, name: string): number;
+    /** Current target weight of a target in one group (for diagnostics/tests). */
+    getTargetWeight(group: VrmFaceGroup, name: string): number;
+    /** Grade blend weights at the current graded intensity (for diagnostics/tests). */
+    getGradeBlendWeights(): number[];
+    /** True when one grade's closed-eyes budget has been spent this activation. */
+    isGradeClosedEyesSpent(index: number): boolean;
+    /**
+     * True while the expression has the eyes closed (0.12.2): a `closesEyes`
+     * grade has positive blend weight at the current intensity (from the moment
+     * its weight starts rising) and the closing-eyes rule allows its closed eyes
+     * to show. False when no closing grade is showing its closed face.
+     */
+    hasClosedEyes(): boolean;
+}
+
+export { ARMATURE_HEIGHT_TOLERANCE_M, ARMATURE_SCALE_TOLERANCE, type ArmatureComparison, type ArmatureSignature, type DirectionalShadowCameraFit, type GarmentAttachResult, type GltfTextureParserLike, type HidesResult, type LoadedVrmModel, type MToonMaterialConstructor, OUTLINE_PIXELS_PER_WIDTH, type OutfitState, type ParseVrmManifestOptions, type ParsedVrmAppearance, TEXTURE_CAP_PLUGIN_NAME, TOON_OUTLINE_DERIVE_SCALE, type TextureCapPluginOptions, VRM_EMOTION_ALIASES, VRM_EMOTION_PRESETS, VRM_IDLE_MOTION, VRM_MATERIAL_RULES, VRM_REST_POSE, VRM_SHADOW_BIAS, VRM_SHADOW_MAP_SIZE, VRM_SHADOW_NORMAL_BIAS, VRM_VARIANT, type VisibilityResult, VrmAdapter, type VrmAdapterDiagnostics, VrmAdapterError, type VrmAdapterErrorCode, type VrmAdapterOptions, type VrmAdapterStatus, type VrmBlinkSpec, type VrmBoneLike, type VrmBoneNodeLike, type VrmBytesFetch, type VrmExpressionManagerLike, type VrmExpressionSpec, VrmFaceChannel, type VrmFaceExpressionOptions, type VrmFaceGradeOptions, type VrmFaceGroup, type VrmFaceGroupWeights, type VrmGradeSpec, type VrmHeadSpec, type VrmHumanoidLike, type VrmIdleMotionEntry, type VrmLike, type VrmLog, type VrmManifest, type VrmManifestIssue, type VrmManifestIssueCode, type VrmMaterialKind, type VrmMaterialKindRule, type VrmMaterialLike, type VrmModelFormat, type VrmModelInspector, type VrmModelLoadOptions, type VrmModelLoader, type VrmModelSource, type VrmMotionDiagnostics, type VrmMotionOptions, VrmMotionRig, type VrmNodeLike, VrmOutlineManager, VrmRenderApplier, type VrmRenderApplierOptions, type VrmRestPoseEntry, type VrmRotationAxis, VrmRuntimeLoadError, type VrmSkeletonLike, type VrmTextureQualityDiagnostics, type VrmTextureSize, type VrmViewport, type VrmViewportFactory, type VrmVisemeSpec, applyHides, applyOutfitState, attachGarment, blendGradeWeights, buildPbrParameters, buildToonParameters, classifyFaceMorph, classifyVrmMaterial, collectVrmTextures, compareArmatures, createHullMesh, createTextureCapPlugin, createVrmAdapter, defaultVrmModelLoader, defaultVrmViewportFactory, detachGarment, findSkeleton, fitDirectionalShadowCamera, fitsBodyArmature, loadVrmModel, modelHasToonMaterials, outlinePixelWidth, parseArmatureSignature, parseVrmAppearance, parseVrmAppearanceManifest, parseVrmManifest, registerVrmAdapter, setGarmentVisible, toonToonyFactor, vrmAppearanceRefusal, walkNodes };

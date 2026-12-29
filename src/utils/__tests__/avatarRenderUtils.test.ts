@@ -12,6 +12,7 @@ import {
   RENDER_RIM_CHOICES,
   RENDER_SHADOW_TYPE_CHOICES,
   RENDER_STYLE_CHOICES,
+  builtInStyleFromStageSnapshot,
   documentWithRender,
   documentWithStageSettings,
   documentWithTextureQuality,
@@ -54,6 +55,20 @@ function document(overrides: Partial<AppearanceDocument> = {}): AppearanceDocume
     ...overrides,
   } as AppearanceDocument;
 }
+
+describe('builtInStyleFromStageSnapshot', () => {
+  it('reads a valid wire built_in_style and tolerates the stage snapshot key', () => {
+    expect(builtInStyleFromStageSnapshot({ built_in_style: 'anime' })).toBe('anime');
+    expect(builtInStyleFromStageSnapshot({ built_in_style: 'toon' })).toBe('toon');
+    expect(builtInStyleFromStageSnapshot({ built_in_style: 'pbr' })).toBe('pbr');
+    expect(builtInStyleFromStageSnapshot({ builtInStyle: 'anime' })).toBe('anime');
+    expect(builtInStyleFromStageSnapshot({ built_in_style: null })).toBeNull();
+    expect(builtInStyleFromStageSnapshot({ built_in_style: 'film' })).toBeNull();
+    expect(builtInStyleFromStageSnapshot({})).toBeNull();
+    expect(builtInStyleFromStageSnapshot(null)).toBeNull();
+    expect(builtInStyleFromStageSnapshot('anime')).toBeNull();
+  });
+});
 
 describe('avatar key derivation', () => {
   it('uses the set_id, or the look library item id when there is none', () => {

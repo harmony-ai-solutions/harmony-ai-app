@@ -431,9 +431,10 @@ function validateRenderSettings(value) {
   }
   return { settings, issues };
 }
-function resolveRenderSettings(settings) {
+function resolveRenderSettings(settings, builtInStyle = RENDER_DEFAULTS.style) {
   const cleaned = validateRenderSettings(settings).settings;
-  const style = cleaned.style ?? RENDER_DEFAULTS.style;
+  const fallbackStyle = RENDER_STYLES.includes(builtInStyle) ? builtInStyle : RENDER_DEFAULTS.style;
+  const style = cleaned.style ?? fallbackStyle;
   const styleDefaults = RENDER_STYLE_DEFAULTS[style];
   return {
     style,
@@ -703,6 +704,14 @@ var BLINK_DOUBLE_GAP_MAX_MS = 420;
 var BlinkScheduler = class {
   random;
   enabled;
+  firstMinMs;
+  firstMaxMs;
+  intervalMinMs;
+  intervalMaxMs;
+  durationMs;
+  closeMs;
+  holdMs;
+  openMs;
   /** Scheduler time in ms (advanced only by `update` while active). */
   nowMs = 0;
   /** Next scheduled blink start (ms), or null while disabled. */
@@ -714,6 +723,24 @@ var BlinkScheduler = class {
   constructor(options = {}) {
     this.random = typeof options.random === "function" ? options.random : () => Math.random();
     this.enabled = options.enabled !== false;
+    const interval = options.intervalMs;
+    const hasInterval = Array.isArray(interval) && interval.length >= 2 && typeof interval[0] === "number" && typeof interval[1] === "number" && Number.isFinite(interval[0]) && Number.isFinite(interval[1]) && interval[0] >= 0 && interval[1] >= interval[0];
+    this.intervalMinMs = hasInterval ? interval[0] : BLINK_INTERVAL_MIN_MS;
+    this.intervalMaxMs = hasInterval ? interval[1] : BLINK_INTERVAL_MAX_MS;
+    this.firstMinMs = hasInterval ? interval[0] : BLINK_FIRST_MIN_MS;
+    this.firstMaxMs = hasInterval ? interval[1] : BLINK_FIRST_MAX_MS;
+    const duration = typeof options.durationMs === "number" && Number.isFinite(options.durationMs) && options.durationMs > 0 ? options.durationMs : BLINK_DURATION_MS;
+    this.durationMs = duration;
+    if (duration === BLINK_DURATION_MS) {
+      this.closeMs = BLINK_CLOSE_MS;
+      this.holdMs = BLINK_HOLD_MS;
+      this.openMs = BLINK_OPEN_MS;
+    } else {
+      const scale = duration / BLINK_DURATION_MS;
+      this.closeMs = BLINK_CLOSE_MS * scale;
+      this.holdMs = BLINK_HOLD_MS * scale;
+      this.openMs = Math.max(0, duration - this.closeMs - this.holdMs);
+    }
     if (this.enabled) this.nextBlinkAtMs = this.sampleFirstDelay();
   }
   /**
@@ -731,7 +758,7 @@ var BlinkScheduler = class {
     let triggerAt = null;
     if (this.nextBlinkAtMs !== null && this.nowMs >= this.nextBlinkAtMs) {
       let startAt = this.nextBlinkAtMs;
-      if (this.nowMs - startAt > BLINK_INTERVAL_MAX_MS) {
+      if (this.nowMs - startAt > this.intervalMaxMs) {
         startAt = this.nowMs;
       }
       this.activeStartMs = startAt;
@@ -750,14 +777,14 @@ var BlinkScheduler = class {
     return { weight: this.weightAt(this.nowMs), trigger, triggerAt };
   }
   /** Turn the scheduler on or off. Disabling stops it at once (no blink). */
-  setEnabled(enabled) {
+  setEnabled(enabled, options = {}) {
     const next = enabled === true;
     if (next === this.enabled) return;
     this.enabled = next;
     this.activeStartMs = null;
     this.secondOfDouble = false;
     if (next) {
-      this.nextBlinkAtMs = this.nowMs + this.sampleInterval();
+      this.nextBlinkAtMs = this.nowMs + (options.freshFirstDelay === true ? this.sampleFirstDelay() : this.sampleInterval());
     } else {
       this.nextBlinkAtMs = null;
     }
@@ -777,15 +804,15 @@ var BlinkScheduler = class {
   weightAt(timeMs) {
     if (this.activeStartMs === null) return 0;
     const elapsed = timeMs - this.activeStartMs;
-    if (elapsed >= BLINK_DURATION_MS) {
+    if (elapsed >= this.durationMs) {
       this.activeStartMs = null;
       return 0;
     }
     if (elapsed < 0) return 0;
-    if (elapsed < BLINK_CLOSE_MS) return elapsed / BLINK_CLOSE_MS;
-    if (elapsed < BLINK_CLOSE_MS + BLINK_HOLD_MS) return 1;
-    const open = elapsed - (BLINK_CLOSE_MS + BLINK_HOLD_MS);
-    return Math.max(0, 1 - open / BLINK_OPEN_MS);
+    if (this.closeMs > 0 && elapsed < this.closeMs) return elapsed / this.closeMs;
+    if (elapsed < this.closeMs + this.holdMs) return 1;
+    const open = elapsed - (this.closeMs + this.holdMs);
+    return Math.max(0, 1 - open / this.openMs);
   }
   random01() {
     let sample = 0;
@@ -800,10 +827,10 @@ var BlinkScheduler = class {
     return sample;
   }
   sampleFirstDelay() {
-    return BLINK_FIRST_MIN_MS + this.random01() * (BLINK_FIRST_MAX_MS - BLINK_FIRST_MIN_MS);
+    return this.firstMinMs + this.random01() * (this.firstMaxMs - this.firstMinMs);
   }
   sampleInterval() {
-    return BLINK_INTERVAL_MIN_MS + this.random01() * (BLINK_INTERVAL_MAX_MS - BLINK_INTERVAL_MIN_MS);
+    return this.intervalMinMs + this.random01() * (this.intervalMaxMs - this.intervalMinMs);
   }
   sampleDoubleGap() {
     return BLINK_DOUBLE_GAP_MIN_MS + this.random01() * (BLINK_DOUBLE_GAP_MAX_MS - BLINK_DOUBLE_GAP_MIN_MS);
@@ -1749,6 +1776,8 @@ function createInitialState(options = {}) {
       key: NEUTRAL_EXPRESSION_KEY,
       set: null,
       source: null,
+      intensity: 1,
+      dominantEmotion: null,
       entityId: null,
       messageId: null
     },
@@ -1760,7 +1789,8 @@ function createInitialState(options = {}) {
     lastEventAt: null,
     warnings: [],
     vocabulary: options.vocabulary ?? null,
-    view: initialViewState()
+    view: initialViewState(),
+    builtInStyle: null
   };
 }
 function initialViewState() {
@@ -1787,6 +1817,15 @@ function clampAmplitude(value) {
   if (value < 0) return 0;
   if (value > 1) return 1;
   return value;
+}
+function expressionIntensity(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return 1;
+  if (value <= 0) return 0;
+  if (value >= 10) return 1;
+  return value / 10;
+}
+function dominantEmotionOf(payload) {
+  return typeof payload.dominant_emotion === "string" && payload.dominant_emotion.trim() !== "" ? payload.dominant_emotion.trim() : null;
 }
 function addWarning(list, code, detail, at) {
   if (list.some((warning) => warning.code === code && warning.detail === detail)) {
@@ -1899,6 +1938,8 @@ function reduce(state, event) {
         key: resolved.key === "" ? state.expression.key : resolved.key,
         set: typeof payload.expression_set === "string" && payload.expression_set !== "" ? payload.expression_set : state.expression.set,
         source: typeof payload.source === "string" && payload.source !== "" ? payload.source : state.expression.source,
+        intensity: expressionIntensity(payload.dominant_intensity),
+        dominantEmotion: dominantEmotionOf(payload),
         entityId: typeof payload.entity_id === "string" && payload.entity_id !== "" ? payload.entity_id : state.expression.entityId,
         messageId: typeof payload.message_id === "string" && payload.message_id !== "" ? payload.message_id : state.expression.messageId
       };
@@ -2191,6 +2232,8 @@ function applySnapshot(state, snapshot, at) {
         key: resolved.key === "" ? next.expression.key : resolved.key,
         set: anchor.expression_set ?? next.expression.set,
         source: anchor.source ?? next.expression.source,
+        intensity: expressionIntensity(anchor.dominant_intensity),
+        dominantEmotion: dominantEmotionOf(anchor),
         entityId: anchor.entity_id ?? next.expression.entityId,
         messageId: anchor.message_id ?? next.expression.messageId
       },
@@ -2742,7 +2785,8 @@ function toWireState(state) {
       name: state.view.name,
       source: state.view.source,
       override: state.view.override
-    }
+    },
+    built_in_style: state.builtInStyle
   };
 }
 var BRIDGE_CHANNEL = {
@@ -3186,6 +3230,16 @@ async function createStage(options) {
       if (warning) options.onWarning(warning);
     }
   };
+  const syncBuiltInStyle = () => {
+    let reported = null;
+    try {
+      reported = adapter?.getBuiltInStyle?.() ?? null;
+    } catch {
+      reported = null;
+    }
+    if (reported === state.builtInStyle) return;
+    state = { ...state, builtInStyle: reported };
+  };
   const applyLoaded = (validated) => {
     manifest = validated.input;
     mountedLookId = validated.lookId;
@@ -3211,6 +3265,7 @@ async function createStage(options) {
       adapterViewTarget = cloneViewPreset(state.view.target);
       adapter?.setView(cloneViewPreset(state.view.target), { durationMs: 0 });
     }
+    syncBuiltInStyle();
   };
   const swapAdapter = async (nextFactory, validated) => {
     const previous = adapter;
@@ -3276,6 +3331,7 @@ async function createStage(options) {
     } catch (cause) {
       throw new StageError("mount_failed", "adapter failed to mount", { cause });
     }
+    syncBuiltInStyle();
   }
   const resolveQueuedViewEvent = (event) => {
     if (event.type !== STAGE_LOCAL_EVENT_TYPE.VIEW_CHANGE) return event;
@@ -3402,7 +3458,7 @@ async function createStage(options) {
     const previous = rendered;
     if (state !== previous) {
       const appearanceChanged = (state.appearance?.bindingId ?? null) !== (previous.appearance?.bindingId ?? null);
-      const poseChanged = appearanceChanged || state.expression.key !== previous.expression.key || state.stance !== previous.stance;
+      const poseChanged = appearanceChanged || state.expression.key !== previous.expression.key || state.expression.intensity !== previous.expression.intensity || state.stance !== previous.stance;
       if (poseChanged) {
         const reason = appearanceChanged ? "appearance" : "expression";
         adapter?.transition(state, { crossfadeMs: transitionMs, reason });
@@ -3487,6 +3543,7 @@ async function createStage(options) {
       } catch (cause) {
         throw new StageError("mount_failed", "adapter failed to mount", { cause });
       }
+      syncBuiltInStyle();
     },
     setSpeaking: (viseme, amplitude) => {
       emit({

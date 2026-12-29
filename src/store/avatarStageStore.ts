@@ -42,6 +42,7 @@ import {
   type CharacterExpressionPayload,
   type ExpressionSetPayload,
   type RenderSettings,
+  type RenderStyle,
   type SetGarmentsPayload,
   type StageEvent,
   type StageHandle,
@@ -49,6 +50,7 @@ import {
   type TextureQuality,
 } from '@soulbitsai/avatar-stage';
 import {
+  builtInStyleFromStageSnapshot,
   effectiveRenderSettings,
   hasRenderSettings,
   type RenderByEntity,
@@ -900,6 +902,23 @@ export const avatarStageActions = {
   /** Pending (queued) event count for an entity — tests + diagnostics. */
   pendingEventCount(entityId: string): number {
     return pendingEventsByEntity.get(entityId)?.length ?? 0;
+  },
+
+  /**
+   * The built-in style reported by the **preview** stage handle's last
+   * `stage/state` telemetry (stage 0.12.1, D309). Only the preview handle is
+   * read: the chat stage's report never drives the styling sheet. `null` when
+   * there is no preview handle or it reported none.
+   */
+  previewBuiltInStyleFor(entityId: string): RenderStyle | null {
+    if (typeof entityId !== 'string' || entityId === '') return null;
+    const handle = previewHandlesByEntity.get(entityId);
+    if (!handle || typeof handle.snapshot !== 'function') return null;
+    try {
+      return builtInStyleFromStageSnapshot(handle.snapshot());
+    } catch {
+      return null;
+    }
   },
 };
 

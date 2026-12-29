@@ -1,4 +1,4 @@
-import { A as AvatarStageState, V as Viseme, g as ViewPreset, i as SetGarmentsPayload, S as SetBlinkPayload, b as SetRenderPayload, c as ViewTarget, d as ViewApplyOptions, e as ViewApplyResult, f as ViewMetrics } from './reducer-DisYnm3T.js';
+import { A as AvatarStageState, V as Viseme, g as ViewPreset, j as SetGarmentsPayload, S as SetBlinkPayload, b as SetRenderPayload, i as RenderStyle, c as ViewTarget, d as ViewApplyOptions, e as ViewApplyResult, f as ViewMetrics } from './reducer-D04dFm2o.js';
 
 /**
  * Texture quality, the memory budget and the notice (0.8.0), renderer-free.
@@ -536,10 +536,18 @@ interface StageAdapter {
     /**
      * Apply render settings to the mounted appearance without a remount (0.7.0):
      * `{ render: RenderSettings | null }`, latest wins. `null` (like `{}` or
-     * absent) means the built-in Soft look. Adapters without rendering settings
-     * (Rive, sheet) ignore it and never throw.
+     * absent) means the built-in look, which since 0.12.1 follows the model:
+     * Anime for a model with toon materials, else Soft. Adapters without
+     * rendering settings (Rive, sheet) ignore it and never throw.
      */
     setRender?(action: SetRenderPayload): void;
+    /**
+     * Effective built-in render style when render settings do not author
+     * `style` (0.12.1, D309): `"anime"` when the loaded model has at least one
+     * toon material, else `"pbr"`. Adapters that render no styles omit it. The
+     * stage mirrors the reported value into `snapshot().builtInStyle`.
+     */
+    getBuiltInStyle?(): RenderStyle | null;
     /**
      * Apply the view transform (0.2.0): a named manifest view (`"face"`,
      * `"body"`, any declared `views` key) or explicit geometry, eased over

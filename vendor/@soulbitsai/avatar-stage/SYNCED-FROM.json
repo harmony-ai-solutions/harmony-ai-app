@@ -1,8 +1,8 @@
 {
   "name": "@soulbitsai/avatar-stage",
-  "version": "0.10.0",
-  "gitSha": "6511cf5e2ed11c69afe0615567b21691538574b5",
-  "date": "2026-12-28T12:33:10.533Z",
+  "version": "0.12.2",
+  "gitSha": "4d81a24f2b211ae486ea73248b711dc7f40d8ecf",
+  "date": "2026-12-29T01:48:14.001Z",
   "source": "C:\\Users\\sge20\\go\\src\\github.com\\SoulbitsAI\\avatar-stage",
   "rebuilt": false
 }

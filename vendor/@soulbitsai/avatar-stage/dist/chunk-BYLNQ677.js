@@ -339,5 +339,5 @@ function resolveTransitionMs(budget, options = {}) {
 }
 
 export { DuplicateAdapterError, STAGE_VARIANTS, TRANSITION_BUDGETS, TRANSITION_BUDGET_RANGE, VIEW_BODY_NAME, VIEW_DEFAULTS, VIEW_FACE_NAME, VIEW_HOLD_MS, VIEW_SCALE_LIMITS, VIEW_TRANSITION_MS, clampViewPreset, cloneViewPreset, easeInOutCubic, fitContentSize, getAdapterFactory, hasAdapter, lerpViewPreset, listAdapterVariants, panViewBy, parseViewPreset, parseViewPresets, pinchView, registerAdapter, resetAdapterRegistry, resolveTransitionMs, resolveViewPresets, resolveViewTarget, sampleViewTransition, screenToViewPoint, selectAutoView, startViewTransition, stepViewTransition, unregisterAdapter, viewFitKind, viewFrameForAlign, viewPointToScreen, viewPresetsEqual, viewTransitionProgress, viewsEqual };
-//# sourceMappingURL=chunk-YQPIJCGB.js.map
-//# sourceMappingURL=chunk-YQPIJCGB.js.map
+//# sourceMappingURL=chunk-BYLNQ677.js.map
+//# sourceMappingURL=chunk-BYLNQ677.js.map

@@ -37,6 +37,14 @@ var BLINK_DOUBLE_GAP_MAX_MS = 420;
 var BlinkScheduler = class {
   random;
   enabled;
+  firstMinMs;
+  firstMaxMs;
+  intervalMinMs;
+  intervalMaxMs;
+  durationMs;
+  closeMs;
+  holdMs;
+  openMs;
   /** Scheduler time in ms (advanced only by `update` while active). */
   nowMs = 0;
   /** Next scheduled blink start (ms), or null while disabled. */
@@ -48,6 +56,24 @@ var BlinkScheduler = class {
   constructor(options = {}) {
     this.random = typeof options.random === "function" ? options.random : () => Math.random();
     this.enabled = options.enabled !== false;
+    const interval = options.intervalMs;
+    const hasInterval = Array.isArray(interval) && interval.length >= 2 && typeof interval[0] === "number" && typeof interval[1] === "number" && Number.isFinite(interval[0]) && Number.isFinite(interval[1]) && interval[0] >= 0 && interval[1] >= interval[0];
+    this.intervalMinMs = hasInterval ? interval[0] : BLINK_INTERVAL_MIN_MS;
+    this.intervalMaxMs = hasInterval ? interval[1] : BLINK_INTERVAL_MAX_MS;
+    this.firstMinMs = hasInterval ? interval[0] : BLINK_FIRST_MIN_MS;
+    this.firstMaxMs = hasInterval ? interval[1] : BLINK_FIRST_MAX_MS;
+    const duration = typeof options.durationMs === "number" && Number.isFinite(options.durationMs) && options.durationMs > 0 ? options.durationMs : BLINK_DURATION_MS;
+    this.durationMs = duration;
+    if (duration === BLINK_DURATION_MS) {
+      this.closeMs = BLINK_CLOSE_MS;
+      this.holdMs = BLINK_HOLD_MS;
+      this.openMs = BLINK_OPEN_MS;
+    } else {
+      const scale = duration / BLINK_DURATION_MS;
+      this.closeMs = BLINK_CLOSE_MS * scale;
+      this.holdMs = BLINK_HOLD_MS * scale;
+      this.openMs = Math.max(0, duration - this.closeMs - this.holdMs);
+    }
     if (this.enabled) this.nextBlinkAtMs = this.sampleFirstDelay();
   }
   /**
@@ -65,7 +91,7 @@ var BlinkScheduler = class {
     let triggerAt = null;
     if (this.nextBlinkAtMs !== null && this.nowMs >= this.nextBlinkAtMs) {
       let startAt = this.nextBlinkAtMs;
-      if (this.nowMs - startAt > BLINK_INTERVAL_MAX_MS) {
+      if (this.nowMs - startAt > this.intervalMaxMs) {
         startAt = this.nowMs;
       }
       this.activeStartMs = startAt;
@@ -84,14 +110,14 @@ var BlinkScheduler = class {
     return { weight: this.weightAt(this.nowMs), trigger, triggerAt };
   }
   /** Turn the scheduler on or off. Disabling stops it at once (no blink). */
-  setEnabled(enabled) {
+  setEnabled(enabled, options = {}) {
     const next = enabled === true;
     if (next === this.enabled) return;
     this.enabled = next;
     this.activeStartMs = null;
     this.secondOfDouble = false;
     if (next) {
-      this.nextBlinkAtMs = this.nowMs + this.sampleInterval();
+      this.nextBlinkAtMs = this.nowMs + (options.freshFirstDelay === true ? this.sampleFirstDelay() : this.sampleInterval());
     } else {
       this.nextBlinkAtMs = null;
     }
@@ -111,15 +137,15 @@ var BlinkScheduler = class {
   weightAt(timeMs) {
     if (this.activeStartMs === null) return 0;
     const elapsed = timeMs - this.activeStartMs;
-    if (elapsed >= BLINK_DURATION_MS) {
+    if (elapsed >= this.durationMs) {
       this.activeStartMs = null;
       return 0;
     }
     if (elapsed < 0) return 0;
-    if (elapsed < BLINK_CLOSE_MS) return elapsed / BLINK_CLOSE_MS;
-    if (elapsed < BLINK_CLOSE_MS + BLINK_HOLD_MS) return 1;
-    const open = elapsed - (BLINK_CLOSE_MS + BLINK_HOLD_MS);
-    return Math.max(0, 1 - open / BLINK_OPEN_MS);
+    if (this.closeMs > 0 && elapsed < this.closeMs) return elapsed / this.closeMs;
+    if (elapsed < this.closeMs + this.holdMs) return 1;
+    const open = elapsed - (this.closeMs + this.holdMs);
+    return Math.max(0, 1 - open / this.openMs);
   }
   random01() {
     let sample = 0;
@@ -134,10 +160,10 @@ var BlinkScheduler = class {
     return sample;
   }
   sampleFirstDelay() {
-    return BLINK_FIRST_MIN_MS + this.random01() * (BLINK_FIRST_MAX_MS - BLINK_FIRST_MIN_MS);
+    return this.firstMinMs + this.random01() * (this.firstMaxMs - this.firstMinMs);
   }
   sampleInterval() {
-    return BLINK_INTERVAL_MIN_MS + this.random01() * (BLINK_INTERVAL_MAX_MS - BLINK_INTERVAL_MIN_MS);
+    return this.intervalMinMs + this.random01() * (this.intervalMaxMs - this.intervalMinMs);
   }
   sampleDoubleGap() {
     return BLINK_DOUBLE_GAP_MIN_MS + this.random01() * (BLINK_DOUBLE_GAP_MAX_MS - BLINK_DOUBLE_GAP_MIN_MS);

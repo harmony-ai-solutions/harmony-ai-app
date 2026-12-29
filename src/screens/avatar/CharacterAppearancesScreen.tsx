@@ -803,6 +803,14 @@ export const CharacterAppearancesScreen: React.FC = () => {
   const [saveErrors, setSaveErrors] = useState<AppearanceIssue[]>([]);
   const [menuId, setMenuId] = useState<string | null>(null);
   const [entityId, setEntityId] = useState<string | null>(null);
+  /**
+   * The built-in style the preview stage reports for the current model (stage
+   * 0.12.1, D309), read from the preview handle only — never the chat stage.
+   * `null` keeps Soft as the sheet's fallback.
+   */
+  const previewBuiltInStyle = useAvatarStageStore(() =>
+    entityId ? avatarStageActions.previewBuiltInStyleFor(entityId) : null,
+  );
   const [renderSheetOpen, setRenderSheetOpen] = useState(false);
   const [previewView, setPreviewView] = useState<'face' | 'body'>('body');
   const [activeRenderDocument, setActiveRenderDocument] =
@@ -2119,6 +2127,7 @@ export const CharacterAppearancesScreen: React.FC = () => {
             visible={renderSheetOpen}
             authored={activeAuthoredRender}
             overrides={activeRenderOverrides}
+            builtInStyle={previewBuiltInStyle}
             onChange={next => {
               avatarStageActions.setRenderOverrides(
                 entityId,
