@@ -31,6 +31,7 @@ import {
   normalizeAppearanceUpdatePayload,
   normalizeExpressionPayload,
   parseAvatarEngineEvent,
+  poseProbeStagePayload,
   toStageEvent,
 } from '../avatarStageEvents';
 
@@ -105,6 +106,67 @@ describe('payload normalization', () => {
     expect(normalizeExpressionPayload({ foo: 'bar' })).toBeNull();
     expect(normalizeExpressionPayload(null)).toBeNull();
     expect(normalizeExpressionPayload([])).toBeNull();
+  });
+
+  it('keeps a valid pose_probe and drops non-object probes without touching the rest', () => {
+    expect(
+      normalizeExpressionPayload({
+        emotional_state: 'calm',
+        facial_expression: 'smile',
+        expression_key: 'neutral',
+        pose_probe: { head_yaw: 35, hips_yaw: -20 },
+      })?.pose_probe,
+    ).toEqual({ head_yaw: 35, hips_yaw: -20 });
+
+    expect(
+      normalizeExpressionPayload({
+        emotional_state: 'calm',
+        facial_expression: 'smile',
+        pose_probe: {},
+      })?.pose_probe,
+    ).toEqual({});
+
+    for (const bad of ['nope', null, [], 7]) {
+      const payload = normalizeExpressionPayload({
+        emotional_state: 'calm',
+        facial_expression: 'smile',
+        expression_key: 'neutral',
+        pose_probe: bad,
+      });
+      expect(payload).not.toBeNull();
+      expect(payload).not.toHaveProperty('pose_probe');
+      expect(payload?.expression_key).toBe('neutral');
+    }
+  });
+
+  it('drops a non-number pose_probe axis and keeps its valid siblings', () => {
+    expect(
+      normalizeExpressionPayload({
+        emotional_state: 'calm',
+        facial_expression: 'smile',
+        pose_probe: {
+          head_yaw: '35',
+          head_pitch: 12,
+          head_roll: Number.NaN,
+          hips_yaw: Number.POSITIVE_INFINITY,
+        },
+      })?.pose_probe,
+    ).toEqual({ head_pitch: 12 });
+  });
+
+  it('maps the probe to the stage camelCase axes with absent axes as 0', () => {
+    expect(poseProbeStagePayload({ head_yaw: 35, hips_yaw: -20 })).toEqual({
+      headYaw: 35,
+      headPitch: 0,
+      headRoll: 0,
+      hipsYaw: -20,
+    });
+    expect(poseProbeStagePayload({})).toEqual({
+      headYaw: 0,
+      headPitch: 0,
+      headRoll: 0,
+      hipsYaw: 0,
+    });
   });
 
   it('requires both appearance identity fields and keeps a preview', () => {

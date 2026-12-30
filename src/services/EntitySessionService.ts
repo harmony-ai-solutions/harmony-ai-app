@@ -28,6 +28,7 @@ import {
   APP_AVATAR_PLUGIN_ID,
   buildRegisterPayloads,
   parseAvatarEngineEvent,
+  poseProbeStagePayload,
 } from './avatar/avatarStageEvents';
 import { getEntityAvatarState } from './avatar/avatarService';
 import type { AvatarStateSnapshot } from '@soulbitsai/avatar-stage';
@@ -2460,6 +2461,15 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
       case 'expression':
         avatarStageActions.setEntityExpression(targetEntityId, plan.payload);
         avatarStageActions.dispatchStageEvent(targetEntityId, plan.stageEvent);
+        // The motion probe (engine dev route, stage 0.14.0) is a stage-local
+        // action forwarded to the chat stage only (never the preview handle);
+        // without the field the stage's probe is left untouched.
+        if (plan.payload.pose_probe) {
+          avatarStageActions.dispatchStageEvent(targetEntityId, {
+            type: 'setPoseProbe',
+            payload: poseProbeStagePayload(plan.payload.pose_probe),
+          });
+        }
         break;
 
       case 'appearance': {

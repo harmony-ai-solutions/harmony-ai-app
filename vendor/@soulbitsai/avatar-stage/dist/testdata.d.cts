@@ -1,5 +1,5 @@
-import { b as CapabilityFlag, d as CapabilityFlagPhase, l as StageMode, p as StageModeResolutionReason, e as ModeSwitcherContext, q as StageTransitionAction } from './modes-CAL5HYfX.cjs';
-import './reducer-D04dFm2o.cjs';
+import { b as CapabilityFlag, d as CapabilityFlagPhase, l as StageMode, p as StageModeResolutionReason, e as ModeSwitcherContext, q as StageTransitionAction } from './modes-BONm2HUH.cjs';
+import './reducer-BK5Omrya.cjs';
 
 /**
  * Shared conformance data for the mode contract (`docs/mode-contract.md`).

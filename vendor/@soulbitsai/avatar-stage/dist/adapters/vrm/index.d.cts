@@ -1,6 +1,6 @@
-import { c as StageMountTarget, A as AppearanceManifest, S as StageAdapter, b as AdapterCreateOptions, e as TextureImageInfo, f as StageHostEvent, a as AppearanceDocument, T as TransitionOptions, g as TextureQuality, h as TextureQualityReason, R as RegisterAdapterOptions } from '../../adapter-uE_Pcyly.cjs';
-export { D as DuplicateAdapterError } from '../../adapter-uE_Pcyly.cjs';
-import { g as ViewPreset, R as ResolvedRenderSettings, h as RenderSettings, V as Viseme, A as AvatarStageState, S as SetBlinkPayload, b as SetRenderPayload, i as RenderStyle, c as ViewTarget, d as ViewApplyOptions, e as ViewApplyResult, j as SetGarmentsPayload } from '../../reducer-D04dFm2o.cjs';
+import { c as StageMountTarget, A as AppearanceManifest, S as StageAdapter, b as AdapterCreateOptions, e as TextureImageInfo, f as StageHostEvent, a as AppearanceDocument, T as TransitionOptions, g as TextureQuality, h as TextureQualityReason, R as RegisterAdapterOptions } from '../../adapter-ao3w8PIC.cjs';
+export { D as DuplicateAdapterError } from '../../adapter-ao3w8PIC.cjs';
+import { g as ViewPreset, R as ResolvedRenderSettings, h as RenderSettings, P as PoseProbeAngles, i as SetPoseProbePayload, V as Viseme, A as AvatarStageState, S as SetBlinkPayload, b as SetRenderPayload, j as RenderStyle, c as ViewTarget, d as ViewApplyOptions, e as ViewApplyResult, k as SetGarmentsPayload } from '../../reducer-BK5Omrya.cjs';
 import * as THREE from 'three';
 
 /**
@@ -96,8 +96,8 @@ declare const VRM_MATERIAL_RULES: Readonly<Record<VrmMaterialKind, VrmMaterialKi
 /** Scale used to derive a Toon outline colour from a part's colour. */
 declare const TOON_OUTLINE_DERIVE_SCALE = 0.04;
 /**
- * Classify one material by its material name and node name (the Anime card
- * naming rules observed in the Draconia VRMs and garment GLBs).
+ * Classify one material by its material name and node name (plain English
+ * words; a model's exporter names its materials and nodes in this vocabulary).
  */
 declare function classifyVrmMaterial(materialName?: string | null, nodeName?: string | null): VrmMaterialKind;
 type MToonMaterialConstructor = new (parameters?: Record<string, unknown>) => THREE.Material & Record<string, unknown>;
@@ -350,11 +350,25 @@ interface VrmExpressionManagerLike {
     getExpression?(name: string): unknown;
     setValue?(name: string, weight: number): void;
 }
+/**
+ * Minimal three-vrm spring bone manager surface (0.13.0, 7-5). The adapter
+ * drives the springs through `vrm.update` and calls `reset()` on a pose jump
+ * (a stance change, a mount, the explicit reset call). `update` and
+ * `setInitState` are named so test fakes match the real manager; the adapter
+ * never calls them directly.
+ */
+interface VrmSpringBoneManagerLike {
+    update?(deltaSeconds: number): void;
+    reset?(): void;
+    setInitState?(): void;
+}
 /** Minimal three-vrm `VRM` surface (the parts this adapter touches). */
 interface VrmLike {
     scene?: VrmNodeLike;
     humanoid?: VrmHumanoidLike | null;
     expressionManager?: VrmExpressionManagerLike | null;
+    /** Present when the file carries `VRMC_springBone`; absent otherwise. */
+    springBoneManager?: VrmSpringBoneManagerLike | null;
     update?(deltaSeconds: number): void;
     dispose?(): void;
 }
@@ -847,7 +861,11 @@ interface VrmMotionDiagnostics {
     expression: string;
     /** The model has a `blink` expression and is being blinked. */
     blink: boolean;
+    /** Applied pose probe in degrees (0.14.0; all 0 when unset). */
+    poseProbe: PoseProbeAngles;
 }
+/** Pose-probe smoothing time constant in ms (0.14.0). */
+declare const POSE_PROBE_TIME_CONSTANT_MS = 120;
 /** The five VRM 1.0 emotion presets this channel may write. */
 declare const VRM_EMOTION_PRESETS: readonly ["happy", "angry", "sad", "relaxed", "surprised"];
 /**
@@ -920,6 +938,9 @@ declare class VrmMotionRig {
     private blinkHostEnabled;
     private expressionBlinkNone;
     private expressionClosedEyes;
+    /** Pose probe (0.14.0): target and smoothed applied angles in degrees. */
+    private poseProbeTarget;
+    private poseProbeApplied;
     constructor(vrm: VrmLike | null | undefined, options?: VrmMotionOptions);
     /**
      * Advance the rig by `dtMs`: write the rest + idle pose to the normalized
@@ -946,6 +967,15 @@ declare class VrmMotionRig {
     setSpeakingActive(active: boolean): void;
     /** Alias for `setSpeakingActive`. */
     setSpeakingWindow(active: boolean): void;
+    /**
+     * Set the pose probe target (0.14.0): additive head and hips rotations in
+     * degrees. Absent or `null` fields resolve to 0; values clamp to the head
+     * ±60° / hips ±45° limits; an empty action clears to zero at once. The
+     * applied angles approach the target in `update()` (120 ms time constant).
+     */
+    setPoseProbe(action: SetPoseProbePayload | null | undefined): void;
+    /** The applied pose probe in degrees (0.14.0; all 0 when unset). */
+    getPoseProbe(): PoseProbeAngles;
     /**
      * Expression (pose) channel: blend toward `key` within `crossfadeMs`
      * (`<= 0` snaps), at the engine `intensity` (0..1, default 1). A manifest
@@ -1037,6 +1067,12 @@ declare class VrmMotionRig {
  * no three.js are needed in CI.
  */
 
+/**
+ * Longest delta (seconds) handed to `vrm.update` in one frame (0.13.0, 7-5).
+ * A stall, a hidden tab or a slow frame advances the spring bones by at most
+ * 50 ms; the motion rig still receives the frame's real delta.
+ */
+declare const VRM_MAX_SPRING_STEP_SECONDS = 0.05;
 /** Error codes `VrmAdapter` raises. */
 type VrmAdapterErrorCode = "unsupported_document" | "missing_source" | "model_load_failed" | "garment_load_failed" | "mount_failed" | "texture_memory_exhausted" | "destroyed";
 /** Typed adapter error (the stage surfaces `loadAppearance`/`mount` failures). */
@@ -1123,8 +1159,10 @@ interface VrmAdapterDiagnostics {
     modelLoads: number;
     /** Structured manifest issues of the last load. */
     issues: VrmManifestIssue[];
-    /** Motion rig diagnostics (rest pose, active expression, blink). */
+    /** Motion rig diagnostics (rest pose, active expression, blink, pose probe). */
     motion: VrmMotionDiagnostics;
+    /** Applied pose probe in degrees (0.14.0; all 0 when unset). */
+    poseProbe: PoseProbeAngles;
     /** Current resolved render settings (0.7.0; built-in style follows the model since 0.12.1). */
     render: ResolvedRenderSettings;
     /**
@@ -1165,6 +1203,8 @@ declare class VrmAdapter implements StageAdapter {
     private viewRequest;
     private session;
     private viewport;
+    /** Last stance applied to the session (0.13.0): a change resets the springs. */
+    private lastStance;
     private mounted;
     private destroyed;
     private status;
@@ -1189,6 +1229,16 @@ declare class VrmAdapter implements StageAdapter {
     /** Pose channel: blend the rig toward the state's expression key and intensity. */
     transition(state: AvatarStageState, options: TransitionOptions): void;
     /**
+     * Return the model's spring bones to their rest state (0.13.0, 7-5). A
+     * no-op when the model carries no spring bone manager or the seam has no
+     * `reset`; the explicit hook a teleport will call later.
+     */
+    resetSpringBones(): void;
+    /** Record the applied stance; true when it changed since the last frame. */
+    private syncStance;
+    /** Call the spring manager's reset through the seam; no-op when absent. */
+    private resetSpringManager;
+    /**
      * Blink switch (0.6.0): turns the shared blink scheduler on or off. Off stops
      * the scheduler at once and leaves the face as it is (no blink weight).
      * Expression, visemes, stance and idle are untouched.
@@ -1201,6 +1251,15 @@ declare class VrmAdapter implements StageAdapter {
      * receive the style immediately.
      */
     setRender(action: SetRenderPayload): void;
+    /**
+     * The pose probe (0.14.0, a test aid for the emulator run): additive head and
+     * hips rotations in degrees, smoothed by the motion rig. A new look creates
+     * a new session whose rig starts at zero. Invalid fields are dropped with a
+     * warning; the rest applies.
+     */
+    setPoseProbe(action: SetPoseProbePayload): void;
+    /** The applied pose probe in degrees (0.14.0; all 0 before a model loads). */
+    getPoseProbe(): PoseProbeAngles;
     /**
      * The effective built-in style of the loaded model (0.12.1, D309): `"anime"`
      * when the appearance has at least one toon material, else `"pbr"`.
@@ -1366,8 +1425,15 @@ interface ArmatureComparison {
 declare function compareArmatures(body: ArmatureSignature, garment: ArmatureSignature): ArmatureComparison;
 /** Visit `root` and every descendant (three's `traverse` when present, else `children`). */
 declare function walkNodes(root: VrmNodeLike, visit: (node: VrmNodeLike) => void): void;
-/** The first skeleton found on `root` (a skinned mesh's skeleton), or null. */
-declare function findSkeleton(root: VrmNodeLike): VrmSkeletonLike | null;
+/** Every distinct non-empty skeleton found on `root`, in walk order (0.13.0). */
+declare function findSkeletons(root: VrmNodeLike): VrmSkeletonLike[];
+/**
+ * The first skeleton found on `root` (a skinned mesh's skeleton), or null.
+ * Given a bone name (0.13.0), the first skeleton under `root` that owns a
+ * bone of that name — whichever of the body's skeletons it is — or null when
+ * none owns it.
+ */
+declare function findSkeleton(root: VrmNodeLike, boneName?: string): VrmSkeletonLike | null;
 /** Result of applying a visibility list. */
 interface VisibilityResult {
     /** Names that matched at least one node (deduplicated, in request order). */
@@ -1414,14 +1480,17 @@ interface GarmentAttachResult {
 }
 /**
  * Attach a garment to the body: re-bind every skinned mesh to the body's
- * skeleton and add the garment root under the body root.
+ * skeleton(s) and add the garment root under the body root.
  *
  * The garment skeleton's `bones` array is replaced, in the garment's own joint
  * order, with the body's bones of the same name — the skin indices keep their
- * meaning and the garment follows the body's animation. A garment bone with no
- * same-named body bone is kept as-is (the armature comparison already warned).
+ * meaning and the garment follows the body's animation. `bodySkeleton` is one
+ * skeleton or every skeleton of the body (0.13.0): bones are looked up by name
+ * across all of them, so a bone owned by a second body skeleton is still the
+ * body's own bone. A garment bone with no same-named body bone is kept as-is
+ * (the armature comparison already warned).
  */
-declare function attachGarment(bodyRoot: VrmNodeLike, garmentRoot: VrmNodeLike, bodySkeleton: VrmSkeletonLike | null): GarmentAttachResult;
+declare function attachGarment(bodyRoot: VrmNodeLike, garmentRoot: VrmNodeLike, bodySkeleton: VrmSkeletonLike | readonly VrmSkeletonLike[] | null): GarmentAttachResult;
 /** Detach a garment root from the body root (used when a garment is removed). */
 declare function detachGarment(bodyRoot: VrmNodeLike, garmentRoot: VrmNodeLike): boolean;
 
@@ -1483,9 +1552,10 @@ interface VrmFaceGradeOptions {
     speaking?: boolean;
 }
 /**
- * Classify a morph name into the eyes or brows group (mouth weights are
- * authored in the explicit `mouth` group). Morph names the model uses here are
- * prefixed `Eye …` / `Eyebrow …`; other names fall back to the caller's group.
+ * Classify a morph name into the eyes or brows group. A shape used by a face
+ * block is named `eyes_…`, `brows_…` or `mouth_…`: the name gives the group,
+ * and the manifest's explicit `mouth` and `brows` keys are the first word on a
+ * group. Other names fall back to the caller's group.
  */
 declare function classifyFaceMorph(name: string, fallback?: Exclude<VrmFaceGroup, "mouth">): VrmFaceGroup;
 /**
@@ -1581,4 +1651,4 @@ declare class VrmFaceChannel {
     hasClosedEyes(): boolean;
 }
 
-export { ARMATURE_HEIGHT_TOLERANCE_M, ARMATURE_SCALE_TOLERANCE, type ArmatureComparison, type ArmatureSignature, type DirectionalShadowCameraFit, type GarmentAttachResult, type GltfTextureParserLike, type HidesResult, type LoadedVrmModel, type MToonMaterialConstructor, OUTLINE_PIXELS_PER_WIDTH, type OutfitState, type ParseVrmManifestOptions, type ParsedVrmAppearance, TEXTURE_CAP_PLUGIN_NAME, TOON_OUTLINE_DERIVE_SCALE, type TextureCapPluginOptions, VRM_EMOTION_ALIASES, VRM_EMOTION_PRESETS, VRM_IDLE_MOTION, VRM_MATERIAL_RULES, VRM_REST_POSE, VRM_SHADOW_BIAS, VRM_SHADOW_MAP_SIZE, VRM_SHADOW_NORMAL_BIAS, VRM_VARIANT, type VisibilityResult, VrmAdapter, type VrmAdapterDiagnostics, VrmAdapterError, type VrmAdapterErrorCode, type VrmAdapterOptions, type VrmAdapterStatus, type VrmBlinkSpec, type VrmBoneLike, type VrmBoneNodeLike, type VrmBytesFetch, type VrmExpressionManagerLike, type VrmExpressionSpec, VrmFaceChannel, type VrmFaceExpressionOptions, type VrmFaceGradeOptions, type VrmFaceGroup, type VrmFaceGroupWeights, type VrmGradeSpec, type VrmHeadSpec, type VrmHumanoidLike, type VrmIdleMotionEntry, type VrmLike, type VrmLog, type VrmManifest, type VrmManifestIssue, type VrmManifestIssueCode, type VrmMaterialKind, type VrmMaterialKindRule, type VrmMaterialLike, type VrmModelFormat, type VrmModelInspector, type VrmModelLoadOptions, type VrmModelLoader, type VrmModelSource, type VrmMotionDiagnostics, type VrmMotionOptions, VrmMotionRig, type VrmNodeLike, VrmOutlineManager, VrmRenderApplier, type VrmRenderApplierOptions, type VrmRestPoseEntry, type VrmRotationAxis, VrmRuntimeLoadError, type VrmSkeletonLike, type VrmTextureQualityDiagnostics, type VrmTextureSize, type VrmViewport, type VrmViewportFactory, type VrmVisemeSpec, applyHides, applyOutfitState, attachGarment, blendGradeWeights, buildPbrParameters, buildToonParameters, classifyFaceMorph, classifyVrmMaterial, collectVrmTextures, compareArmatures, createHullMesh, createTextureCapPlugin, createVrmAdapter, defaultVrmModelLoader, defaultVrmViewportFactory, detachGarment, findSkeleton, fitDirectionalShadowCamera, fitsBodyArmature, loadVrmModel, modelHasToonMaterials, outlinePixelWidth, parseArmatureSignature, parseVrmAppearance, parseVrmAppearanceManifest, parseVrmManifest, registerVrmAdapter, setGarmentVisible, toonToonyFactor, vrmAppearanceRefusal, walkNodes };
+export { ARMATURE_HEIGHT_TOLERANCE_M, ARMATURE_SCALE_TOLERANCE, type ArmatureComparison, type ArmatureSignature, type DirectionalShadowCameraFit, type GarmentAttachResult, type GltfTextureParserLike, type HidesResult, type LoadedVrmModel, type MToonMaterialConstructor, OUTLINE_PIXELS_PER_WIDTH, type OutfitState, POSE_PROBE_TIME_CONSTANT_MS, type ParseVrmManifestOptions, type ParsedVrmAppearance, TEXTURE_CAP_PLUGIN_NAME, TOON_OUTLINE_DERIVE_SCALE, type TextureCapPluginOptions, VRM_EMOTION_ALIASES, VRM_EMOTION_PRESETS, VRM_IDLE_MOTION, VRM_MATERIAL_RULES, VRM_MAX_SPRING_STEP_SECONDS, VRM_REST_POSE, VRM_SHADOW_BIAS, VRM_SHADOW_MAP_SIZE, VRM_SHADOW_NORMAL_BIAS, VRM_VARIANT, type VisibilityResult, VrmAdapter, type VrmAdapterDiagnostics, VrmAdapterError, type VrmAdapterErrorCode, type VrmAdapterOptions, type VrmAdapterStatus, type VrmBlinkSpec, type VrmBoneLike, type VrmBoneNodeLike, type VrmBytesFetch, type VrmExpressionManagerLike, type VrmExpressionSpec, VrmFaceChannel, type VrmFaceExpressionOptions, type VrmFaceGradeOptions, type VrmFaceGroup, type VrmFaceGroupWeights, type VrmGradeSpec, type VrmHeadSpec, type VrmHumanoidLike, type VrmIdleMotionEntry, type VrmLike, type VrmLog, type VrmManifest, type VrmManifestIssue, type VrmManifestIssueCode, type VrmMaterialKind, type VrmMaterialKindRule, type VrmMaterialLike, type VrmModelFormat, type VrmModelInspector, type VrmModelLoadOptions, type VrmModelLoader, type VrmModelSource, type VrmMotionDiagnostics, type VrmMotionOptions, VrmMotionRig, type VrmNodeLike, VrmOutlineManager, VrmRenderApplier, type VrmRenderApplierOptions, type VrmRestPoseEntry, type VrmRotationAxis, VrmRuntimeLoadError, type VrmSkeletonLike, type VrmSpringBoneManagerLike, type VrmTextureQualityDiagnostics, type VrmTextureSize, type VrmViewport, type VrmViewportFactory, type VrmVisemeSpec, applyHides, applyOutfitState, attachGarment, blendGradeWeights, buildPbrParameters, buildToonParameters, classifyFaceMorph, classifyVrmMaterial, collectVrmTextures, compareArmatures, createHullMesh, createTextureCapPlugin, createVrmAdapter, defaultVrmModelLoader, defaultVrmViewportFactory, detachGarment, findSkeleton, findSkeletons, fitDirectionalShadowCamera, fitsBodyArmature, loadVrmModel, modelHasToonMaterials, outlinePixelWidth, parseArmatureSignature, parseVrmAppearance, parseVrmAppearanceManifest, parseVrmManifest, registerVrmAdapter, setGarmentVisible, toonToonyFactor, vrmAppearanceRefusal, walkNodes };

@@ -216,6 +216,124 @@ describe('AI_EXPRESSION_UPDATE', () => {
     expect(typeof handle.dispatched[0].t).toBe('number');
   });
 
+  it('forwards pose_probe to setPoseProbe on the chat stage only, absent axes as 0', async () => {
+    const { svc, charConn } = await startStartedSession();
+    const handle = fakeHandle();
+    const previewHandle = fakeHandle();
+    avatarStageActions.registerStageHandle('claire', handle);
+    avatarStageActions.registerStageHandle('claire', previewHandle, 'preview');
+
+    await (svc as any).handleEntityEvent(
+      'claire',
+      {
+        event_id: 'evt-expr-probe',
+        event_type: 'AI_EXPRESSION_UPDATE',
+        status: 'NEW',
+        payload: {
+          entity_id: 'claire',
+          emotional_state: 'happy',
+          facial_expression: 'soft_smile',
+          expression_key: 'joy',
+          pose_probe: { head_yaw: 35, head_pitch: -20, hips_yaw: 20 },
+        },
+      },
+      charConn,
+    );
+
+    expect(handle.dispatched).toHaveLength(2);
+    expect(handle.dispatched[0].type).toBe('AI_EXPRESSION_UPDATE');
+    expect(handle.dispatched[1]).toMatchObject({
+      type: 'setPoseProbe',
+      payload: { headYaw: 35, headPitch: -20, headRoll: 0, hipsYaw: 20 },
+    });
+    expect(previewHandle.dispatched).toHaveLength(0);
+    expect(avatarStageActions.currentExpressionFor('claire')).toMatchObject({
+      pose_probe: { head_yaw: 35, head_pitch: -20, hips_yaw: 20 },
+    });
+  });
+
+  it('forwards an empty pose_probe as a zeroed probe', async () => {
+    const { svc, charConn } = await startStartedSession();
+    const handle = fakeHandle();
+    avatarStageActions.registerStageHandle('claire', handle);
+
+    await (svc as any).handleEntityEvent(
+      'claire',
+      {
+        event_id: 'evt-expr-probe-zero',
+        event_type: 'AI_EXPRESSION_UPDATE',
+        status: 'NEW',
+        payload: {
+          entity_id: 'claire',
+          emotional_state: 'calm',
+          facial_expression: 'smile',
+          pose_probe: {},
+        },
+      },
+      charConn,
+    );
+
+    expect(handle.dispatched).toHaveLength(2);
+    expect(handle.dispatched[1]).toMatchObject({
+      type: 'setPoseProbe',
+      payload: { headYaw: 0, headPitch: 0, headRoll: 0, hipsYaw: 0 },
+    });
+  });
+
+  it('leaves the stage probe untouched without pose_probe', async () => {
+    const { svc, charConn } = await startStartedSession();
+    const handle = fakeHandle();
+    avatarStageActions.registerStageHandle('claire', handle);
+
+    await (svc as any).handleEntityEvent(
+      'claire',
+      {
+        event_id: 'evt-expr-no-probe',
+        event_type: 'AI_EXPRESSION_UPDATE',
+        status: 'NEW',
+        payload: {
+          entity_id: 'claire',
+          emotional_state: 'calm',
+          facial_expression: 'smile',
+          expression_key: 'neutral',
+        },
+      },
+      charConn,
+    );
+
+    expect(handle.dispatched).toHaveLength(1);
+    expect(handle.dispatched[0].type).toBe('AI_EXPRESSION_UPDATE');
+    expect(handle.dispatched.some(event => event.type === 'setPoseProbe')).toBe(false);
+  });
+
+  it('drops a non-number probe axis and keeps the valid siblings', async () => {
+    const { svc, charConn } = await startStartedSession();
+    const handle = fakeHandle();
+    avatarStageActions.registerStageHandle('claire', handle);
+
+    await (svc as any).handleEntityEvent(
+      'claire',
+      {
+        event_id: 'evt-expr-probe-bad-axis',
+        event_type: 'AI_EXPRESSION_UPDATE',
+        status: 'NEW',
+        payload: {
+          entity_id: 'claire',
+          emotional_state: 'calm',
+          facial_expression: 'smile',
+          pose_probe: { head_yaw: '35', head_pitch: 15, hips_yaw: null },
+        },
+      },
+      charConn,
+    );
+
+    expect(handle.dispatched).toHaveLength(2);
+    expect(handle.dispatched[1]).toMatchObject({
+      type: 'setPoseProbe',
+      payload: { headYaw: 0, headPitch: 15, headRoll: 0, hipsYaw: 0 },
+    });
+  });
+
   it('a malformed payload is dropped without dispatching or throwing', async () => {
     const { svc, charConn } = await startStartedSession();
     const handle = fakeHandle();

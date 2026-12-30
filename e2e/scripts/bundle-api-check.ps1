@@ -26,7 +26,10 @@
 #     under garments_off of the appearance manifest and removes it from
 #     garments; an id that is not a garment of the outfit answers 422
 #     unknown_garment; a non-empty list on a non-form-B appearance answers 422
-#     no_garments; an empty list switches everything on again.
+#     no_garments; an empty list switches everything on again;
+#   * the development stage input route's pose_probe (stage 0.14.0): an
+#     out-of-range axis answers 200 with a warning naming its clamp, and a
+#     wrong-typed axis answers 400 invalid body.
 #
 # The two broken bundles are crafted from copies of the supplied valid bundle in
 # a temporary folder. Pass -WorkDir to keep the exports and crafted bundles.
@@ -353,6 +356,22 @@ try {
     $afterBroken = Get-AvatarState -Tag 'after-broken'
     Check $afterBroken.Ok 'lists sets and library after the broken bundles' $afterBroken.Signature
     Check ($afterBroken.Signature -eq $beforeBroken.Signature) 'broken bundles installed nothing (sets and library unchanged)' "before=$($beforeBroken.Signature) after=$($afterBroken.Signature)"
+
+    # ── pose_probe validation (stage 0.14.0 dev route) ─────────────────────
+    $poseRange = Invoke-ApiJson -Method POST -Path '/api/development/avatar/stage-input' `
+        -Json '{"entity_id":"api-check-pose-probe","expression_key":"neutral","pose_probe":{"head_yaw":90,"hips_yaw":-80}}' `
+        -Name 'stage-input-pose-probe-range'
+    Check ($poseRange.Status -eq 200) 'pose_probe out-of-range axis answers 200' "status=$($poseRange.Status) body=$($poseRange.Body)"
+    $poseRangeWarnings = if ($poseRange.Json -and $poseRange.Json.warnings) { (@($poseRange.Json.warnings) -join "`n") } else { '' }
+    $poseRangeClamped = ($poseRangeWarnings -match 'pose_probe\.head_yaw 90 outside \[-60, 60\][^\r\n]*clamped to 60') -and
+        ($poseRangeWarnings -match 'pose_probe\.hips_yaw -80 outside \[-45, 45\][^\r\n]*clamped to -45')
+    Check $poseRangeClamped 'pose_probe out-of-range warning names the head and hips clamps' "warnings=$poseRangeWarnings"
+    $poseBadType = Invoke-ApiJson -Method POST -Path '/api/development/avatar/stage-input' `
+        -Json '{"entity_id":"api-check-pose-probe","expression_key":"neutral","pose_probe":{"head_yaw":"left"}}' `
+        -Name 'stage-input-pose-probe-badtype'
+    Check ($poseBadType.Status -eq 400) 'pose_probe wrong type answers 400' "status=$($poseBadType.Status) body=$($poseBadType.Body)"
+    $poseBadTypeBody = if ($poseBadType.Json -and $poseBadType.Json.error) { [string]$poseBadType.Json.error } else { [string]$poseBadType.Body }
+    Check ($poseBadTypeBody -match 'invalid body') 'pose_probe wrong type reports invalid body' "body=$($poseBadType.Body)"
 
     # ── form B garment switches (phase 8-1) ────────────────────────────────
     $profileId = if ($install.Json -and $install.Json.character_card) { [string]$install.Json.character_card.profile_id } else { '' }

@@ -1,9 +1,9 @@
 export { COMPOUND_KEY_SPLIT, PLUGIN_KEY_PREFIX, bareKeyOf, matchAvailableKey, parsePluginKey, pluginNamespacedKey, splitCompoundKey } from './chunk-3JTCZWOB.js';
 export { DEFAULT_TEXTURE_QUALITY, STAGE_HOST_EVENT_TYPE, TEXTURE_BUDGET_BYTES_PER_GIB, TEXTURE_BUDGET_DEFAULT_BYTES, TEXTURE_BUDGET_MAX_BYTES, TEXTURE_BUDGET_MIN_BYTES, TEXTURE_MIB, TEXTURE_QUALITY_CAPS, TEXTURE_QUALITY_CAP_STEPS, TEXTURE_QUALITY_FLOOR_CAP, TEXTURE_QUALITY_VALUES, buildTextureQualityNotice, cappedTextureSize, countShrunkTextures, deviceTextureBudgetBytes, estimateTextureBytes, imageDimensions, isGraphicsMemoryError, isTextureQuality, nextTextureCap, parseGlbTextureImages, parseTextureBudgetBytes, parseTextureQuality, planTextureQuality, pngDimensions, resolveTextureBudgetBytes, textureErrorText, textureMemoryBytes } from './chunk-P2LAYIJD.js';
-import { STAGE_LOCAL_EVENT_TYPE, parseSetRenderPayload, parseSetBlinkPayload, parseSetGarmentsPayload, normalizeViseme, parseAppearanceDocument, documentLookId, isViseme, BRIDGE_ENVELOPE_VERSION, STAGE_EVENT_TYPES, documentRenderRefusal, documentLook } from './chunk-OHOVVDFK.js';
-export { BLINK_CLOSE_MS, BLINK_DOUBLE_GAP_MAX_MS, BLINK_DOUBLE_GAP_MIN_MS, BLINK_DOUBLE_PROBABILITY, BLINK_DURATION_MS, BLINK_FIRST_MAX_MS, BLINK_FIRST_MIN_MS, BLINK_HOLD_MS, BLINK_INTERVAL_MAX_MS, BLINK_INTERVAL_MIN_MS, BLINK_OPEN_MS, BRIDGE_ENVELOPE_VERSION, BlinkScheduler, CANONICAL_VISEMES, DEFAULT_RENDER_SETTINGS, ENGINE_EVENT_TYPE, FRONT_RIGHT_LIGHT_POSITION, LIGHT_DIRECTION_ANGLES_DEG, LIGHT_ELEVATION_DEG, LIGHT_HEIGHT_MAX_DEG, LIGHT_HEIGHT_MIN_DEG, LIGHT_RADIUS, RENDER_DEFAULTS, RENDER_LIGHT_DIRECTIONS, RENDER_OUTLINE_COLOR_MODES, RENDER_OUTLINE_WIDTH_DEFAULTS, RENDER_SHADOW_MODES, RENDER_SHADOW_RADIUS, RENDER_SHADOW_STRENGTHS, RENDER_SHADOW_TYPES, RENDER_SHADOW_TYPE_RULES, RENDER_STYLES, RENDER_STYLE_DEFAULTS, RENDER_TONE_MODES, STAGE_EVENT_TYPES, STAGE_LOCAL_EVENT_TYPE, VISEME_ALIASES, VRM1_FALLBACK_OF_VISEME, VRM1_PRESET_OF_VISEME, VRM1_VISEME_PRESETS, VisemeOrderError, authoredRender, canRenderDocument, compositeVisemesLast, createMouthWriteGuard, documentForm, documentLook, documentLookId, documentRenderRefusal, envelopeFromLevels, envelopeStep, fromEngineEvent, isAppearanceDocument, isResolvedLook, isStageEvent, isStageEventType, isViseme, lightDirectionPosition, mergeRender, normalizeViseme, oppositeLightDirection, parseAppearanceDocument, parseSetBlinkPayload, parseSetGarmentsPayload, parseSetRenderPayload, resolveRenderSettings, rmsAmplitude, toVrm1Preset, validateRenderSettings } from './chunk-OHOVVDFK.js';
-import { VIEW_BODY_NAME, cloneViewPreset, VIEW_DEFAULTS, viewsEqual, VIEW_FACE_NAME, resolveViewTarget, VIEW_SCALE_LIMITS, VIEW_TRANSITION_MS, getAdapterFactory, resolveTransitionMs, resolveViewPresets, pinchView, panViewBy, selectAutoView, startViewTransition, stepViewTransition } from './chunk-BYLNQ677.js';
-export { DuplicateAdapterError, STAGE_VARIANTS, TRANSITION_BUDGETS, TRANSITION_BUDGET_RANGE, VIEW_BODY_NAME, VIEW_DEFAULTS, VIEW_FACE_NAME, VIEW_HOLD_MS, VIEW_SCALE_LIMITS, VIEW_TRANSITION_MS, clampViewPreset, cloneViewPreset, easeInOutCubic, fitContentSize, getAdapterFactory, hasAdapter, lerpViewPreset, listAdapterVariants, panViewBy, parseViewPreset, parseViewPresets, pinchView, registerAdapter, resetAdapterRegistry, resolveTransitionMs, resolveViewPresets, resolveViewTarget, sampleViewTransition, screenToViewPoint, selectAutoView, startViewTransition, stepViewTransition, unregisterAdapter, viewFitKind, viewFrameForAlign, viewPointToScreen, viewPresetsEqual, viewTransitionProgress, viewsEqual } from './chunk-BYLNQ677.js';
+import { STAGE_LOCAL_EVENT_TYPE, parseSetPoseProbePayload, parseSetRenderPayload, parseSetBlinkPayload, parseSetGarmentsPayload, normalizeViseme, parseAppearanceDocument, documentLookId, isViseme, BRIDGE_ENVELOPE_VERSION, STAGE_EVENT_TYPES, documentRenderRefusal, documentLook } from './chunk-RTVRJK6D.js';
+export { BLINK_CLOSE_MS, BLINK_DOUBLE_GAP_MAX_MS, BLINK_DOUBLE_GAP_MIN_MS, BLINK_DOUBLE_PROBABILITY, BLINK_DURATION_MS, BLINK_FIRST_MAX_MS, BLINK_FIRST_MIN_MS, BLINK_HOLD_MS, BLINK_INTERVAL_MAX_MS, BLINK_INTERVAL_MIN_MS, BLINK_OPEN_MS, BRIDGE_ENVELOPE_VERSION, BlinkScheduler, CANONICAL_VISEMES, DEFAULT_RENDER_SETTINGS, ENGINE_EVENT_TYPE, FRONT_RIGHT_LIGHT_POSITION, LIGHT_DIRECTION_ANGLES_DEG, LIGHT_ELEVATION_DEG, LIGHT_HEIGHT_MAX_DEG, LIGHT_HEIGHT_MIN_DEG, LIGHT_RADIUS, POSE_PROBE_LIMITS, RENDER_DEFAULTS, RENDER_LIGHT_DIRECTIONS, RENDER_OUTLINE_COLOR_MODES, RENDER_OUTLINE_WIDTH_DEFAULTS, RENDER_SHADOW_MODES, RENDER_SHADOW_RADIUS, RENDER_SHADOW_STRENGTHS, RENDER_SHADOW_TYPES, RENDER_SHADOW_TYPE_RULES, RENDER_STYLES, RENDER_STYLE_DEFAULTS, RENDER_TONE_MODES, STAGE_EVENT_TYPES, STAGE_LOCAL_EVENT_TYPE, VISEME_ALIASES, VRM1_FALLBACK_OF_VISEME, VRM1_PRESET_OF_VISEME, VRM1_VISEME_PRESETS, VisemeOrderError, authoredRender, canRenderDocument, compositeVisemesLast, createMouthWriteGuard, documentForm, documentLook, documentLookId, documentRenderRefusal, envelopeFromLevels, envelopeStep, fromEngineEvent, isAppearanceDocument, isResolvedLook, isStageEvent, isStageEventType, isViseme, lightDirectionPosition, mergeRender, normalizeViseme, oppositeLightDirection, parseAppearanceDocument, parseSetBlinkPayload, parseSetGarmentsPayload, parseSetPoseProbePayload, parseSetRenderPayload, resolveRenderSettings, rmsAmplitude, toVrm1Preset, validateRenderSettings } from './chunk-RTVRJK6D.js';
+import { VIEW_BODY_NAME, cloneViewPreset, VIEW_DEFAULTS, viewsEqual, VIEW_FACE_NAME, resolveViewTarget, VIEW_SCALE_LIMITS, VIEW_TRANSITION_MS, getAdapterFactory, resolveTransitionMs, resolveViewPresets, pinchView, panViewBy, selectAutoView, startViewTransition, stepViewTransition } from './chunk-I6P3RTOJ.js';
+export { DuplicateAdapterError, STAGE_VARIANTS, TRANSITION_BUDGETS, TRANSITION_BUDGET_RANGE, VIEW_BODY_NAME, VIEW_DEFAULTS, VIEW_FACE_NAME, VIEW_HOLD_MS, VIEW_SCALE_LIMITS, VIEW_TRANSITION_MS, clampViewPreset, cloneViewPreset, easeInOutCubic, fitContentSize, getAdapterFactory, hasAdapter, lerpViewPreset, listAdapterVariants, panViewBy, parseViewPreset, parseViewPresets, pinchView, registerAdapter, resetAdapterRegistry, resolveTransitionMs, resolveViewPresets, resolveViewTarget, sampleViewTransition, screenToViewPoint, selectAutoView, startViewTransition, stepViewTransition, unregisterAdapter, viewFitKind, viewFrameForAlign, viewPointToScreen, viewPresetsEqual, viewTransitionProgress, viewsEqual } from './chunk-I6P3RTOJ.js';
 
 // src/reducer.ts
 var NEUTRAL_EXPRESSION_KEY = "neutral";
@@ -28,7 +28,8 @@ function createInitialState(options = {}) {
     warnings: [],
     vocabulary: options.vocabulary ?? null,
     view: initialViewState(),
-    builtInStyle: null
+    builtInStyle: null,
+    poseProbe: { headYaw: 0, headPitch: 0, headRoll: 0, hipsYaw: 0 }
   };
 }
 function initialViewState() {
@@ -349,6 +350,23 @@ function reduce(state, event) {
         warnings = addWarning(
           warnings,
           "invalid_render",
+          `${issue.path}: ${issue.message}`,
+          at
+        );
+      }
+      return { ...state, warnings, lastEventAt: at };
+    }
+    case STAGE_LOCAL_EVENT_TYPE.SET_POSE_PROBE: {
+      const issues = [];
+      const action = parseSetPoseProbePayload(event.payload, issues);
+      if (!action) {
+        return warn(state, "unhandled_event", "setPoseProbe without a valid payload", at);
+      }
+      let warnings = state.warnings;
+      for (const issue of issues) {
+        warnings = addWarning(
+          warnings,
+          "invalid_pose_probe",
           `${issue.path}: ${issue.message}`,
           at
         );
@@ -1376,6 +1394,24 @@ async function createStage(options) {
     if (reported === state.builtInStyle) return;
     state = { ...state, builtInStyle: reported };
   };
+  const zeroPoseProbe = () => ({
+    headYaw: 0,
+    headPitch: 0,
+    headRoll: 0,
+    hipsYaw: 0
+  });
+  const poseProbeEqual = (a, b) => a.headYaw === b.headYaw && a.headPitch === b.headPitch && a.headRoll === b.headRoll && a.hipsYaw === b.hipsYaw;
+  const syncPoseProbe = () => {
+    let reported = null;
+    try {
+      reported = adapter?.getPoseProbe?.() ?? null;
+    } catch {
+      reported = null;
+    }
+    const next = reported ?? zeroPoseProbe();
+    if (poseProbeEqual(state.poseProbe, next)) return;
+    state = { ...state, poseProbe: next };
+  };
   const applyLoaded = (validated) => {
     manifest = validated.input;
     mountedLookId = validated.lookId;
@@ -1402,6 +1438,7 @@ async function createStage(options) {
       adapter?.setView(cloneViewPreset(state.view.target), { durationMs: 0 });
     }
     syncBuiltInStyle();
+    syncPoseProbe();
   };
   const swapAdapter = async (nextFactory, validated) => {
     const previous = adapter;
@@ -1522,6 +1559,10 @@ async function createStage(options) {
           const action = parseSetRenderPayload(event.payload);
           next = reduce(next, event);
           if (action) adapter?.setRender?.(action);
+        } else if (event.type === STAGE_LOCAL_EVENT_TYPE.SET_POSE_PROBE) {
+          const action = parseSetPoseProbePayload(event.payload);
+          next = reduce(next, event);
+          if (action) adapter?.setPoseProbe?.(action);
         } else {
           next = reduce(next, event);
         }
@@ -1615,6 +1656,7 @@ async function createStage(options) {
         stop();
       }
     }
+    syncPoseProbe();
   };
   const scheduleNext = () => {
     if (!running) return;
@@ -1680,6 +1722,7 @@ async function createStage(options) {
         throw new StageError("mount_failed", "adapter failed to mount", { cause });
       }
       syncBuiltInStyle();
+      syncPoseProbe();
     },
     setSpeaking: (viseme, amplitude) => {
       emit({
@@ -1736,6 +1779,13 @@ async function createStage(options) {
     setRender: (action) => {
       emit({
         type: STAGE_LOCAL_EVENT_TYPE.SET_RENDER,
+        payload: action,
+        t: clock()
+      });
+    },
+    setPoseProbe: (action) => {
+      emit({
+        type: STAGE_LOCAL_EVENT_TYPE.SET_POSE_PROBE,
         payload: action,
         t: clock()
       });

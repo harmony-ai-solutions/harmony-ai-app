@@ -595,8 +595,11 @@ var STAGE_LOCAL_EVENT_TYPE = {
   /** Host blink switch: enables or disables the stage blink scheduler (0.6.0). */
   SET_BLINK: "setBlink",
   /** Host render settings: style, outline, shading, light and tone (0.7.0). */
-  SET_RENDER: "setRender"
+  SET_RENDER: "setRender",
+  /** Host pose probe for the emulator run (0.14.0; test aid, not persisted). */
+  SET_POSE_PROBE: "setPoseProbe"
 };
+var POSE_PROBE_LIMITS = { head: 60, hips: 45 };
 var STAGE_EVENT_TYPES = [
   ENGINE_EVENT_TYPE.AI_EXPRESSION_UPDATE,
   ENGINE_EVENT_TYPE.APPEARANCE_UPDATE,
@@ -618,7 +621,8 @@ var STAGE_EVENT_TYPES = [
   STAGE_LOCAL_EVENT_TYPE.VIEW_CHANGE,
   STAGE_LOCAL_EVENT_TYPE.SET_GARMENTS,
   STAGE_LOCAL_EVENT_TYPE.SET_BLINK,
-  STAGE_LOCAL_EVENT_TYPE.SET_RENDER
+  STAGE_LOCAL_EVENT_TYPE.SET_RENDER,
+  STAGE_LOCAL_EVENT_TYPE.SET_POSE_PROBE
 ];
 function parseSetRenderPayload(value, issues) {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
@@ -629,6 +633,32 @@ function parseSetRenderPayload(value, issues) {
   const result = validateRenderSettings(record.render);
   if (issues) issues.push(...result.issues);
   return { render: result.settings };
+}
+function parseSetPoseProbePayload(value, issues) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const record = value;
+  const result = {};
+  const fields = [
+    { key: "headYaw", limit: POSE_PROBE_LIMITS.head },
+    { key: "headPitch", limit: POSE_PROBE_LIMITS.head },
+    { key: "headRoll", limit: POSE_PROBE_LIMITS.head },
+    { key: "hipsYaw", limit: POSE_PROBE_LIMITS.hips }
+  ];
+  for (const { key, limit } of fields) {
+    if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
+    const raw = record[key];
+    if (raw === void 0) continue;
+    if (raw === null) {
+      result[key] = 0;
+      continue;
+    }
+    if (typeof raw !== "number" || !Number.isFinite(raw)) {
+      issues?.push({ path: key, message: "expected a number; dropped" });
+      continue;
+    }
+    result[key] = Math.min(limit, Math.max(-limit, raw));
+  }
+  return result;
 }
 function parseSetBlinkPayload(value) {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
@@ -1790,7 +1820,8 @@ function createInitialState(options = {}) {
     warnings: [],
     vocabulary: options.vocabulary ?? null,
     view: initialViewState(),
-    builtInStyle: null
+    builtInStyle: null,
+    poseProbe: { headYaw: 0, headPitch: 0, headRoll: 0, hipsYaw: 0 }
   };
 }
 function initialViewState() {
@@ -2111,6 +2142,23 @@ function reduce(state, event) {
         warnings = addWarning(
           warnings,
           "invalid_render",
+          `${issue.path}: ${issue.message}`,
+          at
+        );
+      }
+      return { ...state, warnings, lastEventAt: at };
+    }
+    case STAGE_LOCAL_EVENT_TYPE.SET_POSE_PROBE: {
+      const issues = [];
+      const action = parseSetPoseProbePayload(event.payload, issues);
+      if (!action) {
+        return warn(state, "unhandled_event", "setPoseProbe without a valid payload", at);
+      }
+      let warnings = state.warnings;
+      for (const issue of issues) {
+        warnings = addWarning(
+          warnings,
+          "invalid_pose_probe",
           `${issue.path}: ${issue.message}`,
           at
         );
@@ -3240,6 +3288,24 @@ async function createStage(options) {
     if (reported === state.builtInStyle) return;
     state = { ...state, builtInStyle: reported };
   };
+  const zeroPoseProbe = () => ({
+    headYaw: 0,
+    headPitch: 0,
+    headRoll: 0,
+    hipsYaw: 0
+  });
+  const poseProbeEqual = (a, b) => a.headYaw === b.headYaw && a.headPitch === b.headPitch && a.headRoll === b.headRoll && a.hipsYaw === b.hipsYaw;
+  const syncPoseProbe = () => {
+    let reported = null;
+    try {
+      reported = adapter?.getPoseProbe?.() ?? null;
+    } catch {
+      reported = null;
+    }
+    const next = reported ?? zeroPoseProbe();
+    if (poseProbeEqual(state.poseProbe, next)) return;
+    state = { ...state, poseProbe: next };
+  };
   const applyLoaded = (validated) => {
     manifest = validated.input;
     mountedLookId = validated.lookId;
@@ -3266,6 +3332,7 @@ async function createStage(options) {
       adapter?.setView(cloneViewPreset(state.view.target), { durationMs: 0 });
     }
     syncBuiltInStyle();
+    syncPoseProbe();
   };
   const swapAdapter = async (nextFactory, validated) => {
     const previous = adapter;
@@ -3386,6 +3453,10 @@ async function createStage(options) {
           const action = parseSetRenderPayload(event.payload);
           next = reduce(next, event);
           if (action) adapter?.setRender?.(action);
+        } else if (event.type === STAGE_LOCAL_EVENT_TYPE.SET_POSE_PROBE) {
+          const action = parseSetPoseProbePayload(event.payload);
+          next = reduce(next, event);
+          if (action) adapter?.setPoseProbe?.(action);
         } else {
           next = reduce(next, event);
         }
@@ -3479,6 +3550,7 @@ async function createStage(options) {
         stop();
       }
     }
+    syncPoseProbe();
   };
   const scheduleNext = () => {
     if (!running) return;
@@ -3544,6 +3616,7 @@ async function createStage(options) {
         throw new StageError("mount_failed", "adapter failed to mount", { cause });
       }
       syncBuiltInStyle();
+      syncPoseProbe();
     },
     setSpeaking: (viseme, amplitude) => {
       emit({
@@ -3600,6 +3673,13 @@ async function createStage(options) {
     setRender: (action) => {
       emit({
         type: STAGE_LOCAL_EVENT_TYPE.SET_RENDER,
+        payload: action,
+        t: clock()
+      });
+    },
+    setPoseProbe: (action) => {
+      emit({
+        type: STAGE_LOCAL_EVENT_TYPE.SET_POSE_PROBE,
         payload: action,
         t: clock()
       });
@@ -3741,6 +3821,7 @@ exports.LIGHT_RADIUS = LIGHT_RADIUS;
 exports.MODE_SWITCHER_CONTEXTS = MODE_SWITCHER_CONTEXTS;
 exports.NEUTRAL_EXPRESSION_KEY = NEUTRAL_EXPRESSION_KEY;
 exports.PLUGIN_KEY_PREFIX = PLUGIN_KEY_PREFIX;
+exports.POSE_PROBE_LIMITS = POSE_PROBE_LIMITS;
 exports.RENDER_DEFAULTS = RENDER_DEFAULTS;
 exports.RENDER_LIGHT_DIRECTIONS = RENDER_LIGHT_DIRECTIONS;
 exports.RENDER_OUTLINE_COLOR_MODES = RENDER_OUTLINE_COLOR_MODES;
@@ -3848,6 +3929,7 @@ exports.parseKeyList = parseKeyList;
 exports.parsePluginKey = parsePluginKey;
 exports.parseSetBlinkPayload = parseSetBlinkPayload;
 exports.parseSetGarmentsPayload = parseSetGarmentsPayload;
+exports.parseSetPoseProbePayload = parseSetPoseProbePayload;
 exports.parseSetRenderPayload = parseSetRenderPayload;
 exports.parseTextureBudgetBytes = parseTextureBudgetBytes;
 exports.parseTextureQuality = parseTextureQuality;

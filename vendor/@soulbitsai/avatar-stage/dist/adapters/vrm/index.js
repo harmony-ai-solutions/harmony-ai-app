@@ -1,7 +1,7 @@
 import { planTextureQuality, parseTextureQuality, resolveTextureBudgetBytes, parseGlbTextureImages, isGraphicsMemoryError, nextTextureCap, textureErrorText, buildTextureQualityNotice, estimateTextureBytes, countShrunkTextures, imageDimensions, cappedTextureSize } from '../../chunk-P2LAYIJD.js';
-import { resolveRenderSettings, RENDER_DEFAULTS, parseSetBlinkPayload, parseSetRenderPayload, parseSetGarmentsPayload, validateRenderSettings, parseAppearanceDocument, documentRenderRefusal, documentForm, VRM1_VISEME_PRESETS, BlinkScheduler, envelopeStep, toVrm1Preset, lightDirectionPosition, oppositeLightDirection, RENDER_SHADOW_RADIUS, RENDER_SHADOW_STRENGTHS, RENDER_SHADOW_TYPE_RULES } from '../../chunk-OHOVVDFK.js';
-import { hasAdapter, registerAdapter, cloneViewPreset, resolveViewPresets, clampViewPreset, VIEW_DEFAULTS, resolveViewTarget, viewsEqual, DuplicateAdapterError } from '../../chunk-BYLNQ677.js';
-export { DuplicateAdapterError } from '../../chunk-BYLNQ677.js';
+import { resolveRenderSettings, RENDER_DEFAULTS, parseSetBlinkPayload, parseSetRenderPayload, parseSetPoseProbePayload, parseSetGarmentsPayload, validateRenderSettings, parseAppearanceDocument, documentRenderRefusal, documentForm, VRM1_VISEME_PRESETS, BlinkScheduler, envelopeStep, POSE_PROBE_LIMITS, toVrm1Preset, lightDirectionPosition, oppositeLightDirection, RENDER_SHADOW_RADIUS, RENDER_SHADOW_STRENGTHS, RENDER_SHADOW_TYPE_RULES } from '../../chunk-RTVRJK6D.js';
+import { hasAdapter, registerAdapter, cloneViewPreset, resolveViewPresets, clampViewPreset, VIEW_DEFAULTS, resolveViewTarget, viewsEqual, DuplicateAdapterError } from '../../chunk-I6P3RTOJ.js';
+export { DuplicateAdapterError } from '../../chunk-I6P3RTOJ.js';
 
 // src/adapters/vrm/framing.ts
 var BODY_FRAME_MARGIN = 1.1;
@@ -250,16 +250,29 @@ function indexByName(roots) {
   }
   return byName;
 }
-function findSkeleton(root) {
-  let found = null;
+function findSkeletons(root) {
+  const found = [];
+  const seen = /* @__PURE__ */ new Set();
   walkNodes(root, (node) => {
-    if (found) return;
     const skeleton = node.skeleton;
-    if (skeleton && Array.isArray(skeleton.bones) && skeleton.bones.length > 0) {
-      found = skeleton;
-    }
+    if (!skeleton || !Array.isArray(skeleton.bones) || skeleton.bones.length === 0) return;
+    if (seen.has(skeleton)) return;
+    seen.add(skeleton);
+    found.push(skeleton);
   });
   return found;
+}
+function findSkeleton(root, boneName) {
+  const skeletons = findSkeletons(root);
+  if (boneName === void 0) return skeletons[0] ?? null;
+  for (const skeleton of skeletons) {
+    if (skeleton.bones.some(
+      (bone) => typeof bone.name === "string" && bone.name === boneName
+    )) {
+      return skeleton;
+    }
+  }
+  return null;
 }
 function applyOutfitState(root, state) {
   const byName = indexByName([root]);
@@ -328,9 +341,10 @@ function attachGarment(bodyRoot, garmentRoot, bodySkeleton) {
   let skinnedMeshes = 0;
   let rebound = 0;
   let missingBones = 0;
+  const bodySkeletons = bodySkeleton === null ? [] : Array.isArray(bodySkeleton) ? bodySkeleton : [bodySkeleton];
   const bodyBones = /* @__PURE__ */ new Map();
-  if (bodySkeleton) {
-    for (const bone of bodySkeleton.bones) {
+  for (const bodySkeletonEntry of bodySkeletons) {
+    for (const bone of bodySkeletonEntry.bones) {
       const name = typeof bone.name === "string" ? bone.name : "";
       if (name !== "" && !bodyBones.has(name)) bodyBones.set(name, bone);
     }
@@ -340,7 +354,7 @@ function attachGarment(bodyRoot, garmentRoot, bodySkeleton) {
     const isSkinned = node.isSkinnedMesh === true || skeleton !== void 0 && skeleton !== null;
     if (!isSkinned) return;
     skinnedMeshes += 1;
-    if (!skeleton || !Array.isArray(skeleton.bones) || !bodySkeleton) return;
+    if (!skeleton || !Array.isArray(skeleton.bones) || bodySkeletons.length === 0) return;
     const mapped = skeleton.bones.map((bone) => {
       const name = typeof bone.name === "string" ? bone.name : "";
       const match = name !== "" ? bodyBones.get(name) : void 0;
@@ -1637,6 +1651,14 @@ function grammarMap(value) {
   }
   return /* @__PURE__ */ new Map();
 }
+var POSE_PROBE_TIME_CONSTANT_MS = 120;
+function zeroPoseProbe() {
+  return { headYaw: 0, headPitch: 0, headRoll: 0, hipsYaw: 0 };
+}
+function clampProbeAngle(value, limit) {
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(limit, Math.max(-limit, value));
+}
 var VRM_EMOTION_PRESETS = [
   "happy",
   "angry",
@@ -1769,6 +1791,9 @@ var VrmMotionRig = class {
   blinkHostEnabled = true;
   expressionBlinkNone = false;
   expressionClosedEyes = false;
+  /** Pose probe (0.14.0): target and smoothed applied angles in degrees. */
+  poseProbeTarget = zeroPoseProbe();
+  poseProbeApplied = zeroPoseProbe();
   constructor(vrm, options = {}) {
     const humanoid = vrm?.humanoid ?? null;
     this.expressionManager = vrm?.expressionManager ?? null;
@@ -1801,7 +1826,8 @@ var VrmMotionRig = class {
       const created = {
         node,
         rest: { x: 0, y: 0, z: 0, w: 1 },
-        idles: []
+        idles: [],
+        probeBone: bone === "head" || bone === "hips" ? bone : null
       };
       tracks.set(bone, created);
       return created;
@@ -1830,6 +1856,8 @@ var VrmMotionRig = class {
         });
       }
     }
+    trackFor("head");
+    trackFor("hips");
     this.tracks = Array.from(tracks.values());
     this.hasRestPose = restBound;
     const emotionNames = [];
@@ -1910,6 +1938,12 @@ var VrmMotionRig = class {
     const dt = typeof dtMs === "number" && Number.isFinite(dtMs) ? Math.max(0, dtMs) : 0;
     this.lastDtMs = dt;
     this.elapsedSeconds += dt / 1e3;
+    const decay = Math.exp(-(dt / 1e3) / (POSE_PROBE_TIME_CONSTANT_MS / 1e3));
+    for (const key of ["headYaw", "headPitch", "headRoll", "hipsYaw"]) {
+      const target = this.poseProbeTarget[key];
+      const next = target + (this.poseProbeApplied[key] - target) * decay;
+      this.poseProbeApplied[key] = Math.abs(next - target) < 1e-4 ? target : next;
+    }
     const t = this.elapsedSeconds;
     for (const track of this.tracks) {
       const rest = track.rest;
@@ -1934,7 +1968,27 @@ var VrmMotionRig = class {
         qz = nz;
         qw = nw;
       }
-      track.node.quaternion?.set?.(qx, qy, qz, qw);
+      let pose = { x: qx, y: qy, z: qz, w: qw };
+      if (track.probeBone === "head") {
+        pose = multiplyQuaternion(
+          pose,
+          axisAngleQuaternion("y", this.poseProbeApplied.headYaw * DEG_TO_RAD)
+        );
+        pose = multiplyQuaternion(
+          pose,
+          axisAngleQuaternion("x", this.poseProbeApplied.headPitch * DEG_TO_RAD)
+        );
+        pose = multiplyQuaternion(
+          pose,
+          axisAngleQuaternion("z", this.poseProbeApplied.headRoll * DEG_TO_RAD)
+        );
+      } else if (track.probeBone === "hips") {
+        pose = multiplyQuaternion(
+          pose,
+          axisAngleQuaternion("y", this.poseProbeApplied.hipsYaw * DEG_TO_RAD)
+        );
+      }
+      track.node.quaternion?.set?.(pose.x, pose.y, pose.z, pose.w);
     }
     const budget = this.expressionCrossfadeMs;
     this.envelopeOptions.attackMs = budget;
@@ -1994,6 +2048,38 @@ var VrmMotionRig = class {
   /** Alias for `setSpeakingActive`. */
   setSpeakingWindow(active) {
     this.setSpeakingActive(active);
+  }
+  /**
+   * Set the pose probe target (0.14.0): additive head and hips rotations in
+   * degrees. Absent or `null` fields resolve to 0; values clamp to the head
+   * ±60° / hips ±45° limits; an empty action clears to zero at once. The
+   * applied angles approach the target in `update()` (120 ms time constant).
+   */
+  setPoseProbe(action) {
+    const record = action && typeof action === "object" && !Array.isArray(action) ? action : null;
+    const keys = ["headYaw", "headPitch", "headRoll", "hipsYaw"];
+    const hasField = record !== null && keys.some(
+      (key) => Object.prototype.hasOwnProperty.call(record, key) && record[key] !== void 0
+    );
+    if (!hasField) {
+      this.poseProbeTarget = zeroPoseProbe();
+      this.poseProbeApplied = zeroPoseProbe();
+      return;
+    }
+    const read = (key, limit) => {
+      const value = record?.[key];
+      return typeof value === "number" ? clampProbeAngle(value, limit) : 0;
+    };
+    this.poseProbeTarget = {
+      headYaw: read("headYaw", POSE_PROBE_LIMITS.head),
+      headPitch: read("headPitch", POSE_PROBE_LIMITS.head),
+      headRoll: read("headRoll", POSE_PROBE_LIMITS.head),
+      hipsYaw: read("hipsYaw", POSE_PROBE_LIMITS.hips)
+    };
+  }
+  /** The applied pose probe in degrees (0.14.0; all 0 when unset). */
+  getPoseProbe() {
+    return { ...this.poseProbeApplied };
   }
   /**
    * Expression (pose) channel: blend toward `key` within `crossfadeMs`
@@ -2184,7 +2270,8 @@ var VrmMotionRig = class {
     return {
       restPose: this.hasRestPose,
       expression: this.activeExpressionPreset ?? "neutral",
-      blink: this.hasBlink
+      blink: this.hasBlink,
+      poseProbe: { ...this.poseProbeApplied }
     };
   }
   hasExpression(name) {
@@ -2469,61 +2556,43 @@ function includesAny(text, tokens) {
   }
   return false;
 }
-var EYE_TOKENS = [
-  "mayuge",
-  "eyeline",
-  "eyelash",
-  "lash",
-  "sirome",
-  "hitomi",
-  "eye",
-  "brow",
-  "noseline"
-];
+var EYE_TOKENS = ["eye", "brow", "lash", "nose"];
 var CLOTH_TOKENS = [
-  "cf_m_top",
-  "cf_m_bot",
-  "cf_m_bra",
-  "cf_m_shorts",
-  "cf_m_socks",
-  "cf_m_shoes",
-  "acs_m_",
-  "top_deco",
-  "top_inner",
-  "top_d",
-  "heteacher",
-  "panties",
-  "shorts",
-  "socks",
-  "shoes",
   "cloth",
   "dress",
   "shirt",
   "jacket",
   "skirt",
+  "bottom",
+  "bra",
+  "panties",
+  "shorts",
+  "socks",
+  "shoes",
   "glove",
-  "earring",
+  "bag",
+  "accessory",
   "garment",
-  "outfit_"
+  "outfit"
 ];
+var OTHER_TOKENS = ["tooth", "teeth", "tongue", "mouth"];
 function classifyVrmMaterial(materialName, nodeName) {
   const mat = lower(materialName);
   const node = lower(nodeName);
-  if (mat.includes("cf_m_face") || mat.includes("face")) return "face";
-  if (mat.includes("cf_m_body") || mat.includes("skin") || mat.includes("cf_m_bnip")) {
-    return "skin";
-  }
+  if (mat.includes("face")) return "face";
+  if (mat.includes("skin")) return "skin";
   if (mat.includes("hair")) return "hair";
   if (includesAny(mat, EYE_TOKENS)) return "eyes";
   if (includesAny(mat, CLOTH_TOKENS)) return "cloth";
-  if (includesAny(mat, ["tooth", "tang", "tongue", "mouth"])) return "other";
+  if (includesAny(mat, OTHER_TOKENS)) return "other";
   if (node.includes("hair")) return "hair";
   if (includesAny(node, EYE_TOKENS)) return "eyes";
   if (includesAny(node, CLOTH_TOKENS)) return "cloth";
   if (node.includes("face")) return "face";
-  if (mat.includes("body") || node === "body" || node.startsWith("body_") || node.startsWith("bodyroot") || node.includes("body_cover")) {
+  if (node.includes("skin") || node === "body" || node.startsWith("body_")) {
     return "skin";
   }
+  if (includesAny(node, OTHER_TOKENS)) return "other";
   return "other";
 }
 function colorClone(value, THREE) {
@@ -4129,6 +4198,7 @@ function defaultVrmViewportFactory(target) {
 }
 
 // src/adapters/vrm/adapter.ts
+var VRM_MAX_SPRING_STEP_SECONDS = 0.05;
 var VrmAdapterError = class extends Error {
   code;
   constructor(code, message, options) {
@@ -4289,6 +4359,8 @@ var VrmAdapter = class {
   viewRequest = { kind: "body" };
   session = null;
   viewport = null;
+  /** Last stance applied to the session (0.13.0): a change resets the springs. */
+  lastStance = "";
   mounted = false;
   destroyed = false;
   status = "idle";
@@ -4349,11 +4421,13 @@ var VrmAdapter = class {
     this.bindViewport(viewport);
     this.pushRender();
     this.pushView(0);
+    this.resetSpringBones();
     this.draw(0);
   }
   update(state, dtMs) {
     if (this.destroyed) return;
     const dtSeconds = Math.max(0, dtMs) / 1e3;
+    if (this.syncStance(state.stance)) this.resetSpringManager();
     const session = this.session;
     const vrm = session?.primary.vrm ?? null;
     const rig = session?.rig ?? null;
@@ -4375,8 +4449,9 @@ var VrmAdapter = class {
       }
     }
     if (vrm && typeof vrm.update === "function") {
+      const springDtSeconds = Number.isFinite(dtSeconds) ? Math.min(VRM_MAX_SPRING_STEP_SECONDS, dtSeconds) : 0;
       try {
-        vrm.update(dtSeconds);
+        vrm.update(springDtSeconds);
       } catch (cause) {
         this.warn(`vrm: model update failed: ${errorMessage(cause)}`);
       }
@@ -4440,6 +4515,7 @@ var VrmAdapter = class {
   transition(state, options) {
     if (this.destroyed) return;
     this.lastCrossfadeMs = options.crossfadeMs;
+    if (this.syncStance(state.stance)) this.resetSpringManager();
     const rig = this.session?.rig ?? null;
     if (!rig) return;
     rig.setSpeakingActive(state.speaking.active === true);
@@ -4448,6 +4524,32 @@ var VrmAdapter = class {
       options.crossfadeMs,
       state.expression.intensity
     );
+  }
+  /**
+   * Return the model's spring bones to their rest state (0.13.0, 7-5). A
+   * no-op when the model carries no spring bone manager or the seam has no
+   * `reset`; the explicit hook a teleport will call later.
+   */
+  resetSpringBones() {
+    if (this.destroyed) return;
+    this.resetSpringManager();
+  }
+  /** Record the applied stance; true when it changed since the last frame. */
+  syncStance(stance) {
+    const next = typeof stance === "string" ? stance : "";
+    if (next === this.lastStance) return false;
+    this.lastStance = next;
+    return true;
+  }
+  /** Call the spring manager's reset through the seam; no-op when absent. */
+  resetSpringManager() {
+    const manager = this.session?.primary.vrm?.springBoneManager;
+    if (!manager || typeof manager.reset !== "function") return;
+    try {
+      manager.reset();
+    } catch (cause) {
+      this.warn(`vrm: spring reset failed: ${errorMessage(cause)}`);
+    }
   }
   /**
    * Blink switch (0.6.0): turns the shared blink scheduler on or off. Off stops
@@ -4479,6 +4581,31 @@ var VrmAdapter = class {
     this.recomputeRender();
     this.pushRender();
     this.draw(0);
+  }
+  /**
+   * The pose probe (0.14.0, a test aid for the emulator run): additive head and
+   * hips rotations in degrees, smoothed by the motion rig. A new look creates
+   * a new session whose rig starts at zero. Invalid fields are dropped with a
+   * warning; the rest applies.
+   */
+  setPoseProbe(action) {
+    if (this.destroyed) return;
+    const issues = [];
+    const parsed = parseSetPoseProbePayload(action, issues);
+    if (!parsed) return;
+    for (const issue of issues) {
+      this.warn(`vrm: pose probe ${issue.path}: ${issue.message}`);
+    }
+    this.session?.rig?.setPoseProbe(parsed);
+  }
+  /** The applied pose probe in degrees (0.14.0; all 0 before a model loads). */
+  getPoseProbe() {
+    return this.session?.rig?.getPoseProbe() ?? {
+      headYaw: 0,
+      headPitch: 0,
+      headRoll: 0,
+      hipsYaw: 0
+    };
   }
   /**
    * The effective built-in style of the loaded model (0.12.1, D309): `"anime"`
@@ -4610,8 +4737,10 @@ var VrmAdapter = class {
       motion: this.session?.rig?.getDiagnostics() ?? {
         restPose: false,
         expression: "neutral",
-        blink: false
+        blink: false,
+        poseProbe: { headYaw: 0, headPitch: 0, headRoll: 0, hipsYaw: 0 }
       },
+      poseProbe: this.getPoseProbe(),
       render: {
         ...this.renderSettings,
         outline: { ...this.renderSettings.outline },
@@ -4896,6 +5025,7 @@ var VrmAdapter = class {
       authoredVisibility,
       rig: null
     });
+    this.lastStance = target.stance;
     this.evaluateBuiltInStyle([model]);
     this.setDocumentRender(target.renderRaw);
     return true;
@@ -4921,7 +5051,8 @@ var VrmAdapter = class {
       safeDispose(bodyModel);
       return false;
     }
-    const bodySkeleton = findSkeleton(bodyModel.root);
+    const bodySkeletons = findSkeletons(bodyModel.root);
+    const bodySkeleton = bodySkeletons.length > 0 ? bodySkeletons : null;
     const bodyArmature = body.armature ?? fitsBodyArmature(body.raw);
     const loadedGarments = [];
     const plannedGarments = [
@@ -4998,6 +5129,7 @@ var VrmAdapter = class {
     };
     this.applyGarmentHides(session);
     this.replaceSession(session);
+    this.lastStance = target.stance;
     this.evaluateBuiltInStyle([
       bodyModel,
       ...loadedGarments.map((garment) => garment.model)
@@ -5426,6 +5558,6 @@ if (!hasAdapter(VRM_VARIANT)) {
   registerAdapter(VRM_VARIANT, createVrmAdapter);
 }
 
-export { ARMATURE_HEIGHT_TOLERANCE_M, ARMATURE_SCALE_TOLERANCE, OUTLINE_PIXELS_PER_WIDTH, TEXTURE_CAP_PLUGIN_NAME, TOON_OUTLINE_DERIVE_SCALE, VRM_EMOTION_ALIASES, VRM_EMOTION_PRESETS, VRM_IDLE_MOTION, VRM_MATERIAL_RULES, VRM_REST_POSE, VRM_SHADOW_BIAS, VRM_SHADOW_MAP_SIZE, VRM_SHADOW_NORMAL_BIAS, VRM_VARIANT, VrmAdapter, VrmAdapterError, VrmFaceChannel, VrmMotionRig, VrmOutlineManager, VrmRenderApplier, VrmRuntimeLoadError, applyHides, applyOutfitState, attachGarment, blendGradeWeights, buildPbrParameters, buildToonParameters, classifyFaceMorph, classifyVrmMaterial, collectVrmTextures, compareArmatures, createHullMesh, createTextureCapPlugin, createVrmAdapter, defaultVrmModelLoader, defaultVrmViewportFactory, detachGarment, findSkeleton, fitDirectionalShadowCamera, fitsBodyArmature, loadVrmModel, modelHasToonMaterials, outlinePixelWidth, parseArmatureSignature, parseVrmAppearance, parseVrmAppearanceManifest, parseVrmManifest, registerVrmAdapter, setGarmentVisible, toonToonyFactor, vrmAppearanceRefusal, walkNodes };
+export { ARMATURE_HEIGHT_TOLERANCE_M, ARMATURE_SCALE_TOLERANCE, OUTLINE_PIXELS_PER_WIDTH, POSE_PROBE_TIME_CONSTANT_MS, TEXTURE_CAP_PLUGIN_NAME, TOON_OUTLINE_DERIVE_SCALE, VRM_EMOTION_ALIASES, VRM_EMOTION_PRESETS, VRM_IDLE_MOTION, VRM_MATERIAL_RULES, VRM_MAX_SPRING_STEP_SECONDS, VRM_REST_POSE, VRM_SHADOW_BIAS, VRM_SHADOW_MAP_SIZE, VRM_SHADOW_NORMAL_BIAS, VRM_VARIANT, VrmAdapter, VrmAdapterError, VrmFaceChannel, VrmMotionRig, VrmOutlineManager, VrmRenderApplier, VrmRuntimeLoadError, applyHides, applyOutfitState, attachGarment, blendGradeWeights, buildPbrParameters, buildToonParameters, classifyFaceMorph, classifyVrmMaterial, collectVrmTextures, compareArmatures, createHullMesh, createTextureCapPlugin, createVrmAdapter, defaultVrmModelLoader, defaultVrmViewportFactory, detachGarment, findSkeleton, findSkeletons, fitDirectionalShadowCamera, fitsBodyArmature, loadVrmModel, modelHasToonMaterials, outlinePixelWidth, parseArmatureSignature, parseVrmAppearance, parseVrmAppearanceManifest, parseVrmManifest, registerVrmAdapter, setGarmentVisible, toonToonyFactor, vrmAppearanceRefusal, walkNodes };
 //# sourceMappingURL=index.js.map
 //# sourceMappingURL=index.js.map

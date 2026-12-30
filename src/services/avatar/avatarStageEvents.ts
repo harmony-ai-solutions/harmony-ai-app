@@ -41,6 +41,7 @@ import {
   type CharacterAppearanceSync,
   type CharacterExpressionPayload,
   type RegisterPayload,
+  type SetPoseProbePayload,
   type StageEvent,
 } from '@soulbitsai/avatar-stage';
 import { pickStageAppearance } from '../../store/avatarStageUtils';
@@ -103,14 +104,68 @@ export function toStageEvent(type: string, payload: unknown, at: number = Date.n
   return fromEngineEvent(type, payload ?? {}, at);
 }
 
+/** The emulator motion probe's axes on the engine's dev route (snake_case, degrees). */
+export interface AvatarExpressionPoseProbe {
+  head_yaw?: number;
+  head_pitch?: number;
+  head_roll?: number;
+  hips_yaw?: number;
+}
+
+/** `CharacterExpression` plus the optional dev-route motion probe (7-5, stage 0.14.0). */
+export interface AvatarExpressionPayload extends CharacterExpressionPayload {
+  pose_probe?: AvatarExpressionPoseProbe;
+}
+
+const POSE_PROBE_FIELDS: ReadonlyArray<keyof AvatarExpressionPoseProbe> = [
+  'head_yaw',
+  'head_pitch',
+  'head_roll',
+  'hips_yaw',
+];
+
+/**
+ * Keep the probe only as a plain object whose present axes are finite numbers:
+ * anything that is not an object is dropped, and a non-number axis is dropped
+ * while its valid siblings stay (an empty `{}` stays `{}`, zeroing the probe).
+ */
+function normalizePoseProbe(raw: unknown): AvatarExpressionPoseProbe | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  const probe: AvatarExpressionPoseProbe = {};
+  for (const field of POSE_PROBE_FIELDS) {
+    const value = record[field];
+    if (typeof value === 'number' && Number.isFinite(value)) probe[field] = value;
+  }
+  return probe;
+}
+
+/**
+ * The `setPoseProbe` action payload for a sanitised engine probe: the four
+ * axes in the stage's camelCase names, an absent axis as 0.
+ */
+export function poseProbeStagePayload(
+  probe: AvatarExpressionPoseProbe,
+): SetPoseProbePayload {
+  return {
+    headYaw: probe.head_yaw ?? 0,
+    headPitch: probe.head_pitch ?? 0,
+    headRoll: probe.head_roll ?? 0,
+    hipsYaw: probe.hips_yaw ?? 0,
+  };
+}
+
 /**
  * Validate an `AI_EXPRESSION_UPDATE` payload (`cognition.CharacterExpression`).
  *
  * `emotional_state` and `facial_expression` have no `omitempty` in Go (so they
  * are always on the wire); a payload carrying none of them — nor
  * `expression_key` / `entity_id` — is not an expression update and is refused.
+ *
+ * The optional `pose_probe` (engine dev route, 7-5) is sanitised in place; a
+ * malformed probe is dropped without disturbing the rest of the payload.
  */
-export function normalizeExpressionPayload(raw: unknown): CharacterExpressionPayload | null {
+export function normalizeExpressionPayload(raw: unknown): AvatarExpressionPayload | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const record = raw as Record<string, unknown>;
   const identity = ['entity_id', 'emotional_state', 'facial_expression', 'expression_key'];
@@ -118,7 +173,15 @@ export function normalizeExpressionPayload(raw: unknown): CharacterExpressionPay
     key => typeof record[key] === 'string' && (record[key] as string) !== '',
   );
   if (!known) return null;
-  return { ...(record as unknown as CharacterExpressionPayload) };
+  const payload: AvatarExpressionPayload = {
+    ...(record as unknown as AvatarExpressionPayload),
+  };
+  if ('pose_probe' in record) {
+    const probe = normalizePoseProbe(record.pose_probe);
+    if (probe) payload.pose_probe = probe;
+    else delete payload.pose_probe;
+  }
+  return payload;
 }
 
 /**
@@ -329,7 +392,7 @@ export function expressionChipView(expression: unknown): {
 
 /** What the session should do with one engine event (pure decision). */
 export type AvatarEngineEventPlan =
-  | { kind: 'expression'; payload: CharacterExpressionPayload; stageEvent: StageEvent }
+  | { kind: 'expression'; payload: AvatarExpressionPayload; stageEvent: StageEvent }
   | { kind: 'appearance'; payload: AvatarAppearanceUpdatePayload; stageEvent: StageEvent }
   | { kind: 'expression-set'; stageEvent: StageEvent }
   | { kind: 'request-capabilities'; entityId: string }

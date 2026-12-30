@@ -1,4 +1,4 @@
-import { A as AvatarStageState, V as Viseme, g as ViewPreset, j as SetGarmentsPayload, S as SetBlinkPayload, b as SetRenderPayload, i as RenderStyle, c as ViewTarget, d as ViewApplyOptions, e as ViewApplyResult, f as ViewMetrics } from './reducer-D04dFm2o.cjs';
+import { A as AvatarStageState, V as Viseme, g as ViewPreset, k as SetGarmentsPayload, S as SetBlinkPayload, b as SetRenderPayload, i as SetPoseProbePayload, P as PoseProbeAngles, j as RenderStyle, c as ViewTarget, d as ViewApplyOptions, e as ViewApplyResult, f as ViewMetrics } from './reducer-BK5Omrya.js';
 
 /**
  * Texture quality, the memory budget and the notice (0.8.0), renderer-free.
@@ -541,6 +541,17 @@ interface StageAdapter {
      * rendering settings (Rive, sheet) ignore it and never throw.
      */
     setRender?(action: SetRenderPayload): void;
+    /**
+     * The pose probe (0.14.0, a test aid for the emulator run): additive
+     * rotations in degrees on the humanoid head and hips, smoothed by the rig.
+     * Adapters without a 3D rig (Rive, sheet) ignore it and never throw.
+     */
+    setPoseProbe?(action: SetPoseProbePayload): void;
+    /**
+     * The applied pose probe in degrees, for the stage's `snapshot().poseProbe`
+     * (0.14.0). Adapters that ignore the probe omit it or report zeros.
+     */
+    getPoseProbe?(): PoseProbeAngles | null;
     /**
      * Effective built-in render style when render settings do not author
      * `style` (0.12.1, D309): `"anime"` when the loaded model has at least one

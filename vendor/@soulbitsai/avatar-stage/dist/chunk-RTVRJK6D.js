@@ -593,8 +593,11 @@ var STAGE_LOCAL_EVENT_TYPE = {
   /** Host blink switch: enables or disables the stage blink scheduler (0.6.0). */
   SET_BLINK: "setBlink",
   /** Host render settings: style, outline, shading, light and tone (0.7.0). */
-  SET_RENDER: "setRender"
+  SET_RENDER: "setRender",
+  /** Host pose probe for the emulator run (0.14.0; test aid, not persisted). */
+  SET_POSE_PROBE: "setPoseProbe"
 };
+var POSE_PROBE_LIMITS = { head: 60, hips: 45 };
 var STAGE_EVENT_TYPES = [
   ENGINE_EVENT_TYPE.AI_EXPRESSION_UPDATE,
   ENGINE_EVENT_TYPE.APPEARANCE_UPDATE,
@@ -616,7 +619,8 @@ var STAGE_EVENT_TYPES = [
   STAGE_LOCAL_EVENT_TYPE.VIEW_CHANGE,
   STAGE_LOCAL_EVENT_TYPE.SET_GARMENTS,
   STAGE_LOCAL_EVENT_TYPE.SET_BLINK,
-  STAGE_LOCAL_EVENT_TYPE.SET_RENDER
+  STAGE_LOCAL_EVENT_TYPE.SET_RENDER,
+  STAGE_LOCAL_EVENT_TYPE.SET_POSE_PROBE
 ];
 function parseSetRenderPayload(value, issues) {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
@@ -627,6 +631,32 @@ function parseSetRenderPayload(value, issues) {
   const result = validateRenderSettings(record.render);
   if (issues) issues.push(...result.issues);
   return { render: result.settings };
+}
+function parseSetPoseProbePayload(value, issues) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const record = value;
+  const result = {};
+  const fields = [
+    { key: "headYaw", limit: POSE_PROBE_LIMITS.head },
+    { key: "headPitch", limit: POSE_PROBE_LIMITS.head },
+    { key: "headRoll", limit: POSE_PROBE_LIMITS.head },
+    { key: "hipsYaw", limit: POSE_PROBE_LIMITS.hips }
+  ];
+  for (const { key, limit } of fields) {
+    if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
+    const raw = record[key];
+    if (raw === void 0) continue;
+    if (raw === null) {
+      result[key] = 0;
+      continue;
+    }
+    if (typeof raw !== "number" || !Number.isFinite(raw)) {
+      issues?.push({ path: key, message: "expected a number; dropped" });
+      continue;
+    }
+    result[key] = Math.min(limit, Math.max(-limit, raw));
+  }
+  return result;
 }
 function parseSetBlinkPayload(value) {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
@@ -1030,6 +1060,6 @@ function compositeVisemesLast(hooks, state, frame) {
   hooks.writeViseme(frame.viseme, clamp01(frame.amplitude ?? 0));
 }
 
-export { BLINK_CLOSE_MS, BLINK_DOUBLE_GAP_MAX_MS, BLINK_DOUBLE_GAP_MIN_MS, BLINK_DOUBLE_PROBABILITY, BLINK_DURATION_MS, BLINK_FIRST_MAX_MS, BLINK_FIRST_MIN_MS, BLINK_HOLD_MS, BLINK_INTERVAL_MAX_MS, BLINK_INTERVAL_MIN_MS, BLINK_OPEN_MS, BRIDGE_ENVELOPE_VERSION, BlinkScheduler, CANONICAL_VISEMES, DEFAULT_RENDER_SETTINGS, ENGINE_EVENT_TYPE, FRONT_RIGHT_LIGHT_POSITION, LIGHT_DIRECTION_ANGLES_DEG, LIGHT_ELEVATION_DEG, LIGHT_HEIGHT_MAX_DEG, LIGHT_HEIGHT_MIN_DEG, LIGHT_RADIUS, RENDER_DEFAULTS, RENDER_LIGHT_DIRECTIONS, RENDER_OUTLINE_COLOR_MODES, RENDER_OUTLINE_WIDTH_DEFAULTS, RENDER_SHADOW_MODES, RENDER_SHADOW_RADIUS, RENDER_SHADOW_STRENGTHS, RENDER_SHADOW_TYPES, RENDER_SHADOW_TYPE_RULES, RENDER_STYLES, RENDER_STYLE_DEFAULTS, RENDER_TONE_MODES, STAGE_EVENT_TYPES, STAGE_LOCAL_EVENT_TYPE, VISEME_ALIASES, VRM1_FALLBACK_OF_VISEME, VRM1_PRESET_OF_VISEME, VRM1_VISEME_PRESETS, VisemeOrderError, authoredRender, canRenderDocument, compositeVisemesLast, createMouthWriteGuard, documentForm, documentLook, documentLookId, documentRenderRefusal, envelopeFromLevels, envelopeStep, fromEngineEvent, isAppearanceDocument, isResolvedLook, isStageEvent, isStageEventType, isViseme, lightDirectionPosition, mergeRender, normalizeViseme, oppositeLightDirection, parseAppearanceDocument, parseSetBlinkPayload, parseSetGarmentsPayload, parseSetRenderPayload, resolveRenderSettings, rmsAmplitude, toVrm1Preset, validateRenderSettings };
-//# sourceMappingURL=chunk-OHOVVDFK.js.map
-//# sourceMappingURL=chunk-OHOVVDFK.js.map
+export { BLINK_CLOSE_MS, BLINK_DOUBLE_GAP_MAX_MS, BLINK_DOUBLE_GAP_MIN_MS, BLINK_DOUBLE_PROBABILITY, BLINK_DURATION_MS, BLINK_FIRST_MAX_MS, BLINK_FIRST_MIN_MS, BLINK_HOLD_MS, BLINK_INTERVAL_MAX_MS, BLINK_INTERVAL_MIN_MS, BLINK_OPEN_MS, BRIDGE_ENVELOPE_VERSION, BlinkScheduler, CANONICAL_VISEMES, DEFAULT_RENDER_SETTINGS, ENGINE_EVENT_TYPE, FRONT_RIGHT_LIGHT_POSITION, LIGHT_DIRECTION_ANGLES_DEG, LIGHT_ELEVATION_DEG, LIGHT_HEIGHT_MAX_DEG, LIGHT_HEIGHT_MIN_DEG, LIGHT_RADIUS, POSE_PROBE_LIMITS, RENDER_DEFAULTS, RENDER_LIGHT_DIRECTIONS, RENDER_OUTLINE_COLOR_MODES, RENDER_OUTLINE_WIDTH_DEFAULTS, RENDER_SHADOW_MODES, RENDER_SHADOW_RADIUS, RENDER_SHADOW_STRENGTHS, RENDER_SHADOW_TYPES, RENDER_SHADOW_TYPE_RULES, RENDER_STYLES, RENDER_STYLE_DEFAULTS, RENDER_TONE_MODES, STAGE_EVENT_TYPES, STAGE_LOCAL_EVENT_TYPE, VISEME_ALIASES, VRM1_FALLBACK_OF_VISEME, VRM1_PRESET_OF_VISEME, VRM1_VISEME_PRESETS, VisemeOrderError, authoredRender, canRenderDocument, compositeVisemesLast, createMouthWriteGuard, documentForm, documentLook, documentLookId, documentRenderRefusal, envelopeFromLevels, envelopeStep, fromEngineEvent, isAppearanceDocument, isResolvedLook, isStageEvent, isStageEventType, isViseme, lightDirectionPosition, mergeRender, normalizeViseme, oppositeLightDirection, parseAppearanceDocument, parseSetBlinkPayload, parseSetGarmentsPayload, parseSetPoseProbePayload, parseSetRenderPayload, resolveRenderSettings, rmsAmplitude, toVrm1Preset, validateRenderSettings };
+//# sourceMappingURL=chunk-RTVRJK6D.js.map
+//# sourceMappingURL=chunk-RTVRJK6D.js.map

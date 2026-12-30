@@ -725,6 +725,8 @@ declare const STAGE_LOCAL_EVENT_TYPE: {
     readonly SET_BLINK: "setBlink";
     /** Host render settings: style, outline, shading, light and tone (0.7.0). */
     readonly SET_RENDER: "setRender";
+    /** Host pose probe for the emulator run (0.14.0; test aid, not persisted). */
+    readonly SET_POSE_PROBE: "setPoseProbe";
 };
 type StageLocalEventType = (typeof STAGE_LOCAL_EVENT_TYPE)[keyof typeof STAGE_LOCAL_EVENT_TYPE];
 /** `cognition.ActiveDyad` (one active Plutchik dyad). */
@@ -1084,8 +1086,41 @@ interface SetRenderEvent extends StageEventBase {
     type: "setRender";
     payload: SetRenderPayload;
 }
+/** Pose-probe clamp limits in degrees (0.14.0). */
+declare const POSE_PROBE_LIMITS: {
+    readonly head: 60;
+    readonly hips: 45;
+};
+/**
+ * The host pose probe action (0.14.0, a test aid for the emulator run):
+ * additive rotations in degrees on the humanoid `head` and `hips` bones.
+ * Absent or `null` fields mean 0; head axes clamp to ±60°, `hipsYaw` to ±45°.
+ */
+interface SetPoseProbePayload {
+    headYaw?: number | null;
+    headPitch?: number | null;
+    headRoll?: number | null;
+    hipsYaw?: number | null;
+}
+/** The four probe angles in degrees (applied or target). */
+interface PoseProbeAngles {
+    headYaw: number;
+    headPitch: number;
+    headRoll: number;
+    hipsYaw: number;
+}
+/** One dropped pose-probe field. */
+interface PoseProbeIssue {
+    path: string;
+    message: string;
+}
+/** `setPoseProbe` (host, stage-local): set the additive head/hips probe. */
+interface SetPoseProbeEvent extends StageEventBase {
+    type: "setPoseProbe";
+    payload: SetPoseProbePayload;
+}
 /** Every event the stage reducer consumes or the stage emits toward the engine. */
-type StageEvent = AiExpressionUpdateEvent | AppearanceUpdateEvent | ExpressionSetEvent | EntityUtteranceEvent | EntityUtteranceEditEvent | SttSpeechEvent | TypingIndicatorEvent | AvatarRequestCapabilitiesEvent | AvatarRegisterEvent | AvatarPresenceRejectedEvent | SnapshotEvent | HostVisemeEvent | HostPlaybackEvent | ViewChangeEvent | SetGarmentsEvent | SetBlinkEvent | SetRenderEvent;
+type StageEvent = AiExpressionUpdateEvent | AppearanceUpdateEvent | ExpressionSetEvent | EntityUtteranceEvent | EntityUtteranceEditEvent | SttSpeechEvent | TypingIndicatorEvent | AvatarRequestCapabilitiesEvent | AvatarRegisterEvent | AvatarPresenceRejectedEvent | SnapshotEvent | HostVisemeEvent | HostPlaybackEvent | ViewChangeEvent | SetGarmentsEvent | SetBlinkEvent | SetRenderEvent | SetPoseProbeEvent;
 type StageEventType = StageEvent["type"];
 /** All event type strings the stage understands (engine + stage-local). */
 declare const STAGE_EVENT_TYPES: readonly StageEventType[];
@@ -1097,6 +1132,15 @@ declare const STAGE_EVENT_TYPES: readonly StageEventType[];
  * the rest applies.
  */
 declare function parseSetRenderPayload(value: unknown, issues?: RenderIssue[]): SetRenderPayload | null;
+/**
+ * Validate and normalize a `setPoseProbe` action payload (0.14.0). Returns
+ * `null` when the value is not an object; otherwise the valid provided fields
+ * only (absent fields mean 0 at the rig). `null` means 0; finite numbers are
+ * clamped to the head ±60 / hips ±45 limits; a non-number field is dropped
+ * and reported through `issues` (when given). An empty object stays empty:
+ * the rig treats it as an immediate zero.
+ */
+declare function parseSetPoseProbePayload(value: unknown, issues?: PoseProbeIssue[]): SetPoseProbePayload | null;
 /** Validate a `setBlink` action payload: `{ enabled: boolean }`, else `null`. */
 declare function parseSetBlinkPayload(value: unknown): SetBlinkPayload | null;
 /**
@@ -1276,7 +1320,7 @@ declare function compositeVisemesLast<TState>(hooks: MouthCompositeHooks<TState>
 /** `neutral` is the only key every appearance must implement (decision #4). */
 declare const NEUTRAL_EXPRESSION_KEY = "neutral";
 /** Warning codes surfaced through `state.warnings` (the host may log them). */
-type StageWarningCode = "unknown_expression_key" | "unknown_stance_key" | "malformed_expression_keys" | "malformed_stance_keys" | "foreign_entity" | "invalid_amplitude" | "unknown_viseme" | "unknown_view" | "invalid_view" | "invalid_render" | "unhandled_event";
+type StageWarningCode = "unknown_expression_key" | "unknown_stance_key" | "malformed_expression_keys" | "malformed_stance_keys" | "foreign_entity" | "invalid_amplitude" | "unknown_viseme" | "unknown_view" | "invalid_view" | "invalid_render" | "invalid_pose_probe" | "unhandled_event";
 /** One warning. `count` is intentionally absent: dedupe keeps replay idempotent. */
 interface StageWarning {
     code: StageWarningCode;
@@ -1372,6 +1416,12 @@ interface AvatarStageState {
      * model load). The host reads it as the avatar's own default style.
      */
     builtInStyle: RenderStyle | null;
+    /**
+     * Applied pose probe (0.14.0): the smoothed additive head/hips rotations in
+     * degrees reported by the adapter, all 0 when unset. A test aid for the
+     * emulator run; not persisted and not part of any manifest.
+     */
+    poseProbe: PoseProbeAngles;
 }
 /** State shape alias used by the spec (`{expression, stance, appearance, ...}`). */
 type StageState = AvatarStageState;
@@ -1405,4 +1455,4 @@ declare function reduceAll(state: AvatarStageState, events: readonly StageEvent[
  */
 declare function applySnapshot(state: AvatarStageState, snapshot: AvatarStateSnapshot | undefined | null, at: number | null): AvatarStageState;
 
-export { LIGHT_RADIUS as $, type AvatarStageState as A, BRIDGE_ENVELOPE_VERSION as B, CANONICAL_VISEMES as C, type CharacterAppearanceSync as D, type CharacterExpressionPayload as E, DEFAULT_RENDER_SETTINGS as F, ENGINE_EVENT_TYPE as G, type EffectiveSet as H, type EffectiveSetEntry as I, type EngineEventType as J, type EntityUtteranceEditEvent as K, type EntityUtteranceEvent as L, type EnvelopeOptions as M, type ExpressionSetEvent as N, type ExpressionSetPayload as O, type ExpressionSetRef as P, FRONT_RIGHT_LIGHT_POSITION as Q, type ResolvedRenderSettings as R, type SetBlinkPayload as S, type HostPlaybackEvent as T, type HostVisemeEvent as U, type Viseme as V, type InitialStateOptions as W, LIGHT_DIRECTION_ANGLES_DEG as X, LIGHT_ELEVATION_DEG as Y, LIGHT_HEIGHT_MAX_DEG as Z, LIGHT_HEIGHT_MIN_DEG as _, type ViewPresets as a, VIEW_SCALE_LIMITS as a$, type MouthCompositeHooks as a0, type MouthFrame as a1, type MouthWriteGuard as a2, NEUTRAL_EXPRESSION_KEY as a3, type PresenceRejectedPayload as a4, type PresenceSummary as a5, RENDER_DEFAULTS as a6, RENDER_LIGHT_DIRECTIONS as a7, RENDER_OUTLINE_COLOR_MODES as a8, RENDER_OUTLINE_WIDTH_DEFAULTS as a9, type ResolvedRenderToneSettings as aA, type RmsOptions as aB, STAGE_EVENT_TYPES as aC, STAGE_LOCAL_EVENT_TYPE as aD, type SetBlinkEvent as aE, type SetGarmentsEvent as aF, type SetRenderEvent as aG, type SnapshotEvent as aH, type StageAppearanceState as aI, type StageEventBase as aJ, type StageEventType as aK, type StageExpressionState as aL, type StageLocalEventType as aM, type StageSpeakingState as aN, type StageState as aO, type StageViewState as aP, type StageVocabulary as aQ, type StageWarningCode as aR, type SttSpeechEvent as aS, type TopEmotionEntry as aT, type TypingIndicatorEvent as aU, type TypingIndicatorPayload as aV, type UtterancePayload as aW, VIEW_BODY_NAME as aX, VIEW_DEFAULTS as aY, VIEW_FACE_NAME as aZ, VIEW_HOLD_MS as a_, RENDER_SHADOW_MODES as aa, RENDER_SHADOW_RADIUS as ab, RENDER_SHADOW_STRENGTHS as ac, RENDER_SHADOW_TYPES as ad, RENDER_SHADOW_TYPE_RULES as ae, RENDER_STYLES as af, RENDER_STYLE_DEFAULTS as ag, RENDER_TONE_MODES as ah, type RegisterEntryPayload as ai, type RegisterPayload as aj, type RenderIssue as ak, type RenderLightDirection as al, type RenderLightSettings as am, type RenderOutlineColorMode as an, type RenderOutlineSettings as ao, type RenderSettingsValidation as ap, type RenderShadingSettings as aq, type RenderShadowMode as ar, type RenderShadowType as as, type RenderShadowTypeRule as at, type RenderToneMode as au, type RenderToneSettings as av, type RequestCapabilitiesPayload as aw, type ResolvedRenderLightSettings as ax, type ResolvedRenderOutlineSettings as ay, type ResolvedRenderShadingSettings as az, type SetRenderPayload as b, VIEW_TRANSITION_MS as b0, VISEME_ALIASES as b1, VRM1_FALLBACK_OF_VISEME as b2, VRM1_PRESET_OF_VISEME as b3, VRM1_VISEME_PRESETS as b4, type ViewApplyErrorCode as b5, type ViewBox as b6, type ViewChangeEvent as b7, type ViewChangePayload as b8, type ViewFitKind as b9, parseKeyList as bA, parseSetBlinkPayload as bB, parseSetGarmentsPayload as bC, parseSetRenderPayload as bD, parseViewPreset as bE, parseViewPresets as bF, pinchView as bG, reduce as bH, reduceAll as bI, resolveRenderSettings as bJ, resolveViewPresets as bK, resolveViewTarget as bL, rmsAmplitude as bM, sampleViewTransition as bN, screenToViewPoint as bO, selectAutoView as bP, setViewCurrent as bQ, startViewTransition as bR, stepViewTransition as bS, toVrm1Preset as bT, validateRenderSettings as bU, viewFitKind as bV, viewFrameForAlign as bW, viewPointToScreen as bX, viewPresetsEqual as bY, viewTransitionProgress as bZ, viewsEqual as b_, type ViewPresetIssue as ba, type ViewPresetParseResult as bb, type ViewTransition as bc, VisemeOrderError as bd, type Vrm1VisemePreset as be, applySnapshot as bf, authoredRender as bg, clampViewPreset as bh, cloneViewPreset as bi, compositeVisemesLast as bj, createInitialState as bk, createMouthWriteGuard as bl, easeInOutCubic as bm, envelopeFromLevels as bn, envelopeStep as bo, fitContentSize as bp, fromEngineEvent as bq, isStageEvent as br, isStageEventType as bs, isViseme as bt, lerpViewPreset as bu, lightDirectionPosition as bv, mergeRender as bw, normalizeViseme as bx, oppositeLightDirection as by, panViewBy as bz, type ViewTarget as c, type ViewApplyOptions as d, type ViewApplyResult as e, type ViewMetrics as f, type ViewPreset as g, type RenderSettings as h, type RenderStyle as i, type SetGarmentsPayload as j, type StageEvent as k, type ViewSource as l, type StageWarning as m, type AutoZoomOptions as n, type AvatarStateSnapshot as o, type ActiveDyad as p, type AiExpressionUpdateEvent as q, type AppearancePreview as r, type AppearanceUpdateEvent as s, type AppearanceUpdatePayload as t, type AutoZoomDecision as u, type AutoZoomInput as v, type AutoZoomReason as w, type AvatarPresenceRejectedEvent as x, type AvatarRegisterEvent as y, type AvatarRequestCapabilitiesEvent as z };
+export { LIGHT_HEIGHT_MAX_DEG as $, type AvatarStageState as A, BRIDGE_ENVELOPE_VERSION as B, type AvatarRequestCapabilitiesEvent as C, CANONICAL_VISEMES as D, type CharacterAppearanceSync as E, type CharacterExpressionPayload as F, DEFAULT_RENDER_SETTINGS as G, ENGINE_EVENT_TYPE as H, type EffectiveSet as I, type EffectiveSetEntry as J, type EngineEventType as K, type EntityUtteranceEditEvent as L, type EntityUtteranceEvent as M, type EnvelopeOptions as N, type ExpressionSetEvent as O, type PoseProbeAngles as P, type ExpressionSetPayload as Q, type ResolvedRenderSettings as R, type SetBlinkPayload as S, type ExpressionSetRef as T, FRONT_RIGHT_LIGHT_POSITION as U, type Viseme as V, type HostPlaybackEvent as W, type HostVisemeEvent as X, type InitialStateOptions as Y, LIGHT_DIRECTION_ANGLES_DEG as Z, LIGHT_ELEVATION_DEG as _, type ViewPresets as a, type UtterancePayload as a$, LIGHT_HEIGHT_MIN_DEG as a0, LIGHT_RADIUS as a1, type MouthCompositeHooks as a2, type MouthFrame as a3, type MouthWriteGuard as a4, NEUTRAL_EXPRESSION_KEY as a5, POSE_PROBE_LIMITS as a6, type PoseProbeIssue as a7, type PresenceRejectedPayload as a8, type PresenceSummary as a9, type RequestCapabilitiesPayload as aA, type ResolvedRenderLightSettings as aB, type ResolvedRenderOutlineSettings as aC, type ResolvedRenderShadingSettings as aD, type ResolvedRenderToneSettings as aE, type RmsOptions as aF, STAGE_EVENT_TYPES as aG, STAGE_LOCAL_EVENT_TYPE as aH, type SetBlinkEvent as aI, type SetGarmentsEvent as aJ, type SetPoseProbeEvent as aK, type SetRenderEvent as aL, type SnapshotEvent as aM, type StageAppearanceState as aN, type StageEventBase as aO, type StageEventType as aP, type StageExpressionState as aQ, type StageLocalEventType as aR, type StageSpeakingState as aS, type StageState as aT, type StageViewState as aU, type StageVocabulary as aV, type StageWarningCode as aW, type SttSpeechEvent as aX, type TopEmotionEntry as aY, type TypingIndicatorEvent as aZ, type TypingIndicatorPayload as a_, RENDER_DEFAULTS as aa, RENDER_LIGHT_DIRECTIONS as ab, RENDER_OUTLINE_COLOR_MODES as ac, RENDER_OUTLINE_WIDTH_DEFAULTS as ad, RENDER_SHADOW_MODES as ae, RENDER_SHADOW_RADIUS as af, RENDER_SHADOW_STRENGTHS as ag, RENDER_SHADOW_TYPES as ah, RENDER_SHADOW_TYPE_RULES as ai, RENDER_STYLES as aj, RENDER_STYLE_DEFAULTS as ak, RENDER_TONE_MODES as al, type RegisterEntryPayload as am, type RegisterPayload as an, type RenderIssue as ao, type RenderLightDirection as ap, type RenderLightSettings as aq, type RenderOutlineColorMode as ar, type RenderOutlineSettings as as, type RenderSettingsValidation as at, type RenderShadingSettings as au, type RenderShadowMode as av, type RenderShadowType as aw, type RenderShadowTypeRule as ax, type RenderToneMode as ay, type RenderToneSettings as az, type SetRenderPayload as b, viewFitKind as b$, VIEW_BODY_NAME as b0, VIEW_DEFAULTS as b1, VIEW_FACE_NAME as b2, VIEW_HOLD_MS as b3, VIEW_SCALE_LIMITS as b4, VIEW_TRANSITION_MS as b5, VISEME_ALIASES as b6, VRM1_FALLBACK_OF_VISEME as b7, VRM1_PRESET_OF_VISEME as b8, VRM1_VISEME_PRESETS as b9, lightDirectionPosition as bA, mergeRender as bB, normalizeViseme as bC, oppositeLightDirection as bD, panViewBy as bE, parseKeyList as bF, parseSetBlinkPayload as bG, parseSetGarmentsPayload as bH, parseSetPoseProbePayload as bI, parseSetRenderPayload as bJ, parseViewPreset as bK, parseViewPresets as bL, pinchView as bM, reduce as bN, reduceAll as bO, resolveRenderSettings as bP, resolveViewPresets as bQ, resolveViewTarget as bR, rmsAmplitude as bS, sampleViewTransition as bT, screenToViewPoint as bU, selectAutoView as bV, setViewCurrent as bW, startViewTransition as bX, stepViewTransition as bY, toVrm1Preset as bZ, validateRenderSettings as b_, type ViewApplyErrorCode as ba, type ViewBox as bb, type ViewChangeEvent as bc, type ViewChangePayload as bd, type ViewFitKind as be, type ViewPresetIssue as bf, type ViewPresetParseResult as bg, type ViewTransition as bh, VisemeOrderError as bi, type Vrm1VisemePreset as bj, applySnapshot as bk, authoredRender as bl, clampViewPreset as bm, cloneViewPreset as bn, compositeVisemesLast as bo, createInitialState as bp, createMouthWriteGuard as bq, easeInOutCubic as br, envelopeFromLevels as bs, envelopeStep as bt, fitContentSize as bu, fromEngineEvent as bv, isStageEvent as bw, isStageEventType as bx, isViseme as by, lerpViewPreset as bz, type ViewTarget as c, viewFrameForAlign as c0, viewPointToScreen as c1, viewPresetsEqual as c2, viewTransitionProgress as c3, viewsEqual as c4, type ViewApplyOptions as d, type ViewApplyResult as e, type ViewMetrics as f, type ViewPreset as g, type RenderSettings as h, type SetPoseProbePayload as i, type RenderStyle as j, type SetGarmentsPayload as k, type StageEvent as l, type ViewSource as m, type StageWarning as n, type AutoZoomOptions as o, type AvatarStateSnapshot as p, type ActiveDyad as q, type AiExpressionUpdateEvent as r, type AppearancePreview as s, type AppearanceUpdateEvent as t, type AppearanceUpdatePayload as u, type AutoZoomDecision as v, type AutoZoomInput as w, type AutoZoomReason as x, type AvatarPresenceRejectedEvent as y, type AvatarRegisterEvent as z };
