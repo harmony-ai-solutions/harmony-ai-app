@@ -2115,6 +2115,296 @@ function parseBlink(raw, issues) {
   }
   return { morphs, interval, duration };
 }
+function emptyBehaviour() {
+  return {
+    gaze: {
+      mode: null,
+      headShare: null,
+      glanceEvery: null,
+      glanceHold: null,
+      saccadeEvery: null,
+      saccadeDegrees: null
+    },
+    life: {
+      idle: null,
+      breath: null,
+      micro: null,
+      listeningNod: null,
+      breathBeforeSpeaking: null,
+      blink: null
+    },
+    states: {
+      thinking: { gaze: null, glance: null, blink: null },
+      listening: { gaze: null, glance: null, blink: null },
+      speaking: { gaze: null, glance: null, blink: null }
+    }
+  };
+}
+function behaviourRange(value, path, issues, minimum = 0) {
+  if (value === void 0 || value === null) return null;
+  if (Array.isArray(value) && value.length === 2 && typeof value[0] === "number" && typeof value[1] === "number" && Number.isFinite(value[0]) && Number.isFinite(value[1]) && value[0] >= minimum && value[1] >= value[0]) {
+    return [value[0], value[1]];
+  }
+  noteIssue(
+    issues,
+    "malformed_behaviour",
+    path,
+    `${path} must be [min, max] with min <= max; ignored`
+  );
+  return null;
+}
+function behaviourBoolean(value, path, issues) {
+  if (value === void 0 || value === null) return null;
+  if (typeof value === "boolean") return value;
+  noteIssue(issues, "malformed_behaviour", path, `${path} must be a boolean; ignored`);
+  return null;
+}
+function behaviourNumber(value, path, issues, minimum, maximum) {
+  if (value === void 0 || value === null) return null;
+  if (typeof value === "number" && Number.isFinite(value) && value >= minimum && value <= maximum) {
+    return value;
+  }
+  noteIssue(
+    issues,
+    "malformed_behaviour",
+    path,
+    `${path} must be a number in [${minimum}, ${maximum}]; ignored`
+  );
+  return null;
+}
+function behaviourWord(value, allowed, path, issues) {
+  if (value === void 0 || value === null) return null;
+  if (typeof value === "string" && allowed.includes(value)) {
+    return value;
+  }
+  noteIssue(
+    issues,
+    "malformed_behaviour",
+    path,
+    `${path} must be one of ${allowed.join(", ")}; ignored`
+  );
+  return null;
+}
+function parseBehaviourGaze(raw, issues) {
+  const spec = {
+    mode: null,
+    headShare: null,
+    glanceEvery: null,
+    glanceHold: null,
+    saccadeEvery: null,
+    saccadeDegrees: null
+  };
+  if (raw === void 0 || raw === null) return spec;
+  if (!isRecord5(raw)) {
+    noteIssue(issues, "malformed_behaviour", "behaviour.gaze", "behaviour.gaze is not an object; ignored");
+    return spec;
+  }
+  noteUnknownFields(raw, ["mode", "headShare", "glance", "saccade"], "behaviour.gaze", issues);
+  spec.mode = behaviourWord(raw.mode, ["life", "user", "none"], "behaviour.gaze.mode", issues);
+  spec.headShare = behaviourNumber(raw.headShare, "behaviour.gaze.headShare", issues, 0, 1);
+  if (raw.glance !== void 0 && raw.glance !== null) {
+    if (!isRecord5(raw.glance)) {
+      noteIssue(issues, "malformed_behaviour", "behaviour.gaze.glance", "behaviour.gaze.glance is not an object; ignored");
+    } else {
+      noteUnknownFields(raw.glance, ["every", "hold"], "behaviour.gaze.glance", issues);
+      spec.glanceEvery = behaviourRange(raw.glance.every, "behaviour.gaze.glance.every", issues, 0.01);
+      spec.glanceHold = behaviourRange(raw.glance.hold, "behaviour.gaze.glance.hold", issues, 0);
+    }
+  }
+  if (raw.saccade !== void 0 && raw.saccade !== null) {
+    if (!isRecord5(raw.saccade)) {
+      noteIssue(issues, "malformed_behaviour", "behaviour.gaze.saccade", "behaviour.gaze.saccade is not an object; ignored");
+    } else {
+      noteUnknownFields(raw.saccade, ["every", "degrees"], "behaviour.gaze.saccade", issues);
+      spec.saccadeEvery = behaviourRange(raw.saccade.every, "behaviour.gaze.saccade.every", issues, 0.01);
+      const degrees = raw.saccade.degrees;
+      if (degrees !== void 0 && degrees !== null) {
+        if (typeof degrees === "number") {
+          const value = behaviourNumber(degrees, "behaviour.gaze.saccade.degrees", issues, 0, 90);
+          if (value !== null) spec.saccadeDegrees = { yaw: value, pitch: value };
+        } else if (isRecord5(degrees)) {
+          noteUnknownFields(degrees, ["yaw", "pitch"], "behaviour.gaze.saccade.degrees", issues);
+          const yaw = behaviourNumber(degrees.yaw, "behaviour.gaze.saccade.degrees.yaw", issues, 0, 90);
+          const pitch = behaviourNumber(degrees.pitch, "behaviour.gaze.saccade.degrees.pitch", issues, 0, 90);
+          if (yaw !== null || pitch !== null) {
+            spec.saccadeDegrees = { yaw: yaw ?? 4.6, pitch: pitch ?? 2.9 };
+          }
+        } else {
+          noteIssue(
+            issues,
+            "malformed_behaviour",
+            "behaviour.gaze.saccade.degrees",
+            "behaviour.gaze.saccade.degrees must be a number or { yaw, pitch }; ignored"
+          );
+        }
+      }
+    }
+  }
+  return spec;
+}
+function parseBehaviourLife(raw, issues) {
+  const spec = {
+    idle: null,
+    breath: null,
+    micro: null,
+    listeningNod: null,
+    breathBeforeSpeaking: null,
+    blink: null
+  };
+  if (raw === void 0 || raw === null) return spec;
+  if (!isRecord5(raw)) {
+    noteIssue(issues, "malformed_behaviour", "behaviour.life", "behaviour.life is not an object; ignored");
+    return spec;
+  }
+  noteUnknownFields(
+    raw,
+    ["idle", "breath", "micro", "listeningNod", "breathBeforeSpeaking", "blink"],
+    "behaviour.life",
+    issues
+  );
+  spec.idle = behaviourWord(raw.idle, ["life", "sine"], "behaviour.life.idle", issues);
+  if (raw.breath !== void 0 && raw.breath !== null) {
+    if (typeof raw.breath === "boolean") {
+      spec.breath = { enabled: raw.breath, rate: null, depth: null };
+    } else if (isRecord5(raw.breath)) {
+      noteUnknownFields(raw.breath, ["enabled", "rate", "depth"], "behaviour.life.breath", issues);
+      spec.breath = {
+        enabled: behaviourBoolean(raw.breath.enabled, "behaviour.life.breath.enabled", issues),
+        rate: behaviourRange(raw.breath.rate, "behaviour.life.breath.rate", issues, 1),
+        depth: behaviourNumber(raw.breath.depth, "behaviour.life.breath.depth", issues, 0, 5)
+      };
+    } else {
+      noteIssue(issues, "malformed_behaviour", "behaviour.life.breath", "behaviour.life.breath is not an object; ignored");
+    }
+  }
+  if (raw.micro !== void 0 && raw.micro !== null) {
+    if (typeof raw.micro === "boolean") {
+      spec.micro = raw.micro ? null : 0;
+    } else if (typeof raw.micro === "number") {
+      spec.micro = behaviourNumber(raw.micro, "behaviour.life.micro", issues, 0, 5);
+    } else if (isRecord5(raw.micro)) {
+      noteUnknownFields(raw.micro, ["scale"], "behaviour.life.micro", issues);
+      spec.micro = behaviourNumber(raw.micro.scale, "behaviour.life.micro.scale", issues, 0, 5);
+    } else {
+      noteIssue(issues, "malformed_behaviour", "behaviour.life.micro", "behaviour.life.micro must be a number, boolean or object; ignored");
+    }
+  }
+  if (raw.listeningNod !== void 0 && raw.listeningNod !== null) {
+    if (typeof raw.listeningNod === "boolean") {
+      spec.listeningNod = { enabled: raw.listeningNod, chance: null, minGap: null, double: null };
+    } else if (isRecord5(raw.listeningNod)) {
+      noteUnknownFields(
+        raw.listeningNod,
+        ["enabled", "chance", "minGap", "double"],
+        "behaviour.life.listeningNod",
+        issues
+      );
+      spec.listeningNod = {
+        enabled: behaviourBoolean(
+          raw.listeningNod.enabled,
+          "behaviour.life.listeningNod.enabled",
+          issues
+        ),
+        chance: behaviourNumber(raw.listeningNod.chance, "behaviour.life.listeningNod.chance", issues, 0, 1),
+        minGap: behaviourNumber(raw.listeningNod.minGap, "behaviour.life.listeningNod.minGap", issues, 0, 3600),
+        double: behaviourNumber(raw.listeningNod.double, "behaviour.life.listeningNod.double", issues, 0, 1)
+      };
+    } else {
+      noteIssue(issues, "malformed_behaviour", "behaviour.life.listeningNod", "behaviour.life.listeningNod is not an object; ignored");
+    }
+  }
+  if (raw.breathBeforeSpeaking !== void 0 && raw.breathBeforeSpeaking !== null) {
+    if (typeof raw.breathBeforeSpeaking === "boolean") {
+      spec.breathBeforeSpeaking = { enabled: raw.breathBeforeSpeaking, chance: null, minGap: null };
+    } else if (isRecord5(raw.breathBeforeSpeaking)) {
+      noteUnknownFields(
+        raw.breathBeforeSpeaking,
+        ["enabled", "chance", "minGap"],
+        "behaviour.life.breathBeforeSpeaking",
+        issues
+      );
+      spec.breathBeforeSpeaking = {
+        enabled: behaviourBoolean(
+          raw.breathBeforeSpeaking.enabled,
+          "behaviour.life.breathBeforeSpeaking.enabled",
+          issues
+        ),
+        chance: behaviourNumber(
+          raw.breathBeforeSpeaking.chance,
+          "behaviour.life.breathBeforeSpeaking.chance",
+          issues,
+          0,
+          1
+        ),
+        minGap: behaviourNumber(
+          raw.breathBeforeSpeaking.minGap,
+          "behaviour.life.breathBeforeSpeaking.minGap",
+          issues,
+          0,
+          3600
+        )
+      };
+    } else {
+      noteIssue(issues, "malformed_behaviour", "behaviour.life.breathBeforeSpeaking", "behaviour.life.breathBeforeSpeaking is not an object; ignored");
+    }
+  }
+  if (raw.blink !== void 0 && raw.blink !== null) {
+    if (!isRecord5(raw.blink)) {
+      noteIssue(issues, "malformed_behaviour", "behaviour.life.blink", "behaviour.life.blink is not an object; ignored");
+    } else {
+      noteUnknownFields(raw.blink, ["speakingEvery", "double"], "behaviour.life.blink", issues);
+      spec.blink = {
+        speakingEvery: behaviourRange(raw.blink.speakingEvery, "behaviour.life.blink.speakingEvery", issues, 0.05),
+        double: behaviourNumber(raw.blink.double, "behaviour.life.blink.double", issues, 0, 1)
+      };
+    }
+  }
+  return spec;
+}
+var GAZE_WORDS = ["user", "down", "away", "none", "thinking"];
+function parseStateBehaviour(raw, path, issues) {
+  const spec = { gaze: null, glance: null, blink: null };
+  if (raw === void 0 || raw === null) return spec;
+  if (!isRecord5(raw)) {
+    noteIssue(issues, "malformed_behaviour", path, `${path} is not an object; ignored`);
+    return spec;
+  }
+  noteUnknownFields(raw, ["gaze", "glance", "blink"], path, issues);
+  spec.gaze = behaviourWord(raw.gaze, GAZE_WORDS, `${path}.gaze`, issues);
+  spec.glance = behaviourNumber(raw.glance, `${path}.glance`, issues, 0, 100);
+  spec.blink = behaviourNumber(raw.blink, `${path}.blink`, issues, 0, 100);
+  return spec;
+}
+function parseVrmBehaviour(raw, issues = []) {
+  const decoded = maybeJson2(raw);
+  if (decoded === void 0 || decoded === null) return emptyBehaviour();
+  if (!isRecord5(decoded)) {
+    noteIssue(
+      issues,
+      "malformed_behaviour",
+      "behaviour",
+      "behaviour is not an object; ignored"
+    );
+    return emptyBehaviour();
+  }
+  noteUnknownFields(decoded, ["gaze", "life", "states"], "behaviour", issues);
+  const spec = emptyBehaviour();
+  spec.gaze = parseBehaviourGaze(decoded.gaze, issues);
+  spec.life = parseBehaviourLife(decoded.life, issues);
+  if (decoded.states !== void 0 && decoded.states !== null) {
+    if (!isRecord5(decoded.states)) {
+      noteIssue(issues, "malformed_behaviour", "behaviour.states", "behaviour.states is not an object; ignored");
+    } else {
+      noteUnknownFields(decoded.states, ["thinking", "listening", "speaking"], "behaviour.states", issues);
+      spec.states = {
+        thinking: parseStateBehaviour(decoded.states.thinking, "behaviour.states.thinking", issues),
+        listening: parseStateBehaviour(decoded.states.listening, "behaviour.states.listening", issues),
+        speaking: parseStateBehaviour(decoded.states.speaking, "behaviour.states.speaking", issues)
+      };
+    }
+  }
+  return spec;
+}
 function collectRender(value, issues) {
   if (value === void 0 || value === null) return null;
   const decoded = maybeJson2(value);
@@ -2307,6 +2597,7 @@ var BlinkScheduler = class {
   firstMaxMs;
   intervalMinMs;
   intervalMaxMs;
+  doubleProbability;
   durationMs;
   closeMs;
   holdMs;
@@ -2328,6 +2619,8 @@ var BlinkScheduler = class {
     this.intervalMaxMs = hasInterval ? interval[1] : BLINK_INTERVAL_MAX_MS;
     this.firstMinMs = hasInterval ? interval[0] : BLINK_FIRST_MIN_MS;
     this.firstMaxMs = hasInterval ? interval[1] : BLINK_FIRST_MAX_MS;
+    const doubleProbability = options.doubleProbability;
+    this.doubleProbability = typeof doubleProbability === "number" && Number.isFinite(doubleProbability) ? Math.min(1, Math.max(0, doubleProbability)) : BLINK_DOUBLE_PROBABILITY;
     const duration = typeof options.durationMs === "number" && Number.isFinite(options.durationMs) && options.durationMs > 0 ? options.durationMs : BLINK_DURATION_MS;
     this.durationMs = duration;
     if (duration === BLINK_DURATION_MS) {
@@ -2366,7 +2659,7 @@ var BlinkScheduler = class {
       if (this.secondOfDouble) {
         this.secondOfDouble = false;
         this.nextBlinkAtMs = startAt + this.sampleInterval();
-      } else if (this.random01() < BLINK_DOUBLE_PROBABILITY) {
+      } else if (this.random01() < this.doubleProbability) {
         this.secondOfDouble = true;
         this.nextBlinkAtMs = startAt + this.sampleDoubleGap();
       } else {
@@ -2387,6 +2680,31 @@ var BlinkScheduler = class {
     } else {
       this.nextBlinkAtMs = null;
     }
+  }
+  /**
+   * Change the regular interval bounds and double-blink probability (0.15.0).
+   * A state change reschedules the next regular blink from now; a pending
+   * second blink of a double blink keeps its short gap. Returns whether the
+   * schedule changed.
+   */
+  setSchedule(minMs, maxMs, doubleProbability) {
+    const valid = typeof minMs === "number" && typeof maxMs === "number" && Number.isFinite(minMs) && Number.isFinite(maxMs) && minMs >= 0 && maxMs >= minMs;
+    if (!valid) return false;
+    const probability = typeof doubleProbability === "number" && Number.isFinite(doubleProbability) ? Math.min(1, Math.max(0, doubleProbability)) : this.doubleProbability;
+    if (this.intervalMinMs === minMs && this.intervalMaxMs === maxMs && this.doubleProbability === probability) {
+      return false;
+    }
+    this.intervalMinMs = minMs;
+    this.intervalMaxMs = maxMs;
+    this.doubleProbability = probability;
+    if (this.enabled && !this.secondOfDouble) {
+      this.nextBlinkAtMs = this.nowMs + this.sampleInterval();
+    }
+    return true;
+  }
+  /** Current regular interval bounds in ms (for diagnostics/tests). */
+  getIntervalMs() {
+    return [this.intervalMinMs, this.intervalMaxMs];
   }
   /** Is the scheduler enabled? */
   isEnabled() {
@@ -2960,6 +3278,1112 @@ var VrmFaceChannel = class {
   }
 };
 
+// src/adapters/vrm/life.ts
+function createSeededRandom(seed) {
+  let state = (Number.isFinite(seed) ? Math.floor(seed) : 0) >>> 0;
+  return () => {
+    state = state + 1831565813 >>> 0;
+    let t = state;
+    t = Math.imul(t ^ t >>> 15, t | 1);
+    t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+var VRM_DEFAULT_MOTION_SEED = 1592595879;
+function clampNumber(value, min, max) {
+  if (!Number.isFinite(value)) return min;
+  if (value < min) return min;
+  if (value > max) return max;
+  return value;
+}
+function lerpNumber(a, b, t) {
+  return a + (b - a) * t;
+}
+function smoothStep(t) {
+  const u = clampNumber(t, 0, 1);
+  return u * u * (3 - 2 * u);
+}
+function hashLattice(seed, index) {
+  let x = Math.imul(index, 374761393) + Math.imul(seed, 668265263) | 0;
+  x = Math.imul(x ^ x >>> 13, 1274126177);
+  x = Math.imul(x ^ x >>> 16, 1103515245);
+  return ((x ^ x >>> 15) >>> 0) / 4294967295 * 2 - 1;
+}
+function valueNoise1D(seed, t, scaleSeconds) {
+  const scale = scaleSeconds > 1e-4 ? scaleSeconds : 1;
+  const x = t / scale;
+  const i = Math.floor(x);
+  const f = x - i;
+  const a = hashLattice(seed, i);
+  const b = hashLattice(seed, i + 1);
+  return lerpNumber(a, b, smoothStep(f));
+}
+function criticallyDampedStep(x, v, target, dtSeconds, stiffness) {
+  const dt = Math.max(0, dtSeconds);
+  if (dt === 0) return { x, v };
+  const omega = Math.sqrt(Math.max(0, stiffness));
+  if (omega === 0) return { x, v };
+  const delta = x - target;
+  const c2 = v + omega * delta;
+  const decay = Math.exp(-omega * dt);
+  const nx = target + (delta + c2 * dt) * decay;
+  const nv = (v - omega * c2 * dt) * decay;
+  return { x: nx, v: nv };
+}
+var LIFE_PROFILES = {
+  idle: 1,
+  listening: 0.5,
+  thinking: 0.6,
+  speaking: 1.3
+};
+var LIFE_PROFILE_IN_SECONDS = 1.6;
+var LIFE_PROFILE_OUT_SECONDS = 3;
+var LIFE_BREATH_MIN_RATE = 12;
+var LIFE_BREATH_MAX_RATE = 20;
+var LIFE_BREATH_BASE_DEPTH_DEG = 0.9;
+var LIFE_BREATH_SHOULDER_RATIO = 0.6 / 0.9;
+var LIFE_BREATH_INHALE_FRACTION = 0.4;
+var LIFE_BREATH_EXHALE_FRACTION = 0.6;
+var LIFE_BREATH_DEPTH_WANDER = 1 / 3;
+var LIFE_DEEP_BREATH_EVERY_MIN = 20;
+var LIFE_DEEP_BREATH_EVERY_MAX = 60;
+var LIFE_DEEP_BREATH_SECONDS = 2;
+var LIFE_DEEP_BREATH_FACTOR = 1.5;
+var LIFE_MICRO = {
+  headSlow: { yaw: 1.5, pitch: 1, roll: 0.8, scale: [4, 9] },
+  headFast: { amplitude: 0.6, scale: [1, 2] },
+  neck: { amplitude: 0.6, scale: [4, 9] },
+  upperChest: { amplitude: 0.5, scale: [4, 9] },
+  hips: { roll: 0.8, yaw: 1.2, scale: [6, 12] },
+  arms: { upper: 0.9, lower: 1, scale: [5, 10] }
+};
+var LIFE_DRIFT = {
+  minDegrees: 1,
+  maxDegrees: 2.6,
+  everyMinSeconds: 6,
+  everyMaxSeconds: 15,
+  stiffness: 6
+};
+var LIFE_ACCENT = {
+  minDegrees: 0.5,
+  maxDegrees: 1.5,
+  everyMinSeconds: 0.9,
+  everyMaxSeconds: 2.5,
+  stiffness: 15
+};
+var LIFE_LISTENING = {
+  spineLeanDegrees: 2,
+  headTiltDegrees: 3
+};
+var LIFE_LISTENING_HOLD_SECONDS = 2;
+var LIFE_NOD = {
+  chance: 1 / 3,
+  minGapSeconds: 8,
+  doubleChance: 0.2,
+  degrees: 4,
+  durationSeconds: 0.6,
+  doubleGapSeconds: 0.15,
+  minListenSeconds: 1.5,
+  longEveryMinSeconds: 45,
+  longEveryMaxSeconds: 75
+};
+var LIFE_BREATH_BEFORE_SPEAKING = {
+  chance: 1 / 3,
+  minGapSeconds: 20,
+  degrees: 1.5,
+  attackSeconds: 0.35,
+  releaseSeconds: 1.2
+};
+function makeChannel(random, amplitude, minScale, maxScale) {
+  return {
+    seed: Math.floor(random() * 2147483647) + 1,
+    scale: lerpNumber(minScale, maxScale, random()),
+    amplitude
+  };
+}
+function sampleChannel(channel, t) {
+  return channel.amplitude * valueNoise1D(channel.seed, t, channel.scale);
+}
+var VrmLife = class {
+  random;
+  spec;
+  breathEnabled;
+  microScale;
+  nodEnabled;
+  nodChance;
+  nodGap;
+  nodDoubleChance;
+  inhaleEnabled;
+  inhaleChance;
+  inhaleGap;
+  time = 0;
+  previousSpeaking = false;
+  previousListening = false;
+  listeningSince = 0;
+  longListenStartedAt = null;
+  nextLongNodAt = null;
+  // Breathing configuration and deep-breath schedule.
+  breathNominalPerMin;
+  breathRateWanderPerMin;
+  breathWanderPeriod;
+  breathDepthScale;
+  breathDepthNoise;
+  nextDeepBreathAt;
+  deepBreathStartedAt = null;
+  // Micro-movement channels.
+  headSlowYaw;
+  headSlowPitch;
+  headSlowRoll;
+  headFastYaw;
+  headFastPitch;
+  headFastRoll;
+  neckYaw;
+  neckPitch;
+  neckRoll;
+  chestYaw;
+  chestPitch;
+  chestRoll;
+  hipsRoll;
+  hipsYaw;
+  leftUpperArmRoll;
+  rightUpperArmRoll;
+  leftLowerArmYaw;
+  rightLowerArmYaw;
+  // Idle drift and speech accents (critically damped springs).
+  drift = {
+    targetYaw: 0,
+    targetPitch: 0,
+    yaw: 0,
+    pitch: 0,
+    vYaw: 0,
+    vPitch: 0
+  };
+  nextDriftAt;
+  accent = {
+    targetYaw: 0,
+    targetPitch: 0,
+    yaw: 0,
+    pitch: 0,
+    vYaw: 0,
+    vPitch: 0
+  };
+  nextAccentAt = 0;
+  // Profile blending.
+  state = "idle";
+  profile = LIFE_PROFILES.idle;
+  profileTransition = null;
+  // Listening lean/tilt blend (same 1.6 s in / 3 s out timing).
+  listeningWeight = 0;
+  listeningTransition = null;
+  /** Absolute time until which the listening profile is held after a pause. */
+  listeningHoldUntil = null;
+  // Nods and the breath before speaking.
+  lastNodAt = -Infinity;
+  nodStart = null;
+  nodDouble = false;
+  lastInhaleAt = -Infinity;
+  inhaleStart = null;
+  constructor(options = {}) {
+    this.random = typeof options.random === "function" ? options.random : createSeededRandom(VRM_DEFAULT_MOTION_SEED ^ 7998);
+    this.spec = options.spec ?? null;
+    const spec = this.spec;
+    this.breathEnabled = spec?.breath?.enabled !== false;
+    const rateRange = spec?.breath?.rate ?? [LIFE_BREATH_MIN_RATE, LIFE_BREATH_MAX_RATE];
+    const rateMin = clampNumber(Math.min(rateRange[0], rateRange[1]), LIFE_BREATH_MIN_RATE, LIFE_BREATH_MAX_RATE);
+    const rateMax = clampNumber(Math.max(rateRange[0], rateRange[1]), LIFE_BREATH_MIN_RATE, LIFE_BREATH_MAX_RATE);
+    this.breathNominalPerMin = lerpNumber(rateMin + 2, Math.max(rateMin + 2, rateMax - 2), this.random());
+    this.breathRateWanderPerMin = Math.min(2, this.breathNominalPerMin - rateMin, rateMax - this.breathNominalPerMin, 2);
+    this.breathWanderPeriod = 20 + this.random() * 20;
+    this.breathDepthScale = LIFE_BREATH_BASE_DEPTH_DEG * (typeof spec?.breath?.depth === "number" ? spec.breath.depth : 1);
+    this.breathDepthNoise = makeChannel(this.random, 1, 18, 35);
+    this.nextDeepBreathAt = LIFE_DEEP_BREATH_EVERY_MIN + this.random() * (LIFE_DEEP_BREATH_EVERY_MAX - LIFE_DEEP_BREATH_EVERY_MIN);
+    this.microScale = typeof spec?.micro === "number" ? Math.max(0, spec.micro) : 1;
+    this.headSlowYaw = makeChannel(this.random, LIFE_MICRO.headSlow.yaw, 4, 9);
+    this.headSlowPitch = makeChannel(this.random, LIFE_MICRO.headSlow.pitch, 4, 9);
+    this.headSlowRoll = makeChannel(this.random, LIFE_MICRO.headSlow.roll, 4, 9);
+    this.headFastYaw = makeChannel(this.random, LIFE_MICRO.headFast.amplitude, 1, 2);
+    this.headFastPitch = makeChannel(this.random, LIFE_MICRO.headFast.amplitude, 1, 2);
+    this.headFastRoll = makeChannel(this.random, LIFE_MICRO.headFast.amplitude, 1, 2);
+    this.neckYaw = makeChannel(this.random, LIFE_MICRO.neck.amplitude, 4, 9);
+    this.neckPitch = makeChannel(this.random, LIFE_MICRO.neck.amplitude, 4, 9);
+    this.neckRoll = makeChannel(this.random, LIFE_MICRO.neck.amplitude, 4, 9);
+    this.chestYaw = makeChannel(this.random, LIFE_MICRO.upperChest.amplitude, 4, 9);
+    this.chestPitch = makeChannel(this.random, LIFE_MICRO.upperChest.amplitude, 4, 9);
+    this.chestRoll = makeChannel(this.random, LIFE_MICRO.upperChest.amplitude, 4, 9);
+    this.hipsRoll = makeChannel(this.random, LIFE_MICRO.hips.roll, 6, 12);
+    this.hipsYaw = makeChannel(this.random, LIFE_MICRO.hips.yaw, 6, 12);
+    this.leftUpperArmRoll = makeChannel(this.random, LIFE_MICRO.arms.upper, 5, 10);
+    this.rightUpperArmRoll = makeChannel(this.random, LIFE_MICRO.arms.upper, 5, 10);
+    this.leftLowerArmYaw = makeChannel(this.random, LIFE_MICRO.arms.lower, 5, 10);
+    this.rightLowerArmYaw = makeChannel(this.random, LIFE_MICRO.arms.lower, 5, 10);
+    this.nextDriftAt = LIFE_DRIFT.everyMinSeconds + this.random() * (LIFE_DRIFT.everyMaxSeconds - LIFE_DRIFT.everyMinSeconds);
+    this.nextAccentAt = LIFE_ACCENT.everyMinSeconds + this.random() * (LIFE_ACCENT.everyMaxSeconds - LIFE_ACCENT.everyMinSeconds);
+    this.nodEnabled = spec?.listeningNod?.enabled !== false;
+    this.nodChance = typeof spec?.listeningNod?.chance === "number" ? spec.listeningNod.chance : LIFE_NOD.chance;
+    this.nodGap = typeof spec?.listeningNod?.minGap === "number" ? spec.listeningNod.minGap : LIFE_NOD.minGapSeconds;
+    this.nodDoubleChance = typeof spec?.listeningNod?.double === "number" ? spec.listeningNod.double : LIFE_NOD.doubleChance;
+    this.inhaleEnabled = spec?.breathBeforeSpeaking?.enabled !== false;
+    this.inhaleChance = typeof spec?.breathBeforeSpeaking?.chance === "number" ? spec.breathBeforeSpeaking.chance : LIFE_BREATH_BEFORE_SPEAKING.chance;
+    this.inhaleGap = typeof spec?.breathBeforeSpeaking?.minGap === "number" ? spec.breathBeforeSpeaking.minGap : LIFE_BREATH_BEFORE_SPEAKING.minGapSeconds;
+  }
+  /** Current internal time in seconds (advanced only by `update`). */
+  getTime() {
+    return this.time;
+  }
+  /** The current blended profile scale. */
+  getProfile() {
+    return this.profile;
+  }
+  update(dtMs, input) {
+    const dt = typeof dtMs === "number" && Number.isFinite(dtMs) ? Math.max(0, dtMs) : 0;
+    const dtSeconds = dt / 1e3;
+    const startTime = this.time;
+    const endTime = startTime + dtSeconds;
+    const speaking = input.speaking === true;
+    const listening = input.listening === true;
+    const thinking = input.thinking === true;
+    const speakingRose = speaking && !this.previousSpeaking;
+    const speakingFell = !speaking && this.previousSpeaking;
+    const listeningRose = listening && !this.previousListening;
+    const listeningFell = !listening && this.previousListening;
+    if (listeningRose) this.listeningSince = startTime;
+    if (listeningFell) {
+      const duration = this.previousListening ? startTime - this.listeningSince : 0;
+      if (duration >= LIFE_NOD.minListenSeconds && !speaking) {
+        this.maybePauseNod(startTime);
+      }
+      this.longListenStartedAt = null;
+      this.nextLongNodAt = null;
+    }
+    if (speaking) {
+      this.longListenStartedAt = null;
+      this.nextLongNodAt = null;
+    }
+    if (speakingRose && this.nodStart !== null) {
+      this.nodStart = null;
+    }
+    if (listening && !speaking) {
+      if (this.longListenStartedAt === null) {
+        this.longListenStartedAt = startTime;
+        this.nextLongNodAt = startTime + lerpNumber(LIFE_NOD.longEveryMinSeconds, LIFE_NOD.longEveryMaxSeconds, this.random());
+      } else if (this.nodEnabled && this.nextLongNodAt !== null && startTime >= this.nextLongNodAt) {
+        if (startTime - this.lastNodAt >= this.nodGap) {
+          this.triggerNod(startTime);
+        }
+        this.nextLongNodAt = startTime + lerpNumber(LIFE_NOD.longEveryMinSeconds, LIFE_NOD.longEveryMaxSeconds, this.random());
+      }
+    }
+    if (speakingRose && this.inhaleEnabled && endTime - this.lastInhaleAt >= this.inhaleGap) {
+      if (this.random() < this.inhaleChance) {
+        this.inhaleStart = startTime;
+        this.lastInhaleAt = startTime;
+      }
+    }
+    if (listening) {
+      if (listeningRose) {
+        this.listeningHoldUntil = null;
+        if (this.listeningWeight !== 1 || this.listeningTransition !== null) {
+          this.listeningTransition = {
+            from: this.listeningWeight,
+            to: 1,
+            start: startTime,
+            duration: LIFE_PROFILE_IN_SECONDS
+          };
+        }
+      }
+    } else if (listeningFell) {
+      this.listeningHoldUntil = startTime + LIFE_LISTENING_HOLD_SECONDS;
+    }
+    let effectiveListening = listening;
+    let listeningStateChangeAt = null;
+    if (listening) {
+      if (this.listeningTransition) {
+        this.listeningWeight = this.evaluateTransition(
+          this.listeningTransition,
+          this.listeningWeight,
+          endTime
+        );
+        if (endTime - this.listeningTransition.start >= this.listeningTransition.duration) {
+          this.listeningWeight = this.listeningTransition.to;
+          this.listeningTransition = null;
+        }
+      }
+    } else {
+      const holdUntil = this.listeningHoldUntil;
+      if (holdUntil !== null && endTime <= holdUntil) {
+        effectiveListening = true;
+        if (this.listeningTransition) {
+          this.listeningWeight = this.evaluateTransition(
+            this.listeningTransition,
+            this.listeningWeight,
+            endTime
+          );
+          if (endTime - this.listeningTransition.start >= this.listeningTransition.duration) {
+            this.listeningWeight = this.listeningTransition.to;
+            this.listeningTransition = null;
+          }
+        }
+      } else if (holdUntil !== null) {
+        effectiveListening = false;
+        const changeAt = holdUntil;
+        const valueAtExpiry = this.listeningTransition ? this.evaluateTransition(this.listeningTransition, this.listeningWeight, changeAt) : this.listeningWeight;
+        const progress = clampNumber(
+          (endTime - changeAt) / LIFE_PROFILE_OUT_SECONDS,
+          0,
+          1
+        );
+        this.listeningWeight = lerpNumber(valueAtExpiry, 0, progress);
+        if (progress >= 1 - 1e-9) {
+          this.listeningWeight = 0;
+          this.listeningTransition = null;
+        } else {
+          this.listeningTransition = {
+            from: valueAtExpiry,
+            to: 0,
+            start: changeAt,
+            duration: LIFE_PROFILE_OUT_SECONDS
+          };
+        }
+        this.listeningHoldUntil = null;
+        listeningStateChangeAt = changeAt;
+      } else {
+        effectiveListening = false;
+        if ((this.listeningTransition === null || this.listeningTransition.to !== 0) && this.listeningWeight !== 0) {
+          this.listeningTransition = {
+            from: this.listeningWeight,
+            to: 0,
+            start: startTime,
+            duration: LIFE_PROFILE_OUT_SECONDS
+          };
+        }
+        if (this.listeningTransition) {
+          this.listeningWeight = this.evaluateTransition(
+            this.listeningTransition,
+            this.listeningWeight,
+            endTime
+          );
+          if (endTime - this.listeningTransition.start >= this.listeningTransition.duration) {
+            this.listeningWeight = 0;
+            this.listeningTransition = null;
+          }
+        }
+      }
+    }
+    const desiredState = speaking ? "speaking" : effectiveListening ? "listening" : thinking ? "thinking" : "idle";
+    if (desiredState !== this.state) {
+      this.state = desiredState;
+      const target = LIFE_PROFILES[desiredState];
+      this.profileTransition = {
+        from: this.profile,
+        to: target,
+        start: listeningStateChangeAt ?? startTime,
+        duration: desiredState === "idle" ? LIFE_PROFILE_OUT_SECONDS : LIFE_PROFILE_IN_SECONDS
+      };
+    }
+    this.profile = this.evaluateTransition(
+      this.profileTransition,
+      this.profile,
+      endTime
+    );
+    if (this.profileTransition && endTime - this.profileTransition.start >= this.profileTransition.duration) {
+      this.profile = this.profileTransition.to;
+      this.profileTransition = null;
+    }
+    this.time = startTime;
+    while (this.nextDriftAt <= endTime) {
+      const at = Math.max(this.time, this.nextDriftAt);
+      this.advanceDrift(at - this.time);
+      this.time = at;
+      this.drift.targetYaw = this.randomPoseDegrees(1, 1);
+      this.drift.targetPitch = this.randomPoseDegrees(1, 1);
+      this.nextDriftAt += LIFE_DRIFT.everyMinSeconds + this.random() * (LIFE_DRIFT.everyMaxSeconds - LIFE_DRIFT.everyMinSeconds);
+    }
+    this.advanceDrift(endTime - this.time);
+    this.time = endTime;
+    if (!speaking) {
+      this.accent.targetYaw = 0;
+      this.accent.targetPitch = 0;
+      if (speakingFell) {
+        this.nextAccentAt = endTime + LIFE_ACCENT.everyMinSeconds + this.random() * (LIFE_ACCENT.everyMaxSeconds - LIFE_ACCENT.everyMinSeconds);
+      }
+    } else {
+      let cursor = endTime;
+      if (speakingRose) {
+        this.nextAccentAt = startTime + LIFE_ACCENT.everyMinSeconds + this.random() * (LIFE_ACCENT.everyMaxSeconds - LIFE_ACCENT.everyMinSeconds);
+      }
+      while (this.nextAccentAt <= cursor) {
+        const amp = lerpNumber(LIFE_ACCENT.minDegrees, LIFE_ACCENT.maxDegrees, this.random());
+        const yawSign = this.random() < 0.5 ? -1 : 1;
+        const pitchSign = this.random() < 0.5 ? -1 : 1;
+        this.accent.targetPitch = pitchSign * amp;
+        this.accent.targetYaw = yawSign * amp * 0.5;
+        this.nextAccentAt += LIFE_ACCENT.everyMinSeconds + this.random() * (LIFE_ACCENT.everyMaxSeconds - LIFE_ACCENT.everyMinSeconds);
+      }
+    }
+    this.advanceAccent(dtSeconds);
+    while (this.nextDeepBreathAt <= endTime) {
+      this.deepBreathStartedAt = this.nextDeepBreathAt;
+      this.nextDeepBreathAt += LIFE_DEEP_BREATH_EVERY_MIN + this.random() * (LIFE_DEEP_BREATH_EVERY_MAX - LIFE_DEEP_BREATH_EVERY_MIN);
+    }
+    if (this.deepBreathStartedAt !== null && endTime - this.deepBreathStartedAt >= LIFE_DEEP_BREATH_SECONDS) {
+      this.deepBreathStartedAt = null;
+    }
+    let breathAngle = 0;
+    if (this.breathEnabled) {
+      const nominal = this.breathNominalPerMin / 60;
+      const amp = this.breathRateWanderPerMin / 60;
+      const period = this.breathWanderPeriod;
+      const phase = nominal * endTime + amp * period / (2 * Math.PI) * Math.sin(2 * Math.PI * endTime / period);
+      const p = phase - Math.floor(phase);
+      const shape = p < LIFE_BREATH_INHALE_FRACTION ? smoothStep(p / LIFE_BREATH_INHALE_FRACTION) : 1 - smoothStep((p - LIFE_BREATH_INHALE_FRACTION) / LIFE_BREATH_EXHALE_FRACTION);
+      const depthWander = 1 + LIFE_BREATH_DEPTH_WANDER * sampleChannel(this.breathDepthNoise, endTime);
+      const depth = this.breathDepthScale * clampNumber(depthWander, 2 / 3, 4 / 3);
+      breathAngle = depth * shape;
+      if (this.deepBreathStartedAt !== null) {
+        const u = (endTime - this.deepBreathStartedAt) / LIFE_DEEP_BREATH_SECONDS;
+        if (u >= 0 && u < 1) {
+          breathAngle += (LIFE_DEEP_BREATH_FACTOR - 1) * depth * Math.sin(Math.PI * u);
+        }
+      }
+    }
+    const profile = this.profile;
+    const micro = profile * this.microScale;
+    const tNow = endTime;
+    const headYawMicro = micro * (sampleChannel(this.headSlowYaw, tNow) + sampleChannel(this.headFastYaw, tNow));
+    const headPitchMicro = micro * (sampleChannel(this.headSlowPitch, tNow) + sampleChannel(this.headFastPitch, tNow));
+    const headRollMicro = micro * (sampleChannel(this.headSlowRoll, tNow) + sampleChannel(this.headFastRoll, tNow));
+    const continuous = {
+      head: {
+        yaw: headYawMicro + this.drift.yaw,
+        pitch: headPitchMicro + this.drift.pitch + this.accent.pitch,
+        roll: headRollMicro + LIFE_LISTENING.headTiltDegrees * this.listeningWeight
+      },
+      neck: {
+        yaw: micro * sampleChannel(this.neckYaw, tNow),
+        pitch: micro * sampleChannel(this.neckPitch, tNow),
+        roll: micro * sampleChannel(this.neckRoll, tNow)
+      },
+      upperChest: {
+        yaw: micro * sampleChannel(this.chestYaw, tNow),
+        pitch: micro * sampleChannel(this.chestPitch, tNow) + breathAngle,
+        roll: micro * sampleChannel(this.chestRoll, tNow)
+      },
+      spine: {
+        yaw: 0,
+        pitch: LIFE_LISTENING.spineLeanDegrees * this.listeningWeight,
+        roll: 0
+      },
+      hips: {
+        yaw: micro * sampleChannel(this.hipsYaw, tNow),
+        pitch: 0,
+        roll: micro * sampleChannel(this.hipsRoll, tNow)
+      },
+      leftShoulder: {
+        yaw: 0,
+        pitch: 0,
+        roll: breathAngle * LIFE_BREATH_SHOULDER_RATIO
+      },
+      rightShoulder: {
+        yaw: 0,
+        pitch: 0,
+        roll: breathAngle * LIFE_BREATH_SHOULDER_RATIO
+      },
+      leftUpperArm: {
+        yaw: 0,
+        pitch: 0,
+        roll: micro * sampleChannel(this.leftUpperArmRoll, tNow)
+      },
+      rightUpperArm: {
+        yaw: 0,
+        pitch: 0,
+        roll: micro * sampleChannel(this.rightUpperArmRoll, tNow)
+      },
+      leftLowerArm: {
+        yaw: micro * sampleChannel(this.leftLowerArmYaw, tNow),
+        pitch: 0,
+        roll: 0
+      },
+      rightLowerArm: {
+        yaw: micro * sampleChannel(this.rightLowerArmYaw, tNow),
+        pitch: 0,
+        roll: 0
+      }
+    };
+    continuous.head.yaw = headYawMicro + this.drift.yaw + this.accent.yaw;
+    let nodPitch = 0;
+    if (this.nodStart !== null) {
+      if (speaking) {
+        this.nodStart = null;
+      } else {
+        const elapsed = endTime - this.nodStart;
+        const single = this.nodEnvelope(elapsed);
+        const second = this.nodDouble ? this.nodEnvelope(elapsed - (LIFE_NOD.durationSeconds + LIFE_NOD.doubleGapSeconds)) : 0;
+        nodPitch = -LIFE_NOD.degrees * (single + second);
+        const total = this.nodDouble ? LIFE_NOD.durationSeconds * 2 + LIFE_NOD.doubleGapSeconds : LIFE_NOD.durationSeconds;
+        if (elapsed >= total) this.nodStart = null;
+      }
+    }
+    let inhaleAngle = 0;
+    if (this.inhaleStart !== null) {
+      const elapsed = endTime - this.inhaleStart;
+      const total = LIFE_BREATH_BEFORE_SPEAKING.attackSeconds + LIFE_BREATH_BEFORE_SPEAKING.releaseSeconds;
+      if (elapsed < 0) {
+        inhaleAngle = 0;
+      } else if (elapsed <= LIFE_BREATH_BEFORE_SPEAKING.attackSeconds) {
+        inhaleAngle = LIFE_BREATH_BEFORE_SPEAKING.degrees * smoothStep(elapsed / LIFE_BREATH_BEFORE_SPEAKING.attackSeconds);
+      } else if (elapsed < total) {
+        inhaleAngle = LIFE_BREATH_BEFORE_SPEAKING.degrees * (1 - smoothStep(
+          (elapsed - LIFE_BREATH_BEFORE_SPEAKING.attackSeconds) / LIFE_BREATH_BEFORE_SPEAKING.releaseSeconds
+        ));
+      } else {
+        this.inhaleStart = null;
+      }
+    }
+    const events = {
+      head: { yaw: 0, pitch: nodPitch, roll: 0 },
+      upperChest: { yaw: 0, pitch: inhaleAngle, roll: 0 }
+    };
+    this.previousSpeaking = speaking;
+    this.previousListening = listening;
+    return { continuous, events, profile, state: this.state };
+  }
+  evaluateTransition(transition, current, endTime) {
+    if (!transition) return current;
+    if (endTime <= transition.start) return transition.from;
+    const progress = Math.min(
+      1,
+      Math.max(0, (endTime - transition.start) / Math.max(1e-6, transition.duration))
+    );
+    return lerpNumber(transition.from, transition.to, progress);
+  }
+  randomPoseDegrees(min, max) {
+    const magnitude = lerpNumber(min, max, this.random());
+    return this.random() < 0.5 ? -magnitude : magnitude;
+  }
+  advanceDrift(dtSeconds) {
+    const yaw = criticallyDampedStep(
+      this.drift.yaw,
+      this.drift.vYaw,
+      this.drift.targetYaw,
+      dtSeconds,
+      LIFE_DRIFT.stiffness
+    );
+    const pitch = criticallyDampedStep(
+      this.drift.pitch,
+      this.drift.vPitch,
+      this.drift.targetPitch,
+      dtSeconds,
+      LIFE_DRIFT.stiffness
+    );
+    this.drift.yaw = yaw.x;
+    this.drift.vYaw = yaw.v;
+    this.drift.pitch = pitch.x;
+    this.drift.vPitch = pitch.v;
+  }
+  advanceAccent(dtSeconds) {
+    const yaw = criticallyDampedStep(
+      this.accent.yaw,
+      this.accent.vYaw,
+      this.accent.targetYaw,
+      dtSeconds,
+      LIFE_ACCENT.stiffness
+    );
+    const pitch = criticallyDampedStep(
+      this.accent.pitch,
+      this.accent.vPitch,
+      this.accent.targetPitch,
+      dtSeconds,
+      LIFE_ACCENT.stiffness
+    );
+    this.accent.yaw = yaw.x;
+    this.accent.vYaw = yaw.v;
+    this.accent.pitch = pitch.x;
+    this.accent.vPitch = pitch.v;
+  }
+  nodEnvelope(elapsed) {
+    if (elapsed < 0 || elapsed >= LIFE_NOD.durationSeconds) return 0;
+    return Math.sin(Math.PI * elapsed / LIFE_NOD.durationSeconds);
+  }
+  maybePauseNod(at) {
+    if (!this.nodEnabled) return;
+    if (at - this.lastNodAt < this.nodGap) return;
+    if (this.random() >= this.nodChance) return;
+    this.triggerNod(at);
+  }
+  triggerNod(at) {
+    if (!this.nodEnabled) return;
+    if (at - this.lastNodAt < this.nodGap) return;
+    this.nodStart = at;
+    this.nodDouble = this.random() < this.nodDoubleChance;
+    this.lastNodAt = at;
+  }
+};
+
+// src/adapters/vrm/gaze.ts
+var GAZE_DEFAULTS = {
+  mode: "life",
+  headShare: 0.3,
+  glanceEvery: [3, 8],
+  glanceHold: [0.4, 1.2],
+  listeningGlanceEvery: [6, 15],
+  speakingGlanceEvery: [2, 6],
+  speakingGlanceHold: [0.5, 2],
+  glanceYawMin: 15,
+  glanceYawMax: 35,
+  glancePitchMin: 2,
+  glancePitchMax: 6,
+  saccadeEvery: [0.9, 3.2],
+  saccadeYawDegrees: 4.6,
+  saccadePitchDegrees: 2.9,
+  saccadeCentreChance: 0.4,
+  saccadeSpeechScale: 0.35,
+  saccadeJumpBaseMs: 25,
+  saccadeJumpMsPerDegree: 2.4,
+  microEvery: [0.5, 1],
+  microAmplitudeMin: 0.1,
+  microAmplitudeMax: 0.6,
+  fixationJitterDegrees: 0.25,
+  thinkingYaw: -18,
+  thinkingPitch: 14,
+  thinkingReturnSeconds: 0.3,
+  speakingAvertChance: 0.7,
+  speakingReturnHoldSeconds: 1.5
+};
+var VRM_EXPRESSION_GAZE_WORDS = {
+  sadness: "down",
+  anger: "user"
+};
+function builtinGazeWord(expressionKey) {
+  const word = VRM_EXPRESSION_GAZE_WORDS[expressionKey];
+  return typeof word === "string" ? word : null;
+}
+function resolveExpressionGaze(expressionKey, descriptorGaze) {
+  if (typeof descriptorGaze === "string" && descriptorGaze.trim() !== "") {
+    return descriptorGaze.trim();
+  }
+  return builtinGazeWord(expressionKey);
+}
+function smoothStep2(t) {
+  const u = clampNumber(t, 0, 1);
+  return u * u * (3 - 2 * u);
+}
+function range(value, fallback) {
+  if (value && value.length >= 2 && Number.isFinite(value[0]) && Number.isFinite(value[1]) && value[1] >= value[0] && value[0] >= 0) {
+    return [value[0], value[1]];
+  }
+  return [fallback[0], fallback[1]];
+}
+var VrmGaze = class {
+  random;
+  mode;
+  headShareValue;
+  glanceEveryOverride;
+  glanceHoldOverride;
+  saccadeEvery;
+  saccadeYawDeg;
+  saccadePitchDeg;
+  stateSettings;
+  initialized = false;
+  previousSpeaking = false;
+  previousThinking = false;
+  previousModeName = "idle";
+  nextGlanceAt = 0;
+  glanceActive = false;
+  glanceHoldEnd = 0;
+  glanceAnim = {
+    fromYaw: 0,
+    fromPitch: 0,
+    toYaw: 0,
+    toPitch: 0,
+    start: 0,
+    duration: 0
+  };
+  speakingTurn = false;
+  turnAvert = false;
+  turnEnded = false;
+  turnEndAt = null;
+  nextSaccadeAt = 0;
+  saccadeJump = {
+    fromYaw: 0,
+    fromPitch: 0,
+    toYaw: 0,
+    toPitch: 0,
+    start: 0,
+    duration: 0
+  };
+  nextMicroAt = 0;
+  microYaw = 0;
+  microPitch = 0;
+  eyesClosed = false;
+  closedAt = null;
+  thinkingExitAt = null;
+  thinkingExitYaw = 0;
+  thinkingExitPitch = 0;
+  thinkingTilt = 0;
+  jitterYawSeed;
+  jitterPitchSeed;
+  thinkYawSeed;
+  thinkPitchSeed;
+  constructor(options = {}) {
+    this.random = typeof options.random === "function" ? options.random : createSeededRandom(VRM_DEFAULT_MOTION_SEED ^ 27182);
+    this.mode = options.mode === "user" || options.mode === "none" ? options.mode : "life";
+    this.headShareValue = typeof options.headShare === "number" && Number.isFinite(options.headShare) ? clampNumber(options.headShare, 0, 1) : GAZE_DEFAULTS.headShare;
+    const gazeEvery = options.glanceEvery ?? null;
+    this.glanceEveryOverride = gazeEvery && gazeEvery.length >= 2 && gazeEvery[1] >= gazeEvery[0] && gazeEvery[0] > 0 ? [gazeEvery[0], gazeEvery[1]] : null;
+    const gazeHold = options.glanceHold ?? null;
+    this.glanceHoldOverride = gazeHold && gazeHold.length >= 2 && gazeHold[1] >= gazeHold[0] && gazeHold[0] >= 0 ? [gazeHold[0], gazeHold[1]] : null;
+    this.saccadeEvery = range(options.saccadeEvery, GAZE_DEFAULTS.saccadeEvery);
+    this.saccadeYawDeg = typeof options.saccadeDegrees?.yaw === "number" && Number.isFinite(options.saccadeDegrees.yaw) ? clampNumber(options.saccadeDegrees.yaw, 0, 90) : GAZE_DEFAULTS.saccadeYawDegrees;
+    this.saccadePitchDeg = typeof options.saccadeDegrees?.pitch === "number" && Number.isFinite(options.saccadeDegrees.pitch) ? clampNumber(options.saccadeDegrees.pitch, 0, 90) : GAZE_DEFAULTS.saccadePitchDegrees;
+    const state = (value) => ({
+      gaze: typeof value?.gaze === "string" && value.gaze.trim() !== "" ? value.gaze.trim() : null,
+      glance: typeof value?.glance === "number" && Number.isFinite(value.glance) && value.glance > 0 ? value.glance : 1
+    });
+    this.stateSettings = {
+      thinking: state(options.states?.thinking),
+      listening: state(options.states?.listening),
+      speaking: state(options.states?.speaking)
+    };
+    this.jitterYawSeed = Math.floor(this.random() * 2147483647) + 1;
+    this.jitterPitchSeed = Math.floor(this.random() * 2147483647) + 1;
+    this.thinkYawSeed = Math.floor(this.random() * 2147483647) + 1;
+    this.thinkPitchSeed = Math.floor(this.random() * 2147483647) + 1;
+  }
+  getHeadShare() {
+    return this.headShareValue;
+  }
+  getMode() {
+    return this.mode;
+  }
+  /** 0..1: how much the head tilts for the thinking pose. */
+  getThinkingTilt() {
+    return this.thinkingTilt;
+  }
+  randomIn(bounds) {
+    return lerpNumber(bounds[0], bounds[1], this.random());
+  }
+  stateName(speaking, listening, thinking) {
+    if (speaking) return "speaking";
+    if (listening) return "listening";
+    if (thinking) return "thinking";
+    return "idle";
+  }
+  glanceEveryFor(stateName, factor) {
+    const base = this.glanceEveryOverride !== null ? this.glanceEveryOverride : stateName === "speaking" ? GAZE_DEFAULTS.speakingGlanceEvery : stateName === "listening" ? GAZE_DEFAULTS.listeningGlanceEvery : GAZE_DEFAULTS.glanceEvery;
+    return [Math.max(0.05, base[0] * factor), Math.max(0.05, base[1] * factor)];
+  }
+  glanceHoldFor(stateName) {
+    if (this.glanceHoldOverride !== null) return this.glanceHoldOverride;
+    return stateName === "speaking" ? GAZE_DEFAULTS.speakingGlanceHold : GAZE_DEFAULTS.glanceHold;
+  }
+  glanceFactorFor(stateName) {
+    if (stateName === "speaking") return this.stateSettings.speaking.glance;
+    if (stateName === "listening") return this.stateSettings.listening.glance;
+    if (stateName === "thinking") return this.stateSettings.thinking.glance;
+    return 1;
+  }
+  /** Current animated glance offset at `now`. */
+  glanceOffset(now) {
+    const anim = this.glanceAnim;
+    if (anim.duration <= 0) return { yaw: anim.toYaw, pitch: anim.toPitch };
+    const progress = clampNumber((now - anim.start) / anim.duration, 0, 1);
+    return {
+      yaw: lerpNumber(anim.fromYaw, anim.toYaw, progress),
+      pitch: lerpNumber(anim.fromPitch, anim.toPitch, progress)
+    };
+  }
+  animateGlanceTo(now, yaw, pitch) {
+    const current = this.glanceOffset(now);
+    const delta = Math.hypot(yaw - current.yaw, pitch - current.pitch);
+    const duration = delta < 1e-4 ? 0 : (GAZE_DEFAULTS.saccadeJumpBaseMs + GAZE_DEFAULTS.saccadeJumpMsPerDegree * delta) / 1e3;
+    this.glanceAnim = {
+      fromYaw: current.yaw,
+      fromPitch: current.pitch,
+      toYaw: yaw,
+      toPitch: pitch,
+      start: now,
+      duration
+    };
+  }
+  saccadeOffset(now) {
+    const jump = this.saccadeJump;
+    if (jump.duration <= 0) return { yaw: jump.toYaw, pitch: jump.toPitch };
+    const progress = clampNumber((now - jump.start) / jump.duration, 0, 1);
+    return {
+      yaw: lerpNumber(jump.fromYaw, jump.toYaw, progress),
+      pitch: lerpNumber(jump.fromPitch, jump.toPitch, progress)
+    };
+  }
+  triggerSaccade(at, speaking) {
+    const current = this.saccadeOffset(at);
+    let targetYaw = 0;
+    let targetPitch = 0;
+    if (this.random() >= GAZE_DEFAULTS.saccadeCentreChance) {
+      const scale = speaking ? GAZE_DEFAULTS.saccadeSpeechScale : 1;
+      targetYaw = (this.random() * 2 - 1) * this.saccadeYawDeg * scale;
+      targetPitch = (this.random() * 2 - 1) * this.saccadePitchDeg * scale;
+    }
+    const delta = Math.hypot(targetYaw - current.yaw, targetPitch - current.pitch);
+    const duration = delta < 1e-4 ? 0 : (GAZE_DEFAULTS.saccadeJumpBaseMs + GAZE_DEFAULTS.saccadeJumpMsPerDegree * delta) / 1e3;
+    this.saccadeJump = {
+      fromYaw: current.yaw,
+      fromPitch: current.pitch,
+      toYaw: targetYaw,
+      toPitch: targetPitch,
+      start: at,
+      duration
+    };
+  }
+  startGlance(now, stateName) {
+    const side = this.random() < 0.5 ? -1 : 1;
+    const yaw = side * lerpNumber(GAZE_DEFAULTS.glanceYawMin, GAZE_DEFAULTS.glanceYawMax, this.random());
+    const pitchSign = this.random() < 0.5 ? -1 : 1;
+    const pitch = pitchSign * lerpNumber(GAZE_DEFAULTS.glancePitchMin, GAZE_DEFAULTS.glancePitchMax, this.random());
+    const hold = this.randomIn(this.glanceHoldFor(stateName));
+    this.animateGlanceTo(now, yaw, pitch);
+    this.glanceActive = true;
+    this.glanceHoldEnd = now + hold;
+    const every = this.glanceEveryFor(stateName, this.glanceFactorFor(stateName));
+    this.nextGlanceAt = now + Math.max(this.randomIn(every), hold + 0.05);
+  }
+  cancelGlance(now) {
+    if (!this.glanceActive && this.glanceAnim.toYaw === 0 && this.glanceAnim.toPitch === 0) return;
+    this.glanceActive = false;
+    this.animateGlanceTo(now, 0, 0);
+  }
+  resolveBaseWord(input) {
+    if (this.mode === "none") return { word: "none", kind: "none" };
+    const expressionWord = resolveExpressionGaze(input.expressionKey, input.expressionGaze);
+    if (this.mode === "user") {
+      if (expressionWord === "down" || expressionWord === "away" || expressionWord === "none") {
+        return { word: expressionWord, kind: expressionWord === "none" ? "none" : "expression" };
+      }
+      return { word: "user", kind: "user" };
+    }
+    if (input.thinking) {
+      const thinkingWord = this.stateSettings.thinking.gaze ?? "thinking";
+      if (thinkingWord === "none") return { word: "none", kind: "none" };
+      if (thinkingWord === "down" || thinkingWord === "away") {
+        return { word: thinkingWord, kind: "thinking" };
+      }
+      if (thinkingWord === "user") return { word: "user", kind: "thinking" };
+      return { word: "thinking", kind: "thinking" };
+    }
+    if (expressionWord === "down" || expressionWord === "away" || expressionWord === "none") {
+      return { word: expressionWord, kind: expressionWord === "none" ? "none" : "expression" };
+    }
+    const stateWord = input.speaking ? this.stateSettings.speaking.gaze : input.listening ? this.stateSettings.listening.gaze : null;
+    if (stateWord === "down" || stateWord === "away" || stateWord === "none") {
+      return { word: stateWord, kind: stateWord === "none" ? "none" : "expression" };
+    }
+    return { word: "user", kind: "user" };
+  }
+  thinkingPose(now) {
+    const driftYaw = valueNoise1D(this.thinkYawSeed, now, 3.5) * 1.5;
+    const driftPitch = valueNoise1D(this.thinkPitchSeed, now, 4.5) * 1;
+    return {
+      yaw: GAZE_DEFAULTS.thinkingYaw + driftYaw,
+      pitch: GAZE_DEFAULTS.thinkingPitch + driftPitch
+    };
+  }
+  basePose(word, now) {
+    switch (word) {
+      case "down":
+        return { yaw: 0, pitch: -12 };
+      case "away":
+        return { yaw: 22, pitch: 0 };
+      case "thinking":
+        return this.thinkingPose(now);
+      case "none":
+      case "user":
+      default:
+        return { yaw: 0, pitch: 0 };
+    }
+  }
+  /** Advance the gaze by one frame and return the pose relative to the user. */
+  update(input) {
+    const now = Number.isFinite(input.now) ? input.now : 0;
+    const speaking = input.speaking === true;
+    const listening = input.listening === true;
+    const thinking = input.thinking === true;
+    const closed = input.eyesClosed === true;
+    const stateName = this.stateName(speaking, listening, thinking);
+    if (!this.initialized) {
+      this.initialized = true;
+      const every = this.glanceEveryFor(stateName, this.glanceFactorFor(stateName));
+      this.nextGlanceAt = now + this.randomIn(every);
+      this.nextSaccadeAt = now + this.randomIn(this.saccadeEvery);
+      this.nextMicroAt = now + this.randomIn(GAZE_DEFAULTS.microEvery);
+      this.previousModeName = stateName;
+    }
+    if (closed && !this.eyesClosed) {
+      this.eyesClosed = true;
+      this.closedAt = now;
+    } else if (!closed && this.eyesClosed) {
+      this.eyesClosed = false;
+      if (this.closedAt !== null) {
+        const paused = Math.max(0, now - this.closedAt);
+        this.nextSaccadeAt += paused;
+        this.nextMicroAt += paused;
+      }
+      this.closedAt = null;
+    }
+    const speakingRose = speaking && !this.previousSpeaking;
+    const speakingFell = !speaking && this.previousSpeaking;
+    const until = typeof input.speakingUntil === "number" && Number.isFinite(input.speakingUntil) ? input.speakingUntil : null;
+    if (speakingRose) {
+      this.speakingTurn = true;
+      this.turnEnded = false;
+      this.turnAvert = this.random() < GAZE_DEFAULTS.speakingAvertChance;
+      this.turnEndAt = until;
+      if (this.mode === "life" && this.turnAvert) {
+        this.startGlance(now, "speaking");
+      } else {
+        const every = this.glanceEveryFor("speaking", this.glanceFactorFor("speaking"));
+        this.nextGlanceAt = now + this.randomIn(every);
+      }
+    } else if (speaking) {
+      if (until !== null && this.turnEndAt === null) {
+        this.turnEndAt = until;
+      }
+      if (this.turnEndAt !== null && now >= this.turnEndAt) {
+        this.turnEnded = true;
+        this.turnEndAt = null;
+      }
+    }
+    if (speakingFell) {
+      if (this.speakingTurn) {
+        if (this.turnEndAt !== null && this.turnEndAt <= now) {
+          this.turnEnded = true;
+        } else if (this.turnEndAt === null) {
+          this.turnEndAt = now + GAZE_DEFAULTS.speakingReturnHoldSeconds;
+        }
+      }
+    }
+    if (this.speakingTurn) {
+      if (this.turnEndAt !== null && now >= this.turnEndAt) {
+        this.turnEnded = true;
+        this.turnEndAt = null;
+      }
+      if (this.turnEnded) {
+        const returning = this.turnAvert;
+        this.speakingTurn = false;
+        this.turnAvert = false;
+        if (returning) this.cancelGlance(now);
+        if (!speaking) {
+          const idleEvery = this.glanceEveryFor("idle", 1);
+          this.nextGlanceAt = now + this.randomIn(idleEvery);
+        }
+      }
+    }
+    if (!speaking) this.speakingTurn = false;
+    if (!speaking && stateName !== this.previousModeName) {
+      this.cancelGlance(now);
+      const every = this.glanceEveryFor(stateName, this.glanceFactorFor(stateName));
+      this.nextGlanceAt = now + this.randomIn(every);
+    }
+    const base = this.resolveBaseWord(input);
+    const thinkingRise = thinking && !this.previousThinking;
+    const thinkingFall = !thinking && this.previousThinking;
+    if (thinkingRise) {
+      this.thinkingExitAt = null;
+    }
+    if (thinkingFall) {
+      const pose = this.thinkingPose(now);
+      this.thinkingExitYaw = pose.yaw;
+      this.thinkingExitPitch = pose.pitch;
+      this.thinkingExitAt = now;
+    }
+    let baseYaw = 0;
+    let basePitch = 0;
+    let exitProgress = 1;
+    if (this.thinkingExitAt !== null) {
+      const elapsed = now - this.thinkingExitAt;
+      exitProgress = clampNumber(elapsed / GAZE_DEFAULTS.thinkingReturnSeconds, 0, 1);
+      if (exitProgress >= 1) {
+        this.thinkingExitAt = null;
+      }
+    }
+    if (this.thinkingExitAt !== null && exitProgress < 1) {
+      const target = this.basePose(base.word, now);
+      const eased = smoothStep2(exitProgress);
+      baseYaw = lerpNumber(this.thinkingExitYaw, target.yaw, eased);
+      basePitch = lerpNumber(this.thinkingExitPitch, target.pitch, eased);
+      this.thinkingTilt = 1 - eased;
+    } else {
+      const pose = this.basePose(base.word, now);
+      baseYaw = pose.yaw;
+      basePitch = pose.pitch;
+      this.thinkingTilt = thinking ? 1 : 0;
+    }
+    const glancesAllowed = this.mode === "life" && (base.word === "user" || base.word === "thinking") && !thinking && !(this.speakingTurn && this.turnEnded);
+    if (!glancesAllowed) {
+      this.cancelGlance(now);
+    } else {
+      if (this.glanceActive && now >= this.glanceHoldEnd) {
+        this.glanceActive = false;
+        this.animateGlanceTo(now, 0, 0);
+      }
+      if (!this.glanceActive && now >= this.nextGlanceAt) {
+        this.startGlance(now, stateName);
+      }
+    }
+    if (!this.eyesClosed) {
+      if (this.nextSaccadeAt === 0) {
+        this.nextSaccadeAt = now + this.randomIn(this.saccadeEvery);
+      }
+      while (this.nextSaccadeAt <= now) {
+        const at = this.nextSaccadeAt;
+        this.triggerSaccade(at, speaking);
+        const interval = this.saccadeEvery;
+        this.nextSaccadeAt = at + lerpNumber(interval[0], interval[1], this.random());
+      }
+      while (this.nextMicroAt <= now) {
+        const angle = this.random() * Math.PI * 2;
+        const amplitude = lerpNumber(
+          GAZE_DEFAULTS.microAmplitudeMin,
+          GAZE_DEFAULTS.microAmplitudeMax,
+          this.random()
+        );
+        this.microYaw = Math.cos(angle) * amplitude;
+        this.microPitch = Math.sin(angle) * amplitude;
+        this.nextMicroAt = this.nextMicroAt + lerpNumber(GAZE_DEFAULTS.microEvery[0], GAZE_DEFAULTS.microEvery[1], this.random());
+      }
+    }
+    const glance = this.glanceOffset(now);
+    const saccade = this.saccadeOffset(now);
+    const jitterYaw = valueNoise1D(this.jitterYawSeed, now, 0.9) * GAZE_DEFAULTS.fixationJitterDegrees;
+    const jitterPitch = valueNoise1D(this.jitterPitchSeed, now, 1.1) * GAZE_DEFAULTS.fixationJitterDegrees;
+    const weight = base.word === "none" ? 0 : 1;
+    let kind = base.kind;
+    if (weight > 0) {
+      if (thinking || this.thinkingExitAt !== null || base.kind === "thinking") {
+        kind = "thinking";
+      } else if (base.kind === "expression") {
+        kind = "expression";
+      } else if (this.glanceActive && this.mode === "life") {
+        kind = "glance";
+      } else {
+        kind = base.kind === "none" ? "user" : base.kind;
+      }
+    }
+    this.previousSpeaking = speaking;
+    this.previousThinking = thinking;
+    this.previousModeName = stateName;
+    if (weight <= 0) {
+      return { yaw: 0, pitch: 0, targetYaw: 0, targetPitch: 0, weight: 0, kind: "none" };
+    }
+    return {
+      yaw: baseYaw + glance.yaw + saccade.yaw + this.microYaw + jitterYaw,
+      pitch: basePitch + glance.pitch + saccade.pitch + this.microPitch + jitterPitch,
+      targetYaw: baseYaw + glance.yaw,
+      targetPitch: basePitch + glance.pitch,
+      weight,
+      kind
+    };
+  }
+};
+
 // src/adapters/vrm/motion.ts
 function grammarMap(value) {
   if (!value) return /* @__PURE__ */ new Map();
@@ -2970,6 +4394,36 @@ function grammarMap(value) {
   return /* @__PURE__ */ new Map();
 }
 var POSE_PROBE_TIME_CONSTANT_MS = 120;
+var HEAD_POSE_EASE_MS = 250;
+var HEAD_EMOTION_BUFFER_MS = 500;
+var HEAD_EMOTION_EASE_MS = 600;
+var HEAD_SHARE_NECK_PART = 0.4;
+var HEAD_SHARE_HEAD_PART = 0.6;
+var GAZE_HEAD_SHARE_DEFAULT = 0.3;
+var GAZE_HEAD_SHARE_EASE_MS = 150;
+var GAZE_HEAD_SHARE_SNAP_DEGREES = 0.3;
+var THINKING_HEAD_TILT_DEGREES = 2.5;
+var EYE_FALLBACK_LIMITS = { yaw: 30, pitch: 15 };
+var BLINK_SPEAKING_INTERVAL_MS = [1400, 3200];
+var BLINK_SPEAKING_DOUBLE_PROBABILITY = 0.2;
+var BLINK_THINKING_SLOW_FACTOR = 1.5;
+var VRM_EXPRESSION_HEAD_POSE = {
+  neutral: { pitch: 0, yaw: 0, roll: 0 },
+  joy: { pitch: 3, yaw: 0, roll: 3 },
+  trust: { pitch: 0, yaw: 0, roll: 4 },
+  fear: { pitch: 4, yaw: 0, roll: 0 },
+  surprise: { pitch: 5, yaw: 0, roll: 0 },
+  sadness: { pitch: -6, yaw: 0, roll: 0 },
+  disgust: { pitch: -3, yaw: 8, roll: 0 },
+  anger: { pitch: -4, yaw: 0, roll: 0 },
+  anticipation: { pitch: 0, yaw: 5, roll: -3 },
+  // VRM preset spellings map to the same table.
+  happy: { pitch: 3, yaw: 0, roll: 3 },
+  relaxed: { pitch: 0, yaw: 0, roll: 4 },
+  surprised: { pitch: 5, yaw: 0, roll: 0 },
+  sad: { pitch: -6, yaw: 0, roll: 0 },
+  angry: { pitch: -4, yaw: 0, roll: 0 }
+};
 function zeroPoseProbe() {
   return { headYaw: 0, headPitch: 0, headRoll: 0, hipsYaw: 0 };
 }
@@ -3058,6 +4512,205 @@ function axisAngleQuaternion(axis, radians) {
     w: Math.cos(half)
   };
 }
+function axisAnglesQuaternion(angles) {
+  const yaw = axisAngleQuaternion("y", -angles.yaw * DEG_TO_RAD);
+  const pitch = axisAngleQuaternion("x", -angles.pitch * DEG_TO_RAD);
+  const roll = axisAngleQuaternion("z", angles.roll * DEG_TO_RAD);
+  return multiplyQuaternion(multiplyQuaternion(yaw, pitch), roll);
+}
+function hasAxisAngles(angles, epsilon = 1e-9) {
+  return Math.abs(angles.yaw) > epsilon || Math.abs(angles.pitch) > epsilon || Math.abs(angles.roll) > epsilon;
+}
+function scaleAxisAngles(angles, factor) {
+  return {
+    yaw: angles.yaw * factor,
+    pitch: angles.pitch * factor,
+    roll: angles.roll * factor
+  };
+}
+function conjugateQuaternion(q) {
+  return { x: -q.x, y: -q.y, z: -q.z, w: q.w };
+}
+function rotateByQuaternion(q, v) {
+  const tx = 2 * (q.y * v.z - q.z * v.y);
+  const ty = 2 * (q.z * v.x - q.x * v.z);
+  const tz = 2 * (q.x * v.y - q.y * v.x);
+  return {
+    x: v.x + q.w * tx + (q.y * tz - q.z * ty),
+    y: v.y + q.w * ty + (q.z * tx - q.x * tz),
+    z: v.z + q.w * tz + (q.x * ty - q.y * tx)
+  };
+}
+function normalizeQuaternion(q) {
+  const length = Math.hypot(q.x, q.y, q.z, q.w);
+  if (!(length > 1e-9)) return { x: 0, y: 0, z: 0, w: 1 };
+  return { x: q.x / length, y: q.y / length, z: q.z / length, w: q.w / length };
+}
+function errorText(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+function finiteTriplet(x, y, z) {
+  return typeof x === "number" && typeof y === "number" && typeof z === "number" && Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z);
+}
+function readMatrixElements(node) {
+  try {
+    const elements = node.matrixWorld?.elements;
+    return { elements: elements && typeof elements.length === "number" ? elements : null, error: null };
+  } catch (cause) {
+    return { elements: null, error: `matrixWorld read failed: ${errorText(cause)}` };
+  }
+}
+function readWorldPosition(node) {
+  const matrix = readMatrixElements(node);
+  if (matrix.error) return { value: null, error: matrix.error };
+  const elements = matrix.elements;
+  if (elements && elements.length >= 16) {
+    const x = elements[12];
+    const y = elements[13];
+    const z = elements[14];
+    if (!finiteTriplet(x, y, z)) {
+      return { value: null, error: "matrixWorld position is not finite" };
+    }
+    return { value: [x, y, z], error: null };
+  }
+  try {
+    if (typeof node.getWorldPosition === "function") {
+      const target = { x: 0, y: 0, z: 0 };
+      let result;
+      try {
+        result = node.getWorldPosition(target);
+      } catch (cause) {
+        return { value: null, error: `getWorldPosition failed: ${errorText(cause)}` };
+      }
+      const point = result ?? target;
+      if (!finiteTriplet(point.x, point.y, point.z)) {
+        return { value: null, error: "getWorldPosition returned no finite position" };
+      }
+      return {
+        value: [point.x, point.y, point.z],
+        error: null
+      };
+    }
+    const position = node.position;
+    if (position && finiteTriplet(position.x, position.y, position.z)) {
+      return {
+        value: [position.x, position.y, position.z],
+        error: null
+      };
+    }
+    return { value: null, error: null };
+  } catch (cause) {
+    return { value: null, error: `world position read failed: ${errorText(cause)}` };
+  }
+}
+function normalizedColumn(elements, offset) {
+  const x = elements[offset];
+  const y = elements[offset + 1];
+  const z = elements[offset + 2];
+  if (!finiteTriplet(x, y, z)) return null;
+  const fx = x;
+  const fy = y;
+  const fz = z;
+  const length = Math.hypot(fx, fy, fz);
+  if (!(length > 1e-9)) return null;
+  return [fx / length, fy / length, fz / length];
+}
+function readWorldQuaternion(node) {
+  const matrix = readMatrixElements(node);
+  if (matrix.error) return { value: null, error: matrix.error };
+  const e = matrix.elements;
+  if (e && e.length >= 16) {
+    const c0 = normalizedColumn(e, 0);
+    const c1 = normalizedColumn(e, 4);
+    const c2 = normalizedColumn(e, 8);
+    if (!c0 || !c1 || !c2) {
+      return { value: null, error: "matrixWorld rotation is not finite or has a zero basis" };
+    }
+    const m00 = c0[0];
+    const m10 = c0[1];
+    const m20 = c0[2];
+    const m01 = c1[0];
+    const m11 = c1[1];
+    const m21 = c1[2];
+    const m02 = c2[0];
+    const m12 = c2[1];
+    const m22 = c2[2];
+    const trace = m00 + m11 + m22;
+    if (trace > 0) {
+      const s2 = Math.sqrt(trace + 1) * 2;
+      return {
+        value: normalizeQuaternion({
+          x: (m21 - m12) / s2,
+          y: (m02 - m20) / s2,
+          z: (m10 - m01) / s2,
+          w: 0.25 * s2
+        }),
+        error: null
+      };
+    }
+    if (m00 > m11 && m00 > m22) {
+      const s2 = Math.sqrt(1 + m00 - m11 - m22) * 2;
+      return {
+        value: normalizeQuaternion({
+          x: 0.25 * s2,
+          y: (m01 + m10) / s2,
+          z: (m02 + m20) / s2,
+          w: (m21 - m12) / s2
+        }),
+        error: null
+      };
+    }
+    if (m11 > m22) {
+      const s2 = Math.sqrt(1 + m11 - m00 - m22) * 2;
+      return {
+        value: normalizeQuaternion({
+          x: (m01 + m10) / s2,
+          y: 0.25 * s2,
+          z: (m12 + m21) / s2,
+          w: (m02 - m20) / s2
+        }),
+        error: null
+      };
+    }
+    const s = Math.sqrt(1 + m22 - m00 - m11) * 2;
+    return {
+      value: normalizeQuaternion({
+        x: (m02 + m20) / s,
+        y: (m12 + m21) / s,
+        z: 0.25 * s,
+        w: (m10 - m01) / s
+      }),
+      error: null
+    };
+  }
+  try {
+    if (typeof node.getWorldQuaternion === "function") {
+      const target = { x: 0, y: 0, z: 0, w: 1 };
+      let result;
+      try {
+        result = node.getWorldQuaternion(target);
+      } catch (cause) {
+        return { value: null, error: `getWorldQuaternion failed: ${errorText(cause)}` };
+      }
+      const q = result ?? target;
+      if (!finiteTriplet(q.x, q.y, q.z) || typeof q.w !== "number" || !Number.isFinite(q.w)) {
+        return { value: null, error: "getWorldQuaternion returned no finite rotation" };
+      }
+      return {
+        value: normalizeQuaternion({
+          x: q.x,
+          y: q.y,
+          z: q.z,
+          w: q.w
+        }),
+        error: null
+      };
+    }
+    return { value: null, error: null };
+  } catch (cause) {
+    return { value: null, error: `world rotation read failed: ${errorText(cause)}` };
+  }
+}
 function clamp013(value) {
   if (!Number.isFinite(value)) return 0;
   if (value < 0) return 0;
@@ -3112,6 +4765,37 @@ var VrmMotionRig = class {
   /** Pose probe (0.14.0): target and smoothed applied angles in degrees. */
   poseProbeTarget = zeroPoseProbe();
   poseProbeApplied = zeroPoseProbe();
+  // --- gaze, head pose and life layer (0.15.0) -----------------------------
+  idleMode;
+  behaviour;
+  gaze;
+  life;
+  lookAt;
+  leftEyeNode;
+  rightEyeNode;
+  tracksByName;
+  blinkBaseIntervalMs;
+  blinkBaseDouble;
+  viewerPosition = null;
+  viewerError = null;
+  listeningActive = false;
+  thinkingActive = false;
+  speakingUntilSeconds = null;
+  pendingTurnStart = false;
+  headKey = "neutral";
+  headPendingKey = null;
+  headPendingSince = null;
+  headPoseCurrent = { yaw: 0, pitch: 0, roll: 0 };
+  gazeShareYaw = 0;
+  gazeSharePitch = 0;
+  appliedGaze = {
+    kind: "none",
+    yaw: 0,
+    pitch: 0,
+    headShare: GAZE_HEAD_SHARE_DEFAULT,
+    camera: "unavailable",
+    cameraError: null
+  };
   constructor(vrm, options = {}) {
     const humanoid = vrm?.humanoid ?? null;
     this.expressionManager = vrm?.expressionManager ?? null;
@@ -3121,6 +4805,17 @@ var VrmMotionRig = class {
     this.visemes = grammarMap(options.visemes);
     this.blinkSpec = options.blink ?? null;
     this.face = options.root ? new VrmFaceChannel(options.root) : null;
+    this.behaviour = options.behaviour ?? null;
+    const blockIdle = this.behaviour?.life.idle ?? null;
+    this.idleMode = options.idle === false || options.idle === "none" ? "none" : options.idle === "sine" ? "sine" : options.idle === "life" || options.idle === true ? "life" : blockIdle === "sine" ? "sine" : "life";
+    this.lookAt = vrm?.lookAt ?? null;
+    if (this.lookAt) {
+      try {
+        this.lookAt.autoUpdate = false;
+        this.lookAt.target = null;
+      } catch {
+      }
+    }
     const nodeCache = /* @__PURE__ */ new Map();
     const getNode = (bone) => {
       if (!humanoid || typeof humanoid.getNormalizedBoneNode !== "function") return null;
@@ -3158,7 +4853,7 @@ var VrmMotionRig = class {
       track.rest = multiplyQuaternion(track.rest, q);
       restBound = true;
     }
-    if (options.idle !== false) {
+    if (this.idleMode === "sine") {
       for (const entry of VRM_IDLE_MOTION) {
         let track = null;
         for (const bone of entry.bones) {
@@ -3174,10 +4869,17 @@ var VrmMotionRig = class {
         });
       }
     }
-    trackFor("head");
     trackFor("hips");
+    trackFor("spine");
+    trackFor("chest");
+    trackFor("upperChest");
+    trackFor("neck");
+    trackFor("head");
     this.tracks = Array.from(tracks.values());
+    this.tracksByName = tracks;
     this.hasRestPose = restBound;
+    this.leftEyeNode = getNode("leftEye");
+    this.rightEyeNode = getNode("rightEye");
     const emotionNames = [];
     const addUnique = (list, name) => {
       if (typeof name !== "string") return;
@@ -3226,6 +4928,8 @@ var VrmMotionRig = class {
     }
     const hasBlinkMorphTarget = this.blinkMorphs !== null && this.face !== null && Object.keys(this.blinkMorphs).some((name) => this.face.hasMorph(name));
     this.hasBlink = this.usesBlinkMorphs ? hasBlinkMorphTarget : this.expressionManager !== null && typeof this.expressionManager.setValue === "function" && this.hasExpression("blink");
+    this.blinkBaseIntervalMs = this.blinkSpec?.interval ? [this.blinkSpec.interval[0] * 1e3, this.blinkSpec.interval[1] * 1e3] : [BLINK_INTERVAL_MIN_MS, BLINK_INTERVAL_MAX_MS];
+    this.blinkBaseDouble = BLINK_DOUBLE_PROBABILITY;
     if (this.hasBlink) {
       const schedulerOptions = { random: options.random };
       if (this.blinkSpec?.interval) {
@@ -3237,56 +4941,230 @@ var VrmMotionRig = class {
       if (typeof this.blinkSpec?.duration === "number") {
         schedulerOptions.durationMs = this.blinkSpec.duration;
       }
+      schedulerOptions.doubleProbability = this.blinkBaseDouble;
       this.blinkScheduler = new BlinkScheduler(schedulerOptions);
     } else {
       this.blinkScheduler = null;
     }
+    const seed = typeof options.seed === "number" && Number.isFinite(options.seed) ? Math.floor(options.seed) >>> 0 : typeof options.random === "function" ? Math.floor(options.random() * 4294967296) >>> 0 : VRM_DEFAULT_MOTION_SEED;
+    const b = this.behaviour;
+    const gazeOptions = {
+      random: createSeededRandom(seed ^ 2654435769),
+      mode: b?.gaze.mode ?? "life",
+      headShare: b?.gaze.headShare ?? GAZE_DEFAULTS.headShare,
+      glanceEvery: b?.gaze.glanceEvery ?? null,
+      glanceHold: b?.gaze.glanceHold ?? null,
+      saccadeEvery: b?.gaze.saccadeEvery ?? null,
+      saccadeDegrees: b?.gaze.saccadeDegrees ?? null,
+      states: {
+        thinking: {
+          gaze: b?.states.thinking.gaze ?? null,
+          glance: b?.states.thinking.glance ?? null
+        },
+        listening: {
+          gaze: b?.states.listening.gaze ?? null,
+          glance: b?.states.listening.glance ?? null
+        },
+        speaking: {
+          gaze: b?.states.speaking.gaze ?? null,
+          glance: b?.states.speaking.glance ?? null
+        }
+      }
+    };
+    this.gaze = new VrmGaze(gazeOptions);
+    this.life = this.idleMode === "life" ? new VrmLife({ random: createSeededRandom(seed ^ 1374496523), spec: b?.life ?? null }) : null;
+    this.appliedGaze = {
+      kind: "none",
+      yaw: 0,
+      pitch: 0,
+      headShare: this.gaze.getHeadShare(),
+      camera: "unavailable",
+      cameraError: null
+    };
     if (this.expressions.has("neutral")) this.setExpression("neutral", 0, 1);
   }
   /**
-   * Advance the rig by `dtMs`: write the rest + idle pose to the normalized
-   * bones, smooth and apply the expression weights (scaled by mouth weight),
-   * and advance/write the blink weight. Never writes a viseme preset.
+   * Advance the rig by `dtMs` (0.15.0 composition order): rest pose, idle
+   * (sine or life), the expression's head pose, the gaze's share, the nod and
+   * the breath, the probe; then the eyes through the look-at; then the face,
+   * blink and expression weights. Never writes a viseme preset and never
+   * resets the springs.
    */
   update(dtMs, options = {}) {
     if (typeof options.speaking === "boolean") {
-      this.speakingActive = options.speaking;
-      this.face?.setSpeakingActive(this.speakingActive);
+      this.applySpeakingState(options.speaking);
     }
+    if (typeof options.listening === "boolean") this.listeningActive = options.listening;
+    if (typeof options.thinking === "boolean") this.thinkingActive = options.thinking;
+    this.speakingUntilSeconds = typeof options.speakingUntil === "number" && Number.isFinite(options.speakingUntil) ? options.speakingUntil : null;
+    const turnStart = this.pendingTurnStart;
+    this.pendingTurnStart = false;
     const dt = typeof dtMs === "number" && Number.isFinite(dtMs) ? Math.max(0, dtMs) : 0;
     this.lastDtMs = dt;
     this.elapsedSeconds += dt / 1e3;
+    const now = this.elapsedSeconds;
     const decay = Math.exp(-(dt / 1e3) / (POSE_PROBE_TIME_CONSTANT_MS / 1e3));
     for (const key of ["headYaw", "headPitch", "headRoll", "hipsYaw"]) {
       const target = this.poseProbeTarget[key];
       const next = target + (this.poseProbeApplied[key] - target) * decay;
       this.poseProbeApplied[key] = Math.abs(next - target) < 1e-4 ? target : next;
     }
-    const t = this.elapsedSeconds;
-    for (const track of this.tracks) {
-      const rest = track.rest;
-      let qx = rest.x;
-      let qy = rest.y;
-      let qz = rest.z;
-      let qw = rest.w;
-      for (const idle of track.idles) {
-        const angle = idle.amplitudeRad * idle.sign * Math.sin(TWO_PI * idle.frequencyHz * t);
-        const half = angle / 2;
-        const s = Math.sin(half);
-        const bx = idle.axis === "x" ? s : 0;
-        const by = idle.axis === "y" ? s : 0;
-        const bz = idle.axis === "z" ? s : 0;
-        const bw = Math.cos(half);
-        const nx = qw * bx + qx * bw + qy * bz - qz * by;
-        const ny = qw * by - qx * bz + qy * bw + qz * bx;
-        const nz = qw * bz + qx * by - qy * bx + qz * bw;
-        const nw = qw * bw - qx * bx - qy * by - qz * bz;
-        qx = nx;
-        qy = ny;
-        qz = nz;
-        qw = nw;
+    const desiredKey = this.expressionKey;
+    if (turnStart || this.speakingActive) {
+      this.headKey = desiredKey;
+      this.headPendingKey = null;
+      this.headPendingSince = null;
+    } else if (desiredKey !== this.headKey) {
+      if (this.headPendingKey !== desiredKey || this.headPendingSince === null) {
+        this.headPendingKey = desiredKey;
+        this.headPendingSince = now;
+      } else if (now - this.headPendingSince >= HEAD_EMOTION_BUFFER_MS / 1e3) {
+        this.headKey = desiredKey;
+        this.headPendingKey = null;
+        this.headPendingSince = null;
       }
-      let pose = { x: qx, y: qy, z: qz, w: qw };
+    } else {
+      this.headPendingKey = null;
+      this.headPendingSince = null;
+    }
+    const headTarget = this.resolveHeadPose(this.headKey, this.expressionIntensity);
+    const headEaseMs = turnStart || this.speakingActive ? HEAD_POSE_EASE_MS : HEAD_EMOTION_EASE_MS;
+    const headDecay = Math.exp(-(dt / 1e3) / (headEaseMs / 1e3));
+    for (const axis of ["yaw", "pitch", "roll"]) {
+      const target = headTarget[axis];
+      const next = target + (this.headPoseCurrent[axis] - target) * headDecay;
+      this.headPoseCurrent[axis] = Math.abs(next - target) < 1e-4 ? target : next;
+    }
+    let lifePose = null;
+    if (this.life) {
+      lifePose = this.life.update(dt, {
+        speaking: this.speakingActive,
+        listening: this.listeningActive,
+        thinking: this.thinkingActive
+      });
+    }
+    const expressionSpec = this.expressions.get(this.expressionKey) ?? null;
+    const expressionGaze = resolveExpressionGaze(this.expressionKey, expressionSpec?.gaze);
+    const gazePose = this.gaze.update({
+      now,
+      dtMs: dt,
+      expressionKey: this.expressionKey,
+      intensity: this.expressionIntensity,
+      speaking: this.speakingActive,
+      speakingUntil: this.speakingUntilSeconds,
+      listening: this.listeningActive,
+      thinking: this.thinkingActive,
+      eyesClosed: this.face !== null && this.face.hasClosedEyes(),
+      expressionGaze
+    });
+    this.updateBlinkModulation();
+    const poseByTrack = /* @__PURE__ */ new Map();
+    const t = now;
+    for (const track of this.tracks) {
+      let pose;
+      if (this.idleMode === "sine") {
+        const rest = track.rest;
+        let qx = rest.x;
+        let qy = rest.y;
+        let qz = rest.z;
+        let qw = rest.w;
+        for (const idle of track.idles) {
+          const angle = idle.amplitudeRad * idle.sign * Math.sin(TWO_PI * idle.frequencyHz * t);
+          const half = angle / 2;
+          const s = Math.sin(half);
+          const bx = idle.axis === "x" ? s : 0;
+          const by = idle.axis === "y" ? s : 0;
+          const bz = idle.axis === "z" ? s : 0;
+          const bw = Math.cos(half);
+          const nx = qw * bx + qx * bw + qy * bz - qz * by;
+          const ny = qw * by - qx * bz + qy * bw + qz * bx;
+          const nz = qw * bz + qx * by - qy * bx + qz * bw;
+          const nw = qw * bw - qx * bx - qy * by - qz * bz;
+          qx = nx;
+          qy = ny;
+          qz = nz;
+          qw = nw;
+        }
+        pose = { x: qx, y: qy, z: qz, w: qw };
+      } else {
+        pose = { ...track.rest };
+      }
+      poseByTrack.set(track, pose);
+    }
+    const appendToBone = (bone, angles) => {
+      if (!hasAxisAngles(angles)) return;
+      const track = this.tracksByName.get(bone);
+      if (!track) return;
+      const current = poseByTrack.get(track);
+      poseByTrack.set(track, multiplyQuaternion(current, axisAnglesQuaternion(angles)));
+    };
+    const appendToChannel = (channel, angles) => {
+      if (!hasAxisAngles(angles)) return;
+      if (channel === "upperChest") {
+        for (const candidate of ["upperChest", "chest", "spine"]) {
+          if (this.tracksByName.has(candidate)) {
+            appendToBone(candidate, angles);
+            return;
+          }
+        }
+        return;
+      }
+      appendToBone(channel, angles);
+    };
+    if (lifePose) {
+      const channels = [
+        "upperChest",
+        "spine",
+        "hips",
+        "neck",
+        "head",
+        "leftShoulder",
+        "rightShoulder",
+        "leftUpperArm",
+        "rightUpperArm",
+        "leftLowerArm",
+        "rightLowerArm"
+      ];
+      for (const channel of channels) {
+        const angles = lifePose.continuous[channel];
+        if (angles) appendToChannel(channel, angles);
+      }
+    }
+    appendToBone("neck", scaleAxisAngles(this.headPoseCurrent, HEAD_SHARE_NECK_PART));
+    appendToBone("head", scaleAxisAngles(this.headPoseCurrent, HEAD_SHARE_HEAD_PART));
+    const gazeShare = gazePose.weight * this.gaze.getHeadShare();
+    const targetShareYaw = gazePose.targetYaw * gazeShare;
+    const targetSharePitch = gazePose.targetPitch * gazeShare;
+    const shareDecay = Math.exp(
+      -(dt / 1e3) / (GAZE_HEAD_SHARE_EASE_MS / 1e3)
+    );
+    const nextShare = (current, target) => {
+      if (Math.abs(current) < GAZE_HEAD_SHARE_SNAP_DEGREES && Math.abs(target) < GAZE_HEAD_SHARE_SNAP_DEGREES) {
+        return target;
+      }
+      const next = target + (current - target) * shareDecay;
+      return Math.abs(next - target) < 1e-4 ? target : next;
+    };
+    this.gazeShareYaw = nextShare(this.gazeShareYaw, targetShareYaw);
+    this.gazeSharePitch = nextShare(this.gazeSharePitch, targetSharePitch);
+    appendToBone("neck", {
+      yaw: this.gazeShareYaw * HEAD_SHARE_NECK_PART,
+      pitch: this.gazeSharePitch * HEAD_SHARE_NECK_PART,
+      roll: 0
+    });
+    appendToBone("head", {
+      yaw: this.gazeShareYaw * HEAD_SHARE_HEAD_PART,
+      pitch: this.gazeSharePitch * HEAD_SHARE_HEAD_PART,
+      roll: THINKING_HEAD_TILT_DEGREES * this.gaze.getThinkingTilt() * gazePose.weight
+    });
+    if (lifePose) {
+      const nod = lifePose.events.head;
+      if (nod) appendToBone("head", nod);
+      const breath = lifePose.events.upperChest;
+      if (breath) appendToChannel("upperChest", breath);
+    }
+    for (const track of this.tracks) {
+      let pose = poseByTrack.get(track);
       if (track.probeBone === "head") {
         pose = multiplyQuaternion(
           pose,
@@ -3308,6 +5186,7 @@ var VrmMotionRig = class {
       }
       track.node.quaternion?.set?.(pose.x, pose.y, pose.z, pose.w);
     }
+    this.applyEyes(gazePose);
     const budget = this.expressionCrossfadeMs;
     this.envelopeOptions.attackMs = budget;
     this.envelopeOptions.releaseMs = budget;
@@ -3329,6 +5208,188 @@ var VrmMotionRig = class {
     }
     this.syncBlinkEnabled();
     this.applyExpressionAndBlink();
+  }
+  /**
+   * Set the viewer (camera) world position for the gaze's look-at (0.15.0).
+   * Pass `error` when the host's camera accessor threw, so the failure is
+   * reported in `diagnostics.motion.gaze.camera` instead of silently ignored.
+   */
+  setViewerPosition(position, error) {
+    this.viewerError = typeof error === "string" && error.trim() !== "" ? error : null;
+    if (position && position.length >= 3 && Number.isFinite(position[0]) && Number.isFinite(position[1]) && Number.isFinite(position[2])) {
+      this.viewerPosition = [position[0], position[1], position[2]];
+    } else {
+      this.viewerPosition = null;
+    }
+  }
+  /** The life layer's idle mode (0.15.0). */
+  getLifeReport() {
+    return { idle: this.idleMode };
+  }
+  /** The applied gaze report (0.15.0). */
+  getGazeReport() {
+    return { ...this.appliedGaze };
+  }
+  /** The rig's view of the conversation states (0.15.0). */
+  getStateReport() {
+    return {
+      listening: this.listeningActive,
+      thinking: this.thinkingActive,
+      speaking: this.speakingActive
+    };
+  }
+  resolveHeadPose(key, intensity) {
+    const spec = this.expressions.get(key) ?? null;
+    const level = clamp013(intensity);
+    if (spec?.head) {
+      return {
+        pitch: (typeof spec.head.pitch === "number" ? spec.head.pitch : 0) * level,
+        yaw: (typeof spec.head.yaw === "number" ? spec.head.yaw : 0) * level,
+        roll: (typeof spec.head.roll === "number" ? spec.head.roll : 0) * level
+      };
+    }
+    const entry = VRM_EXPRESSION_HEAD_POSE[key];
+    if (!entry) return { yaw: 0, pitch: 0, roll: 0 };
+    return {
+      pitch: entry.pitch * level,
+      yaw: entry.yaw * level,
+      roll: entry.roll * level
+    };
+  }
+  updateBlinkModulation() {
+    const scheduler = this.blinkScheduler;
+    if (!scheduler) return;
+    const b = this.behaviour;
+    const stateName = this.speakingActive ? "speaking" : this.thinkingActive ? "thinking" : this.listeningActive ? "listening" : "idle";
+    let minMs = this.blinkBaseIntervalMs[0];
+    let maxMs = this.blinkBaseIntervalMs[1];
+    let doubleProbability = this.blinkBaseDouble;
+    if (stateName === "speaking") {
+      const blockEvery = b?.life.blink?.speakingEvery ?? null;
+      const factor = b?.states.speaking.blink ?? 1;
+      minMs = (blockEvery ? blockEvery[0] * 1e3 : BLINK_SPEAKING_INTERVAL_MS[0]) * factor;
+      maxMs = (blockEvery ? blockEvery[1] * 1e3 : BLINK_SPEAKING_INTERVAL_MS[1]) * factor;
+      doubleProbability = b?.life.blink?.double ?? BLINK_SPEAKING_DOUBLE_PROBABILITY;
+    } else if (stateName === "thinking") {
+      const factor = b?.states.thinking.blink ?? BLINK_THINKING_SLOW_FACTOR;
+      minMs *= factor;
+      maxMs *= factor;
+    } else if (stateName === "listening") {
+      const factor = b?.states.listening.blink ?? 1;
+      minMs *= factor;
+      maxMs *= factor;
+    }
+    scheduler.setSchedule(minMs, maxMs, doubleProbability);
+  }
+  applyEyes(gazePose) {
+    let userYaw = 0;
+    let userPitch = 0;
+    let camera = "unavailable";
+    let cameraError = null;
+    const cameraPosition = this.viewerPosition;
+    if (this.viewerError !== null) {
+      camera = "error";
+      cameraError = this.viewerError;
+    } else if (cameraPosition) {
+      const headNode = this.tracksByName.get("head")?.node ?? null;
+      if (!headNode) {
+        camera = "error";
+        cameraError = "head bone unavailable";
+      } else {
+        try {
+          headNode.updateWorldMatrix?.(true, false);
+        } catch (cause) {
+          camera = "error";
+          cameraError = `updateWorldMatrix failed: ${errorText(cause)}`;
+        }
+        if (camera !== "error") {
+          const headPosition = readWorldPosition(headNode);
+          const headQuat = readWorldQuaternion(headNode);
+          const readError = headPosition.error ?? headQuat.error;
+          if (readError !== null) {
+            camera = "error";
+            cameraError = readError;
+          } else if (!headPosition.value || !headQuat.value) {
+            camera = "error";
+            cameraError = "head world transform unavailable";
+          } else {
+            const position = headPosition.value;
+            const rotation = headQuat.value;
+            const dx = cameraPosition[0] - position[0];
+            const dy = cameraPosition[1] - position[1];
+            const dz = cameraPosition[2] - position[2];
+            const length = Math.hypot(dx, dy, dz);
+            if (length > 1e-6) {
+              const local = rotateByQuaternion(conjugateQuaternion(rotation), {
+                x: dx / length,
+                y: dy / length,
+                z: dz / length
+              });
+              userYaw = Math.atan2(-local.x, local.z) / DEG_TO_RAD;
+              userPitch = Math.atan2(local.y, Math.hypot(local.x, local.z)) / DEG_TO_RAD;
+              camera = "applied";
+            } else {
+              camera = "error";
+              cameraError = "camera at head position";
+            }
+          }
+        }
+      }
+    }
+    let totalYaw = 0;
+    let totalPitch = 0;
+    if (gazePose.weight > 0) {
+      totalYaw = (userYaw + gazePose.yaw) * gazePose.weight;
+      totalPitch = (userPitch + gazePose.pitch) * gazePose.weight;
+    }
+    let appliedYaw = totalYaw;
+    let appliedPitch = totalPitch;
+    if (this.lookAt) {
+      try {
+        if (this.lookAt.autoUpdate !== false) this.lookAt.autoUpdate = false;
+        if (this.lookAt.target !== null && this.lookAt.target !== void 0) {
+          this.lookAt.target = null;
+        }
+        this.lookAt.yaw = -totalYaw;
+        this.lookAt.pitch = -totalPitch;
+      } catch {
+      }
+    } else {
+      const clampedYaw = clampNumber(totalYaw, -EYE_FALLBACK_LIMITS.yaw, EYE_FALLBACK_LIMITS.yaw);
+      const clampedPitch = clampNumber(
+        totalPitch,
+        -EYE_FALLBACK_LIMITS.pitch,
+        EYE_FALLBACK_LIMITS.pitch
+      );
+      appliedYaw = clampedYaw;
+      appliedPitch = clampedPitch;
+      const eyeQuat = multiplyQuaternion(
+        axisAngleQuaternion("y", -clampedYaw * DEG_TO_RAD),
+        axisAngleQuaternion("x", -clampedPitch * DEG_TO_RAD)
+      );
+      for (const node of [this.leftEyeNode, this.rightEyeNode]) {
+        if (!node) continue;
+        try {
+          node.quaternion?.set?.(eyeQuat.x, eyeQuat.y, eyeQuat.z, eyeQuat.w);
+        } catch {
+        }
+      }
+    }
+    this.appliedGaze = {
+      kind: gazePose.kind,
+      yaw: appliedYaw,
+      pitch: appliedPitch,
+      headShare: this.gaze.getHeadShare(),
+      camera,
+      cameraError
+    };
+  }
+  applySpeakingState(active) {
+    const next = active === true;
+    if (next && !this.speakingActive) this.pendingTurnStart = true;
+    this.speakingActive = next;
+    this.face?.setSpeakingActive(this.speakingActive);
+    this.syncBlinkEnabled();
   }
   /**
    * Re-apply the raw morph-target layer after the VRM's own update (the
@@ -3357,11 +5418,9 @@ var VrmMotionRig = class {
     this.blinkHostEnabled = enabled === true;
     this.syncBlinkEnabled();
   }
-  /** Speaking-window state for the closing-eyes rule (0.12.0). */
+  /** Speaking-window state for the closing-eyes rule (0.12.0) and the turn's head/gaze start (0.15.0). */
   setSpeakingActive(active) {
-    this.speakingActive = active === true;
-    this.face?.setSpeakingActive(this.speakingActive);
-    this.syncBlinkEnabled();
+    this.applySpeakingState(active === true);
   }
   /** Alias for `setSpeakingActive`. */
   setSpeakingWindow(active) {
@@ -3514,6 +5573,7 @@ var VrmMotionRig = class {
     const amplitudeValue = typeof amplitude === "number" && Number.isFinite(amplitude) ? Math.min(1, Math.max(0, amplitude)) : 0;
     const weight = targetIndex >= 0 || resolution.rawMorphs !== null ? amplitudeValue : 0;
     if (viseme !== null && viseme !== void 0 && amplitudeValue > 0) {
+      if (!this.speakingActive) this.pendingTurnStart = true;
       this.speakingActive = true;
     }
     if (resolution.rawMorphs !== null) {
@@ -3589,7 +5649,10 @@ var VrmMotionRig = class {
       restPose: this.hasRestPose,
       expression: this.activeExpressionPreset ?? "neutral",
       blink: this.hasBlink,
-      poseProbe: { ...this.poseProbeApplied }
+      poseProbe: { ...this.poseProbeApplied },
+      gaze: { ...this.appliedGaze },
+      life: this.getLifeReport(),
+      state: this.getStateReport()
     };
   }
   hasExpression(name) {
@@ -5483,6 +7546,14 @@ function defaultVrmViewportFactory(target) {
     onWarning(handler) {
       warningHandler = handler;
     },
+    getCameraWorldPosition() {
+      if (disposed || !camera) return null;
+      const position = camera.position;
+      if (!position || typeof position.x !== "number" || typeof position.y !== "number" || typeof position.z !== "number" || !Number.isFinite(position.x) || !Number.isFinite(position.y) || !Number.isFinite(position.z)) {
+        return null;
+      }
+      return [position.x, position.y, position.z];
+    },
     dispose() {
       if (disposed) return;
       disposed = true;
@@ -5560,11 +7631,28 @@ function readVrmOptions(raw) {
   if (motionRaw && typeof motionRaw === "object" && !Array.isArray(motionRaw)) {
     const source = motionRaw;
     const motion = {};
-    if (typeof source.idle === "boolean") motion.idle = source.idle;
+    if (typeof source.idle === "boolean" || source.idle === "life" || source.idle === "sine" || source.idle === "none") {
+      motion.idle = source.idle;
+    }
     if (typeof source.random === "function") motion.random = source.random;
-    if (motion.idle !== void 0 || motion.random !== void 0) options.motion = motion;
+    if (typeof source.seed === "number" && Number.isFinite(source.seed)) motion.seed = source.seed;
+    if (motion.idle !== void 0 || motion.random !== void 0 || motion.seed !== void 0) {
+      options.motion = motion;
+    }
   }
   return options;
+}
+function readBehaviourRaw(source) {
+  const root = maybeRecord(source);
+  if (!root) return void 0;
+  const authored = maybeRecord(root.manifest);
+  const layers = [root, authored];
+  for (const layer of layers) {
+    if (!layer) continue;
+    if (layer.behaviour !== void 0) return layer.behaviour;
+    if (layer.behavior !== void 0) return layer.behavior;
+  }
+  return void 0;
 }
 function parseRecord(value) {
   if (typeof value === "string") {
@@ -5661,6 +7749,7 @@ var VrmAdapter = class {
   reportAdapterError;
   viewportFactory;
   motion;
+  now;
   /** The stage's transition budget (ms): the crossfade used when no transition was requested. */
   transitionMs;
   /** The last crossfade budget passed to `transition()` (initially the stage budget). */
@@ -5707,6 +7796,7 @@ var VrmAdapter = class {
     });
     this.viewportFactory = options.createViewport ?? defaultVrmViewportFactory;
     this.motion = options.motion ?? {};
+    this.now = typeof createOptions.now === "function" ? createOptions.now : () => Date.now();
     const budget = createOptions.transitionMs;
     this.transitionMs = typeof budget === "number" && Number.isFinite(budget) && budget >= 0 ? budget : 0;
     this.lastCrossfadeMs = this.transitionMs;
@@ -5760,8 +7850,28 @@ var VrmAdapter = class {
           this.warn(`vrm: expression update failed: ${errorMessage(cause)}`);
         }
       }
+      let viewer = null;
+      let viewerError = null;
       try {
-        rig.update(dtMs);
+        viewer = this.viewport?.getCameraWorldPosition?.() ?? null;
+      } catch (cause) {
+        viewer = null;
+        viewerError = errorMessage(cause);
+        this.warn(`vrm: camera world position failed: ${viewerError}`);
+      }
+      rig.setViewerPosition(viewer, viewerError);
+      let speakingUntil = null;
+      if (state.speaking.active === true && typeof state.speaking.until === "number" && Number.isFinite(state.speaking.until)) {
+        const remainingSeconds = Math.max(0, (state.speaking.until - this.now()) / 1e3);
+        speakingUntil = rig.getElapsedSeconds() + remainingSeconds;
+      }
+      try {
+        rig.update(dtMs, {
+          speaking: state.speaking.active === true,
+          listening: state.listening === true,
+          thinking: state.thinking === true,
+          speakingUntil
+        });
       } catch (cause) {
         this.warn(`vrm: motion update failed: ${errorMessage(cause)}`);
       }
@@ -5925,6 +8035,21 @@ var VrmAdapter = class {
       hipsYaw: 0
     };
   }
+  /** The applied gaze (0.15.0), for the stage's snapshot. */
+  getGaze() {
+    const report = this.session?.rig?.getGazeReport();
+    if (!report) return { kind: "none", yaw: 0, pitch: 0, headShare: 0 };
+    return {
+      kind: report.kind,
+      yaw: report.yaw,
+      pitch: report.pitch,
+      headShare: report.headShare
+    };
+  }
+  /** The life layer's idle mode (0.15.0), for the stage's snapshot. */
+  getLife() {
+    return this.session?.rig?.getLifeReport() ?? { idle: "none" };
+  }
   /**
    * The effective built-in style of the loaded model (0.12.1, D309): `"anime"`
    * when the appearance has at least one toon material, else `"pbr"`.
@@ -6056,7 +8181,17 @@ var VrmAdapter = class {
         restPose: false,
         expression: "neutral",
         blink: false,
-        poseProbe: { headYaw: 0, headPitch: 0, headRoll: 0, hipsYaw: 0 }
+        poseProbe: { headYaw: 0, headPitch: 0, headRoll: 0, hipsYaw: 0 },
+        gaze: {
+          kind: "none",
+          yaw: 0,
+          pitch: 0,
+          headShare: 0,
+          camera: "unavailable",
+          cameraError: null
+        },
+        life: { idle: "none" },
+        state: { listening: false, thinking: false, speaking: false }
       },
       poseProbe: this.getPoseProbe(),
       render: {
@@ -6708,14 +8843,23 @@ var VrmAdapter = class {
     const hasFaceGrammar = (manifest?.expressions.size ?? 0) > 0 || (manifest?.visemes.size ?? 0) > 0 || manifest?.blink != null;
     if (vrm.humanoid == null && vrm.expressionManager == null && !hasFaceGrammar) return null;
     const maps = readChannelMaps(manifest?.raw);
+    const behaviourIssues = [];
+    const behaviourRaw = readBehaviourRaw(manifest?.raw);
+    const behaviour = parseVrmBehaviour(behaviourRaw, behaviourIssues);
+    for (const issue of behaviourIssues) {
+      this.issues = [...this.issues, issue];
+      this.log(`vrm: ${issue.severity} (${issue.code}): ${issue.message}`);
+    }
     const rig = new VrmMotionRig(vrm, {
       idle: this.motion.idle,
       random: this.motion.random,
+      seed: this.motion.seed,
       expressionMap: maps.expressionMap,
       visemeMap: maps.visemeMap,
       expressions: manifest?.expressions,
       visemes: manifest?.visemes,
       blink: manifest?.blink ?? null,
+      behaviour,
       root: model.root
     });
     if (!this.blinkEnabled) rig.setBlinkEnabled(false);
@@ -6878,13 +9022,49 @@ if (!hasAdapter(VRM_VARIANT)) {
 
 exports.ARMATURE_HEIGHT_TOLERANCE_M = ARMATURE_HEIGHT_TOLERANCE_M;
 exports.ARMATURE_SCALE_TOLERANCE = ARMATURE_SCALE_TOLERANCE;
+exports.BLINK_SPEAKING_DOUBLE_PROBABILITY = BLINK_SPEAKING_DOUBLE_PROBABILITY;
+exports.BLINK_SPEAKING_INTERVAL_MS = BLINK_SPEAKING_INTERVAL_MS;
+exports.BLINK_THINKING_SLOW_FACTOR = BLINK_THINKING_SLOW_FACTOR;
 exports.DuplicateAdapterError = DuplicateAdapterError;
+exports.EYE_FALLBACK_LIMITS = EYE_FALLBACK_LIMITS;
+exports.GAZE_DEFAULTS = GAZE_DEFAULTS;
+exports.GAZE_HEAD_SHARE_DEFAULT = GAZE_HEAD_SHARE_DEFAULT;
+exports.HEAD_EMOTION_BUFFER_MS = HEAD_EMOTION_BUFFER_MS;
+exports.HEAD_EMOTION_EASE_MS = HEAD_EMOTION_EASE_MS;
+exports.HEAD_POSE_EASE_MS = HEAD_POSE_EASE_MS;
+exports.HEAD_SHARE_HEAD_PART = HEAD_SHARE_HEAD_PART;
+exports.HEAD_SHARE_NECK_PART = HEAD_SHARE_NECK_PART;
+exports.LIFE_ACCENT = LIFE_ACCENT;
+exports.LIFE_BREATH_BASE_DEPTH_DEG = LIFE_BREATH_BASE_DEPTH_DEG;
+exports.LIFE_BREATH_BEFORE_SPEAKING = LIFE_BREATH_BEFORE_SPEAKING;
+exports.LIFE_BREATH_DEPTH_WANDER = LIFE_BREATH_DEPTH_WANDER;
+exports.LIFE_BREATH_EXHALE_FRACTION = LIFE_BREATH_EXHALE_FRACTION;
+exports.LIFE_BREATH_INHALE_FRACTION = LIFE_BREATH_INHALE_FRACTION;
+exports.LIFE_BREATH_MAX_RATE = LIFE_BREATH_MAX_RATE;
+exports.LIFE_BREATH_MIN_RATE = LIFE_BREATH_MIN_RATE;
+exports.LIFE_BREATH_SHOULDER_RATIO = LIFE_BREATH_SHOULDER_RATIO;
+exports.LIFE_DEEP_BREATH_EVERY_MAX = LIFE_DEEP_BREATH_EVERY_MAX;
+exports.LIFE_DEEP_BREATH_EVERY_MIN = LIFE_DEEP_BREATH_EVERY_MIN;
+exports.LIFE_DEEP_BREATH_FACTOR = LIFE_DEEP_BREATH_FACTOR;
+exports.LIFE_DEEP_BREATH_SECONDS = LIFE_DEEP_BREATH_SECONDS;
+exports.LIFE_DRIFT = LIFE_DRIFT;
+exports.LIFE_LISTENING = LIFE_LISTENING;
+exports.LIFE_LISTENING_HOLD_SECONDS = LIFE_LISTENING_HOLD_SECONDS;
+exports.LIFE_MICRO = LIFE_MICRO;
+exports.LIFE_NOD = LIFE_NOD;
+exports.LIFE_PROFILES = LIFE_PROFILES;
+exports.LIFE_PROFILE_IN_SECONDS = LIFE_PROFILE_IN_SECONDS;
+exports.LIFE_PROFILE_OUT_SECONDS = LIFE_PROFILE_OUT_SECONDS;
 exports.OUTLINE_PIXELS_PER_WIDTH = OUTLINE_PIXELS_PER_WIDTH;
 exports.POSE_PROBE_TIME_CONSTANT_MS = POSE_PROBE_TIME_CONSTANT_MS;
 exports.TEXTURE_CAP_PLUGIN_NAME = TEXTURE_CAP_PLUGIN_NAME;
+exports.THINKING_HEAD_TILT_DEGREES = THINKING_HEAD_TILT_DEGREES;
 exports.TOON_OUTLINE_DERIVE_SCALE = TOON_OUTLINE_DERIVE_SCALE;
+exports.VRM_DEFAULT_MOTION_SEED = VRM_DEFAULT_MOTION_SEED;
 exports.VRM_EMOTION_ALIASES = VRM_EMOTION_ALIASES;
 exports.VRM_EMOTION_PRESETS = VRM_EMOTION_PRESETS;
+exports.VRM_EXPRESSION_GAZE_WORDS = VRM_EXPRESSION_GAZE_WORDS;
+exports.VRM_EXPRESSION_HEAD_POSE = VRM_EXPRESSION_HEAD_POSE;
 exports.VRM_IDLE_MOTION = VRM_IDLE_MOTION;
 exports.VRM_MATERIAL_RULES = VRM_MATERIAL_RULES;
 exports.VRM_MAX_SPRING_STEP_SECONDS = VRM_MAX_SPRING_STEP_SECONDS;
@@ -6896,6 +9076,8 @@ exports.VRM_VARIANT = VRM_VARIANT;
 exports.VrmAdapter = VrmAdapter;
 exports.VrmAdapterError = VrmAdapterError;
 exports.VrmFaceChannel = VrmFaceChannel;
+exports.VrmGaze = VrmGaze;
+exports.VrmLife = VrmLife;
 exports.VrmMotionRig = VrmMotionRig;
 exports.VrmOutlineManager = VrmOutlineManager;
 exports.VrmRenderApplier = VrmRenderApplier;
@@ -6906,13 +9088,17 @@ exports.attachGarment = attachGarment;
 exports.blendGradeWeights = blendGradeWeights;
 exports.buildPbrParameters = buildPbrParameters;
 exports.buildToonParameters = buildToonParameters;
+exports.builtinGazeWord = builtinGazeWord;
+exports.clampNumber = clampNumber;
 exports.classifyFaceMorph = classifyFaceMorph;
 exports.classifyVrmMaterial = classifyVrmMaterial;
 exports.collectVrmTextures = collectVrmTextures;
 exports.compareArmatures = compareArmatures;
 exports.createHullMesh = createHullMesh;
+exports.createSeededRandom = createSeededRandom;
 exports.createTextureCapPlugin = createTextureCapPlugin;
 exports.createVrmAdapter = createVrmAdapter;
+exports.criticallyDampedStep = criticallyDampedStep;
 exports.defaultVrmModelLoader = defaultVrmModelLoader;
 exports.defaultVrmViewportFactory = defaultVrmViewportFactory;
 exports.detachGarment = detachGarment;
@@ -6920,16 +9106,20 @@ exports.findSkeleton = findSkeleton;
 exports.findSkeletons = findSkeletons;
 exports.fitDirectionalShadowCamera = fitDirectionalShadowCamera;
 exports.fitsBodyArmature = fitsBodyArmature;
+exports.lerpNumber = lerpNumber;
 exports.loadVrmModel = loadVrmModel;
 exports.modelHasToonMaterials = modelHasToonMaterials;
 exports.outlinePixelWidth = outlinePixelWidth;
 exports.parseArmatureSignature = parseArmatureSignature;
 exports.parseVrmAppearance = parseVrmAppearance;
 exports.parseVrmAppearanceManifest = parseVrmAppearanceManifest;
+exports.parseVrmBehaviour = parseVrmBehaviour;
 exports.parseVrmManifest = parseVrmManifest;
 exports.registerVrmAdapter = registerVrmAdapter;
+exports.resolveExpressionGaze = resolveExpressionGaze;
 exports.setGarmentVisible = setGarmentVisible;
 exports.toonToonyFactor = toonToonyFactor;
+exports.valueNoise1D = valueNoise1D;
 exports.vrmAppearanceRefusal = vrmAppearanceRefusal;
 exports.walkNodes = walkNodes;
 //# sourceMappingURL=index.cjs.map

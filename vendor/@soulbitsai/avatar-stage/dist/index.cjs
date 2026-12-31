@@ -738,6 +738,7 @@ var BlinkScheduler = class {
   firstMaxMs;
   intervalMinMs;
   intervalMaxMs;
+  doubleProbability;
   durationMs;
   closeMs;
   holdMs;
@@ -759,6 +760,8 @@ var BlinkScheduler = class {
     this.intervalMaxMs = hasInterval ? interval[1] : BLINK_INTERVAL_MAX_MS;
     this.firstMinMs = hasInterval ? interval[0] : BLINK_FIRST_MIN_MS;
     this.firstMaxMs = hasInterval ? interval[1] : BLINK_FIRST_MAX_MS;
+    const doubleProbability = options.doubleProbability;
+    this.doubleProbability = typeof doubleProbability === "number" && Number.isFinite(doubleProbability) ? Math.min(1, Math.max(0, doubleProbability)) : BLINK_DOUBLE_PROBABILITY;
     const duration = typeof options.durationMs === "number" && Number.isFinite(options.durationMs) && options.durationMs > 0 ? options.durationMs : BLINK_DURATION_MS;
     this.durationMs = duration;
     if (duration === BLINK_DURATION_MS) {
@@ -797,7 +800,7 @@ var BlinkScheduler = class {
       if (this.secondOfDouble) {
         this.secondOfDouble = false;
         this.nextBlinkAtMs = startAt + this.sampleInterval();
-      } else if (this.random01() < BLINK_DOUBLE_PROBABILITY) {
+      } else if (this.random01() < this.doubleProbability) {
         this.secondOfDouble = true;
         this.nextBlinkAtMs = startAt + this.sampleDoubleGap();
       } else {
@@ -818,6 +821,31 @@ var BlinkScheduler = class {
     } else {
       this.nextBlinkAtMs = null;
     }
+  }
+  /**
+   * Change the regular interval bounds and double-blink probability (0.15.0).
+   * A state change reschedules the next regular blink from now; a pending
+   * second blink of a double blink keeps its short gap. Returns whether the
+   * schedule changed.
+   */
+  setSchedule(minMs, maxMs, doubleProbability) {
+    const valid = typeof minMs === "number" && typeof maxMs === "number" && Number.isFinite(minMs) && Number.isFinite(maxMs) && minMs >= 0 && maxMs >= minMs;
+    if (!valid) return false;
+    const probability = typeof doubleProbability === "number" && Number.isFinite(doubleProbability) ? Math.min(1, Math.max(0, doubleProbability)) : this.doubleProbability;
+    if (this.intervalMinMs === minMs && this.intervalMaxMs === maxMs && this.doubleProbability === probability) {
+      return false;
+    }
+    this.intervalMinMs = minMs;
+    this.intervalMaxMs = maxMs;
+    this.doubleProbability = probability;
+    if (this.enabled && !this.secondOfDouble) {
+      this.nextBlinkAtMs = this.nowMs + this.sampleInterval();
+    }
+    return true;
+  }
+  /** Current regular interval bounds in ms (for diagnostics/tests). */
+  getIntervalMs() {
+    return [this.intervalMinMs, this.intervalMaxMs];
   }
   /** Is the scheduler enabled? */
   isEnabled() {
@@ -1821,7 +1849,9 @@ function createInitialState(options = {}) {
     vocabulary: options.vocabulary ?? null,
     view: initialViewState(),
     builtInStyle: null,
-    poseProbe: { headYaw: 0, headPitch: 0, headRoll: 0, hipsYaw: 0 }
+    poseProbe: { headYaw: 0, headPitch: 0, headRoll: 0, hipsYaw: 0 },
+    gaze: { kind: "none", yaw: 0, pitch: 0, headShare: 0 },
+    life: { idle: "none" }
   };
 }
 function initialViewState() {
@@ -2819,6 +2849,12 @@ function toWireState(state) {
     },
     listening: state.listening,
     thinking: state.thinking,
+    gaze: {
+      kind: state.gaze.kind,
+      yaw: state.gaze.yaw,
+      pitch: state.gaze.pitch,
+      headShare: state.gaze.headShare
+    },
     last_event_at: state.lastEventAt,
     warnings: state.warnings.length,
     view: {
@@ -3306,6 +3342,39 @@ async function createStage(options) {
     if (poseProbeEqual(state.poseProbe, next)) return;
     state = { ...state, poseProbe: next };
   };
+  const syncGaze = () => {
+    let reported = null;
+    try {
+      reported = adapter?.getGaze?.() ?? null;
+    } catch {
+      reported = null;
+    }
+    const next = reported ?? { kind: "none", yaw: 0, pitch: 0, headShare: 0 };
+    const current = state.gaze;
+    if (current.kind === next.kind && current.yaw === next.yaw && current.pitch === next.pitch && current.headShare === next.headShare) {
+      return;
+    }
+    state = {
+      ...state,
+      gaze: {
+        kind: next.kind,
+        yaw: next.yaw,
+        pitch: next.pitch,
+        headShare: next.headShare
+      }
+    };
+  };
+  const syncLife = () => {
+    let reported = null;
+    try {
+      reported = adapter?.getLife?.() ?? null;
+    } catch {
+      reported = null;
+    }
+    const next = reported ?? { idle: "none" };
+    if (state.life.idle === next.idle) return;
+    state = { ...state, life: { idle: next.idle } };
+  };
   const applyLoaded = (validated) => {
     manifest = validated.input;
     mountedLookId = validated.lookId;
@@ -3333,6 +3402,8 @@ async function createStage(options) {
     }
     syncBuiltInStyle();
     syncPoseProbe();
+    syncGaze();
+    syncLife();
   };
   const swapAdapter = async (nextFactory, validated) => {
     const previous = adapter;
@@ -3399,6 +3470,8 @@ async function createStage(options) {
       throw new StageError("mount_failed", "adapter failed to mount", { cause });
     }
     syncBuiltInStyle();
+    syncGaze();
+    syncLife();
   }
   const resolveQueuedViewEvent = (event) => {
     if (event.type !== STAGE_LOCAL_EVENT_TYPE.VIEW_CHANGE) return event;
@@ -3551,6 +3624,8 @@ async function createStage(options) {
       }
     }
     syncPoseProbe();
+    syncGaze();
+    syncLife();
   };
   const scheduleNext = () => {
     if (!running) return;
@@ -3617,6 +3692,8 @@ async function createStage(options) {
       }
       syncBuiltInStyle();
       syncPoseProbe();
+      syncGaze();
+      syncLife();
     },
     setSpeaking: (viseme, amplitude) => {
       emit({

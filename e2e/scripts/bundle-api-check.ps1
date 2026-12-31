@@ -30,6 +30,10 @@
 #   * the development stage input route's pose_probe (stage 0.14.0): an
 #     out-of-range axis answers 200 with a warning naming its clamp, and a
 #     wrong-typed axis answers 400 invalid body.
+#   * the development stage input route's listening and thinking flags (stage
+#     0.15.0): listening true/false emit STT_SPEECH_STARTED/STT_SPEECH_STOPPED,
+#     thinking true/false emit TYPING_INDICATOR, and a wrong-typed flag answers
+#     400 invalid body.
 #
 # The two broken bundles are crafted from copies of the supplied valid bundle in
 # a temporary folder. Pass -WorkDir to keep the exports and crafted bundles.
@@ -372,6 +376,42 @@ try {
     Check ($poseBadType.Status -eq 400) 'pose_probe wrong type answers 400' "status=$($poseBadType.Status) body=$($poseBadType.Body)"
     $poseBadTypeBody = if ($poseBadType.Json -and $poseBadType.Json.error) { [string]$poseBadType.Json.error } else { [string]$poseBadType.Body }
     Check ($poseBadTypeBody -match 'invalid body') 'pose_probe wrong type reports invalid body' "body=$($poseBadType.Body)"
+
+    # ── listening and thinking flags (stage 0.15.0 dev route) ────────────────
+    $listenOn = Invoke-ApiJson -Method POST -Path '/api/development/avatar/stage-input' `
+        -Json '{"entity_id":"api-check-life-state","listening":true}' `
+        -Name 'stage-input-listening-true'
+    $listenOnEvents = if ($listenOn.Json -and $listenOn.Json.events) { @($listenOn.Json.events) } else { @() }
+    Check ($listenOn.Status -eq 200) 'listening true answers 200' "status=$($listenOn.Status) body=$($listenOn.Body)"
+    Check ($listenOnEvents -contains 'STT_SPEECH_STARTED') 'listening true lists STT_SPEECH_STARTED in delivered events' "events=$($listenOnEvents -join ',') body=$($listenOn.Body)"
+    $listenOff = Invoke-ApiJson -Method POST -Path '/api/development/avatar/stage-input' `
+        -Json '{"entity_id":"api-check-life-state","listening":false}' `
+        -Name 'stage-input-listening-false'
+    $listenOffEvents = if ($listenOff.Json -and $listenOff.Json.events) { @($listenOff.Json.events) } else { @() }
+    Check ($listenOff.Status -eq 200) 'listening false answers 200' "status=$($listenOff.Status) body=$($listenOff.Body)"
+    Check ($listenOffEvents -contains 'STT_SPEECH_STOPPED') 'listening false lists STT_SPEECH_STOPPED in delivered events' "events=$($listenOffEvents -join ',') body=$($listenOff.Body)"
+
+    $thinkOn = Invoke-ApiJson -Method POST -Path '/api/development/avatar/stage-input' `
+        -Json '{"entity_id":"api-check-life-state","thinking":true}' `
+        -Name 'stage-input-thinking-true'
+    $thinkOnEvents = if ($thinkOn.Json -and $thinkOn.Json.events) { @($thinkOn.Json.events) } else { @() }
+    Check ($thinkOn.Status -eq 200) 'thinking true answers 200' "status=$($thinkOn.Status) body=$($thinkOn.Body)"
+    Check ($thinkOnEvents -contains 'TYPING_INDICATOR') 'thinking true lists TYPING_INDICATOR in delivered events' "events=$($thinkOnEvents -join ',') body=$($thinkOn.Body)"
+    $thinkOff = Invoke-ApiJson -Method POST -Path '/api/development/avatar/stage-input' `
+        -Json '{"entity_id":"api-check-life-state","thinking":false}' `
+        -Name 'stage-input-thinking-false'
+    $thinkOffEvents = if ($thinkOff.Json -and $thinkOff.Json.events) { @($thinkOff.Json.events) } else { @() }
+    Check ($thinkOff.Status -eq 200) 'thinking false answers 200' "status=$($thinkOff.Status) body=$($thinkOff.Body)"
+    Check ($thinkOffEvents -contains 'TYPING_INDICATOR') 'thinking false lists TYPING_INDICATOR in delivered events' "events=$($thinkOffEvents -join ',') body=$($thinkOff.Body)"
+
+    $listenBadType = Invoke-ApiJson -Method POST -Path '/api/development/avatar/stage-input' `
+        -Json '{"entity_id":"api-check-life-state","listening":"yes"}' `
+        -Name 'stage-input-listening-badtype'
+    Check ($listenBadType.Status -eq 400) 'listening wrong type answers 400' "status=$($listenBadType.Status) body=$($listenBadType.Body)"
+    $thinkBadType = Invoke-ApiJson -Method POST -Path '/api/development/avatar/stage-input' `
+        -Json '{"entity_id":"api-check-life-state","thinking":"yes"}' `
+        -Name 'stage-input-thinking-badtype'
+    Check ($thinkBadType.Status -eq 400) 'thinking wrong type answers 400' "status=$($thinkBadType.Status) body=$($thinkBadType.Body)"
 
     # ── form B garment switches (phase 8-1) ────────────────────────────────
     $profileId = if ($install.Json -and $install.Json.character_card) { [string]$install.Json.character_card.profile_id } else { '' }

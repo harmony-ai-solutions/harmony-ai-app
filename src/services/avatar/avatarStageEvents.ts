@@ -14,6 +14,7 @@
  *   in  `ENTITY_UTTERANCE[_EDIT]`         → `StageEvent` (speaking window)
  *   in  `STT_SPEECH_*` / `STT_START/STOP_LISTEN` → `StageEvent` (listening)
  *   in  `TYPING_INDICATOR`                → `StageEvent` (thinking)
+ *   in  `RECORDING_INDICATOR`             → `StageEvent` (thinking, audio mode)
  *   in  `host/viseme` / `host/playback`   → `StageEvent` (mouth + playback)
  *
  * Every payload tag below is copied verbatim from the Go source, snake_case:
@@ -53,7 +54,11 @@ import { pickStageAppearance } from '../../store/avatarStageUtils';
  */
 export const APP_AVATAR_PLUGIN_ID = 'soulbits.app.ui';
 
-/** Engine event types the app wires into the stage (desktop parity: all 14). */
+/**
+ * Engine event types the app wires into the stage (desktop parity: the 14
+ * shared types, plus `RECORDING_INDICATOR` — audio mode's thinking indicator,
+ * 7-4e C2).
+ */
 export const AVATAR_STAGE_ENGINE_EVENTS = Object.freeze({
   EXPRESSION: ENGINE_EVENT_TYPE.AI_EXPRESSION_UPDATE,
   APPEARANCE: ENGINE_EVENT_TYPE.APPEARANCE_UPDATE,
@@ -67,6 +72,7 @@ export const AVATAR_STAGE_ENGINE_EVENTS = Object.freeze({
   STT_START_LISTEN: ENGINE_EVENT_TYPE.STT_START_LISTEN,
   STT_STOP_LISTEN: ENGINE_EVENT_TYPE.STT_STOP_LISTEN,
   TYPING: ENGINE_EVENT_TYPE.TYPING_INDICATOR,
+  RECORDING: 'RECORDING_INDICATOR',
   HOST_VISEME: STAGE_LOCAL_EVENT_TYPE.HOST_VISEME,
   HOST_PLAYBACK: STAGE_LOCAL_EVENT_TYPE.HOST_PLAYBACK,
 });
@@ -479,6 +485,22 @@ export function parseAvatarEngineEvent(
         pluginId: typeof record.plugin_id === 'string' ? record.plugin_id : '',
         reason: typeof record.reason === 'string' ? record.reason : '',
       };
+    }
+    case AVATAR_STAGE_ENGINE_EVENTS.RECORDING: {
+      // Audio mode: the engine sends `RECORDING_INDICATOR` (`{entity_id,
+      // is_recording}`, modules/cognition.go `sendIndicatorEvent`) while it
+      // generates her voice. The stage (0.14.0) has no recording event;
+      // `TYPING_INDICATOR` is its thinking channel, so map `is_recording` onto
+      // `is_typing` (7-4e C2). A payload without a boolean is not usable.
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+      const record = payload as Record<string, unknown>;
+      if (typeof record.is_recording !== 'boolean') return null;
+      const mapped: Record<string, unknown> = { is_typing: record.is_recording };
+      if (typeof record.entity_id === 'string' && record.entity_id !== '') {
+        mapped.entity_id = record.entity_id;
+      }
+      const stageEvent = toStageEvent(AVATAR_STAGE_ENGINE_EVENTS.TYPING, mapped, at);
+      return stageEvent ? { kind: 'stage-event', stageEvent } : null;
     }
     default: {
       if (!DIRECT_STAGE_EVENT_TYPES.has(type)) return null;

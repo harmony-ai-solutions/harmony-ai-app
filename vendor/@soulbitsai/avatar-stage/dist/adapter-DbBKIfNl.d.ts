@@ -1,4 +1,4 @@
-import { A as AvatarStageState, V as Viseme, g as ViewPreset, k as SetGarmentsPayload, S as SetBlinkPayload, b as SetRenderPayload, i as SetPoseProbePayload, P as PoseProbeAngles, j as RenderStyle, c as ViewTarget, d as ViewApplyOptions, e as ViewApplyResult, f as ViewMetrics } from './reducer-BK5Omrya.js';
+import { A as AvatarStageState, V as Viseme, g as ViewPreset, l as SetGarmentsPayload, S as SetBlinkPayload, b as SetRenderPayload, i as SetPoseProbePayload, P as PoseProbeAngles, k as RenderStyle, j as StageGazeState, m as StageLifeState, c as ViewTarget, d as ViewApplyOptions, e as ViewApplyResult, f as ViewMetrics } from './reducer-DVm1ttBg.js';
 
 /**
  * Texture quality, the memory budget and the notice (0.8.0), renderer-free.
@@ -559,6 +559,17 @@ interface StageAdapter {
      * stage mirrors the reported value into `snapshot().builtInStyle`.
      */
     getBuiltInStyle?(): RenderStyle | null;
+    /**
+     * The applied gaze (0.15.0), for the stage's `snapshot().gaze`: the target
+     * kind, the applied yaw/pitch relative to the user in degrees and the head
+     * share. Adapters without gaze omit it.
+     */
+    getGaze?(): StageGazeState | null;
+    /**
+     * The life-layer report (0.15.0), for the stage's `snapshot().life`: the
+     * idle mode. Adapters without a life layer omit it or report `"none"`.
+     */
+    getLife?(): StageLifeState | null;
     /**
      * Apply the view transform (0.2.0): a named manifest view (`"face"`,
      * `"body"`, any declared `views` key) or explicit geometry, eased over

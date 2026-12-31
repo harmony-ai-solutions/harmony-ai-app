@@ -736,6 +736,7 @@ var BlinkScheduler = class {
   firstMaxMs;
   intervalMinMs;
   intervalMaxMs;
+  doubleProbability;
   durationMs;
   closeMs;
   holdMs;
@@ -757,6 +758,8 @@ var BlinkScheduler = class {
     this.intervalMaxMs = hasInterval ? interval[1] : BLINK_INTERVAL_MAX_MS;
     this.firstMinMs = hasInterval ? interval[0] : BLINK_FIRST_MIN_MS;
     this.firstMaxMs = hasInterval ? interval[1] : BLINK_FIRST_MAX_MS;
+    const doubleProbability = options.doubleProbability;
+    this.doubleProbability = typeof doubleProbability === "number" && Number.isFinite(doubleProbability) ? Math.min(1, Math.max(0, doubleProbability)) : BLINK_DOUBLE_PROBABILITY;
     const duration = typeof options.durationMs === "number" && Number.isFinite(options.durationMs) && options.durationMs > 0 ? options.durationMs : BLINK_DURATION_MS;
     this.durationMs = duration;
     if (duration === BLINK_DURATION_MS) {
@@ -795,7 +798,7 @@ var BlinkScheduler = class {
       if (this.secondOfDouble) {
         this.secondOfDouble = false;
         this.nextBlinkAtMs = startAt + this.sampleInterval();
-      } else if (this.random01() < BLINK_DOUBLE_PROBABILITY) {
+      } else if (this.random01() < this.doubleProbability) {
         this.secondOfDouble = true;
         this.nextBlinkAtMs = startAt + this.sampleDoubleGap();
       } else {
@@ -816,6 +819,31 @@ var BlinkScheduler = class {
     } else {
       this.nextBlinkAtMs = null;
     }
+  }
+  /**
+   * Change the regular interval bounds and double-blink probability (0.15.0).
+   * A state change reschedules the next regular blink from now; a pending
+   * second blink of a double blink keeps its short gap. Returns whether the
+   * schedule changed.
+   */
+  setSchedule(minMs, maxMs, doubleProbability) {
+    const valid = typeof minMs === "number" && typeof maxMs === "number" && Number.isFinite(minMs) && Number.isFinite(maxMs) && minMs >= 0 && maxMs >= minMs;
+    if (!valid) return false;
+    const probability = typeof doubleProbability === "number" && Number.isFinite(doubleProbability) ? Math.min(1, Math.max(0, doubleProbability)) : this.doubleProbability;
+    if (this.intervalMinMs === minMs && this.intervalMaxMs === maxMs && this.doubleProbability === probability) {
+      return false;
+    }
+    this.intervalMinMs = minMs;
+    this.intervalMaxMs = maxMs;
+    this.doubleProbability = probability;
+    if (this.enabled && !this.secondOfDouble) {
+      this.nextBlinkAtMs = this.nowMs + this.sampleInterval();
+    }
+    return true;
+  }
+  /** Current regular interval bounds in ms (for diagnostics/tests). */
+  getIntervalMs() {
+    return [this.intervalMinMs, this.intervalMaxMs];
   }
   /** Is the scheduler enabled? */
   isEnabled() {
@@ -1061,5 +1089,5 @@ function compositeVisemesLast(hooks, state, frame) {
 }
 
 export { BLINK_CLOSE_MS, BLINK_DOUBLE_GAP_MAX_MS, BLINK_DOUBLE_GAP_MIN_MS, BLINK_DOUBLE_PROBABILITY, BLINK_DURATION_MS, BLINK_FIRST_MAX_MS, BLINK_FIRST_MIN_MS, BLINK_HOLD_MS, BLINK_INTERVAL_MAX_MS, BLINK_INTERVAL_MIN_MS, BLINK_OPEN_MS, BRIDGE_ENVELOPE_VERSION, BlinkScheduler, CANONICAL_VISEMES, DEFAULT_RENDER_SETTINGS, ENGINE_EVENT_TYPE, FRONT_RIGHT_LIGHT_POSITION, LIGHT_DIRECTION_ANGLES_DEG, LIGHT_ELEVATION_DEG, LIGHT_HEIGHT_MAX_DEG, LIGHT_HEIGHT_MIN_DEG, LIGHT_RADIUS, POSE_PROBE_LIMITS, RENDER_DEFAULTS, RENDER_LIGHT_DIRECTIONS, RENDER_OUTLINE_COLOR_MODES, RENDER_OUTLINE_WIDTH_DEFAULTS, RENDER_SHADOW_MODES, RENDER_SHADOW_RADIUS, RENDER_SHADOW_STRENGTHS, RENDER_SHADOW_TYPES, RENDER_SHADOW_TYPE_RULES, RENDER_STYLES, RENDER_STYLE_DEFAULTS, RENDER_TONE_MODES, STAGE_EVENT_TYPES, STAGE_LOCAL_EVENT_TYPE, VISEME_ALIASES, VRM1_FALLBACK_OF_VISEME, VRM1_PRESET_OF_VISEME, VRM1_VISEME_PRESETS, VisemeOrderError, authoredRender, canRenderDocument, compositeVisemesLast, createMouthWriteGuard, documentForm, documentLook, documentLookId, documentRenderRefusal, envelopeFromLevels, envelopeStep, fromEngineEvent, isAppearanceDocument, isResolvedLook, isStageEvent, isStageEventType, isViseme, lightDirectionPosition, mergeRender, normalizeViseme, oppositeLightDirection, parseAppearanceDocument, parseSetBlinkPayload, parseSetGarmentsPayload, parseSetPoseProbePayload, parseSetRenderPayload, resolveRenderSettings, rmsAmplitude, toVrm1Preset, validateRenderSettings };
-//# sourceMappingURL=chunk-RTVRJK6D.js.map
-//# sourceMappingURL=chunk-RTVRJK6D.js.map
+//# sourceMappingURL=chunk-CWBLSBQZ.js.map
+//# sourceMappingURL=chunk-CWBLSBQZ.js.map

@@ -15,7 +15,11 @@
  *     default logging still runs).
  */
 
-import type { AvatarStateSnapshot } from '@soulbitsai/avatar-stage';
+import {
+  createInitialState,
+  reduce,
+  type AvatarStateSnapshot,
+} from '@soulbitsai/avatar-stage';
 
 jest.mock('../../../utils/logger', () => ({
   createLogger: () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }),
@@ -72,7 +76,7 @@ describe('plugin identity', () => {
     expect(AVATAR_REGISTER_EVENT_TYPES.STANCES).toBe('AVATAR_V1_REGISTER_STANCES');
   });
 
-  it('mirrors the desktop host event map (all fourteen forwarded types)', () => {
+  it('mirrors the desktop host event map plus RECORDING_INDICATOR (fifteen forwarded types)', () => {
     const expected = [
       'AI_EXPRESSION_UPDATE',
       'APPEARANCE_UPDATE',
@@ -86,10 +90,48 @@ describe('plugin identity', () => {
       'STT_START_LISTEN',
       'STT_STOP_LISTEN',
       'TYPING_INDICATOR',
+      'RECORDING_INDICATOR',
       'host/viseme',
       'host/playback',
     ].sort();
     expect(Object.values(AVATAR_STAGE_ENGINE_EVENTS).sort()).toEqual(expected);
+  });
+});
+
+describe('RECORDING_INDICATOR (audio mode thinking, 7-4e C2)', () => {
+  it.each([true, false])(
+    'maps is_recording=%s onto the stage thinking event and the reducer state',
+    isRecording => {
+      const plan = parseAvatarEngineEvent(
+        'RECORDING_INDICATOR',
+        { entity_id: 'ent-1', is_recording: isRecording },
+        1234,
+      );
+      expect(plan).toEqual({
+        kind: 'stage-event',
+        stageEvent: {
+          type: 'TYPING_INDICATOR',
+          payload: { entity_id: 'ent-1', is_typing: isRecording },
+          t: 1234,
+        },
+      });
+      const state = reduce(
+        createInitialState(),
+        (plan as Extract<typeof plan, { kind: 'stage-event' }>).stageEvent,
+      );
+      expect(state.thinking).toBe(isRecording);
+    },
+  );
+
+  it('refuses a recording indicator without a boolean is_recording', () => {
+    expect(parseAvatarEngineEvent('RECORDING_INDICATOR', null)).toBeNull();
+    expect(parseAvatarEngineEvent('RECORDING_INDICATOR', { entity_id: 'ent-1' })).toBeNull();
+    expect(
+      parseAvatarEngineEvent('RECORDING_INDICATOR', {
+        entity_id: 'ent-1',
+        is_recording: 'yes',
+      }),
+    ).toBeNull();
   });
 });
 

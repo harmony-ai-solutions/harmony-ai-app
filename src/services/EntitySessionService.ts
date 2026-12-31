@@ -23,7 +23,7 @@ import type {
   ParticipantBroadcastPolicy,
   RoutedUtterance,
 } from './participantBroadcastPolicy';
-import { avatarStageActions } from '../store/avatarStageStore';
+import { STAGE_STATUS, avatarStageActions } from '../store/avatarStageStore';
 import {
   APP_AVATAR_PLUGIN_ID,
   buildRegisterPayloads,
@@ -31,7 +31,7 @@ import {
   poseProbeStagePayload,
 } from './avatar/avatarStageEvents';
 import { getEntityAvatarState } from './avatar/avatarService';
-import type { AvatarStateSnapshot } from '@soulbitsai/avatar-stage';
+import type { AvatarStateSnapshot, StageEvent } from '@soulbitsai/avatar-stage';
 
 const log = createLogger('[EntitySessionService]');
 
@@ -43,6 +43,19 @@ const log = createLogger('[EntitySessionService]');
  * MAX_INIT_ENTITY_RETRIES times before failing the session normally.
  */
 const MAX_INIT_ENTITY_RETRIES = 2;
+
+/**
+ * 7-4e C3 — app-owned thinking wait. The engine sends nothing while it works
+ * (its indicator only follows the reply), so at the send the app sets the
+ * stage's `thinking` and clears it on the first of: an engine indicator, the
+ * reply's utterance, a failure, or this timeout (never left stuck).
+ */
+const THINKING_WAIT_TIMEOUT_MS = 60_000;
+
+interface LocalThinkingWait {
+  timer: ReturnType<typeof setTimeout>;
+  entityIds: string[];
+}
 
 /**
  * D-35 reconciliation timing window: a pending row is only reconciled against
@@ -416,6 +429,13 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
    */
   private pendingMessages: Map<string, PendingMessage[]> = new Map();
   private pendingCounter = 0;
+
+  /**
+   * 7-4e C3 — the app-owned thinking wait per interaction. Active from a send
+   * (to the partner entities' chat stages only) until an engine indicator, the
+   * reply's utterance, a failure or the timeout ends it.
+   */
+  private localThinkingWaits: Map<string, LocalThinkingWait> = new Map();
 
   /**
    * Participant broadcast (design §A). The routing seam is replaceable; the
@@ -928,6 +948,7 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
         log.info(`Partner ${entityId} disconnected from interaction ${interactionId} — scheduling reconnect`);
 
         // Clear any active indicators from the disconnected partner
+        this.endLocalThinkingWait(session.interactionId, true);
         this.emit('typing:indicator', interactionId, entityId, false);
         this.emit('recording:indicator', interactionId, entityId, false);
 
@@ -1005,6 +1026,7 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
       ) {
         log.info(`Purging failed interaction session ${key} for [${participantIds.join(', ')}] (retry replaces the entry)`);
         this.cancelReconnectsForInteraction(key);
+        this.endLocalThinkingWait(existing.interactionId, true);
         this.sessions.delete(key);
       }
     }
@@ -1470,6 +1492,7 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
         interactionSession.interactionId = resultInteractionId;
         this.sessions.delete(oldId);
         this.sessions.set(resultInteractionId, interactionSession);
+        this.rekeyLocalThinkingWait(oldId, resultInteractionId);
       }
       // The engine owns the interaction record on this path (sync delivers it).
     } else if (event.event_type === 'START_NEW_SCENARIO' && !resultInteractionId) {
@@ -1531,6 +1554,7 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
       interactionSession.interactionId = resultInteractionId;
       this.sessions.delete(oldId);
       this.sessions.set(resultInteractionId, interactionSession);
+      this.rekeyLocalThinkingWait(oldId, resultInteractionId);
     } else if (!resultInteractionId) {
       // Defensive: keep the current id rather than dropping it to ''.
       resultInteractionId = interactionSession?.interactionId ?? '';
@@ -1559,6 +1583,9 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
 
   async stopInteractionSession(interactionId: string): Promise<void> {
     const session = this.sessions.get(interactionId);
+    // 7-4e C3: a stopped session must not leave the app-owned thinking wait
+    // armed (or `thinking` stuck on a still-mounted stage).
+    this.endLocalThinkingWait(interactionId, true);
     if (!session) {
       log.warn(`No session found for interaction ${interactionId}`);
       return;
@@ -1707,8 +1734,16 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
       this.routedUtterance(utterance),
       this.broadcastParticipants(session),
     );
-    for (const connectionId of recipients) {
-      await this.sendUtterance(connectionId, utterance);
+    if (recipients.length > 0) {
+      this.startLocalThinkingWait(session.interactionId, session);
+    }
+    try {
+      for (const connectionId of recipients) {
+        await this.sendUtterance(connectionId, utterance);
+      }
+    } catch (error) {
+      this.endLocalThinkingWait(session.interactionId, true);
+      throw error;
     }
 
     log.info(`Sent message ${messageId} to ${recipients.length} participant(s) for interaction ${interactionId}`);
@@ -1955,8 +1990,16 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
       this.routedUtterance(utterance),
       this.broadcastParticipants(session),
     );
-    for (const connectionId of recipients) {
-      await this.sendUtterance(connectionId, utterance);
+    if (recipients.length > 0) {
+      this.startLocalThinkingWait(session.interactionId, session);
+    }
+    try {
+      for (const connectionId of recipients) {
+        await this.sendUtterance(connectionId, utterance);
+      }
+    } catch (error) {
+      this.endLocalThinkingWait(session.interactionId, true);
+      throw error;
     }
 
     log.info(`Sent image message ${messageId} to ${recipients.length} participant(s) for interaction ${interactionId}`);
@@ -1986,8 +2029,16 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
       this.routedUtterance(utterance),
       this.broadcastParticipants(session),
     );
-    for (const connectionId of recipients) {
-      await this.sendUtterance(connectionId, utterance);
+    if (recipients.length > 0) {
+      this.startLocalThinkingWait(session.interactionId, session);
+    }
+    try {
+      for (const connectionId of recipients) {
+        await this.sendUtterance(connectionId, utterance);
+      }
+    } catch (error) {
+      this.endLocalThinkingWait(session.interactionId, true);
+      throw error;
     }
 
     log.info(`Sent combined message ${utterance.message_id} to ${recipients.length} participant(s) for interaction ${interactionId}`);
@@ -2171,6 +2222,76 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
   }
 
   /**
+   * Is there a live chat avatar stage for any of these entities? The preview
+   * handle is deliberately not consulted: nothing here may drive it (7-4e).
+   */
+  private hasLiveAvatarStage(entityIds: string[]): boolean {
+    if (avatarStageActions.getState().stageStatus === STAGE_STATUS.HYDRATING) return true;
+    return entityIds.some(id => avatarStageActions.hasStageHandle(id, 'main'));
+  }
+
+  /** Dispatch the stage's thinking channel (`TYPING_INDICATOR`) to entity stages. */
+  private dispatchStageThinking(
+    entityIds: string[],
+    thinking: boolean,
+    at: number = Date.now(),
+  ): void {
+    for (const entityId of entityIds) {
+      const event: StageEvent = {
+        type: 'TYPING_INDICATOR',
+        payload: { entity_id: entityId, is_typing: thinking },
+        t: at,
+      };
+      avatarStageActions.dispatchStageEvent(entityId, event);
+    }
+  }
+
+  /**
+   * 7-4e C3 — start (or restart) the app-owned thinking wait at a send. Sets
+   * the partner stages' `thinking` true at once and arms the 60s timeout. Only
+   * the chat stage is driven (main handle or the bounded hydration queue).
+   */
+  private startLocalThinkingWait(interactionId: string, session: InteractionSession): void {
+    const entityIds = this.getOtherParticipantIds(session);
+    if (entityIds.length === 0) return;
+    if (!this.hasLiveAvatarStage(entityIds)) return;
+    const existing = this.localThinkingWaits.get(interactionId);
+    if (existing) clearTimeout(existing.timer);
+    const timer = setTimeout(() => {
+      const ended = this.endLocalThinkingWait(interactionId, true);
+      if (ended) {
+        log.debug(`Local thinking wait timed out for interaction ${interactionId} — thinking cleared`);
+      }
+    }, THINKING_WAIT_TIMEOUT_MS);
+    this.localThinkingWaits.set(interactionId, { timer, entityIds });
+    this.dispatchStageThinking(entityIds, true);
+  }
+
+  /**
+   * End the app-owned thinking wait if one is active. `clearOnStage` dispatches
+   * `thinking=false` to the partner stages; pass false when an engine indicator
+   * ends the wait because the engine's own event carries the value and owns the
+   * flag from then on.
+   */
+  private endLocalThinkingWait(interactionId: string, clearOnStage: boolean): boolean {
+    const wait = this.localThinkingWaits.get(interactionId);
+    if (!wait) return false;
+    clearTimeout(wait.timer);
+    this.localThinkingWaits.delete(interactionId);
+    if (clearOnStage) this.dispatchStageThinking(wait.entityIds, false);
+    return true;
+  }
+
+  /** Keep a pending thinking wait attached when the session changes its id. */
+  private rekeyLocalThinkingWait(oldInteractionId: string, newInteractionId: string): void {
+    if (oldInteractionId === newInteractionId) return;
+    const wait = this.localThinkingWaits.get(oldInteractionId);
+    if (!wait) return;
+    this.localThinkingWaits.delete(oldInteractionId);
+    this.localThinkingWaits.set(newInteractionId, wait);
+  }
+
+  /**
    * Disable guard for the outbound send paths. Throws a friendly error when
    * the partner entity is disabled (entities.is_disabled, Q8) so the UI can
    * surface it without sending. User entities can never be disable targets
@@ -2319,6 +2440,12 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
       targetSession.lastActivity = Date.now();
     }
 
+    // 7-4e C3: an ERROR-status event for this interaction is a failure of the
+    // send/reply — end the app-owned thinking wait so the flag is not stuck.
+    if (event.status === 'ERROR') {
+      this.endLocalThinkingWait(interactionSession.interactionId, true);
+    }
+
     switch (event.event_type) {
       case 'STT_OUTPUT_TEXT':
         if (event.status === 'NEW') {
@@ -2352,13 +2479,24 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
         }
         break;
 
-      case 'ENTITY_UTTERANCE':
+      case 'ENTITY_UTTERANCE': {
+        // The reply's utterance arriving is one of the four ends of the
+        // app-owned thinking wait (7-4e C3). Ignore the user's own echo/acks.
+        const utteranceEntityId =
+          typeof event.payload?.entity_id === 'string' && event.payload.entity_id !== ''
+            ? event.payload.entity_id
+            : entityId;
+        const isNewUtterance = !event.status || event.status === 'NEW';
+        if (isNewUtterance && utteranceEntityId !== interactionSession.ownEntityId) {
+          this.endLocalThinkingWait(interactionSession.interactionId, true);
+        }
         // Handle incoming messages (pass the RECEIVING session's entity: the
         // relay direction is decided by which entity's session emitted this).
         await this.handleIncomingMessage(interactionSession, interactionId, event, entityId);
         // Phase 3-3 parity: the utterance opens the stage's speaking window.
         await this.handleAvatarEngineEvent(entityId, event, connectionId);
         break;
+      }
 
       case 'ENTITY_UTTERANCE_EDIT':
         await this.handleIncomingMessageEdit(interactionSession, interactionId, event);
@@ -2369,6 +2507,9 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
         // Handle typing indicator
         const isTyping = event.payload?.is_typing || false;
         this.emit('typing:indicator', interactionId, entityId, isTyping);
+        // 7-4e C3: once an engine indicator arrives, the engine's events own the
+        // thinking flag — end the app-owned wait without overriding its value.
+        this.endLocalThinkingWait(interactionSession.interactionId, false);
         // Phase 3-3 parity: thinking accent on the live stage.
         await this.handleAvatarEngineEvent(entityId, event, connectionId);
         break;
@@ -2393,6 +2534,10 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
           event.payload.entity_id,
           event.payload.is_recording
         );
+        // 7-4e C2/C3: audio mode's indicator drives the stage's thinking; it is
+        // also an engine indicator, so it takes ownership of the flag.
+        this.endLocalThinkingWait(interactionSession.interactionId, false);
+        await this.handleAvatarEngineEvent(entityId, event, connectionId);
         break;
 
       case 'SET_REPLY_MODE':
@@ -2434,9 +2579,10 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
    * `AVATAR_V1_PRESENCE_REJECTED` → diagnostic only (a newer session claimed
    *                          this plugin id);
    * `ENTITY_UTTERANCE[_EDIT]`, the four `STT_*` events, `TYPING_INDICATOR`,
-   * `host/viseme` and `host/playback` → stage activity/mouth channels (phase
-   *                          3-3 desktop parity; dispatched to the session
-   *                          entity when the payload omits `entity_id`).
+   * `RECORDING_INDICATOR` (mapped to the stage's thinking channel), `host/viseme`
+   * and `host/playback` → stage activity/mouth channels (phase 3-3 desktop
+   *                          parity; dispatched to the session entity when the
+   *                          payload omits `entity_id`).
    *
    * Never throws into the socket path: a malformed payload is logged and
    * dropped, exactly like the desktop host.
@@ -2691,6 +2837,7 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
               this.pendingMessages.delete(oldInteractionId);
               this.pendingMessages.set(canonicalInteractionId, carriedPending);
             }
+            this.rekeyLocalThinkingWait(oldInteractionId, canonicalInteractionId);
           }
         }
 
@@ -2823,6 +2970,8 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
     interactionSession: InteractionSession,
     errorMessage: string
   ): void {
+    // 7-4e C3: a failure of the reply/session ends the app-owned thinking wait.
+    this.endLocalThinkingWait(interactionSession.interactionId, true);
     // Flag BEFORE the emission so listeners observe a consistent object.
     interactionSession.failed = { error: errorMessage, at: Date.now() };
     this.emit('session:error', interactionId, errorMessage);
@@ -3008,6 +3157,8 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
       }
     } catch (error) {
       log.error('Failed to handle incoming message:', error);
+      // 7-4e C3: a reply that failed to process ends the app-owned wait too.
+      this.endLocalThinkingWait(interactionSession.interactionId, true);
     }
   }
 
