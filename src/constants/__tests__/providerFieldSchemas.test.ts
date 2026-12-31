@@ -84,6 +84,47 @@ describe('providerFieldSchemas — 6-5 capability additions', () => {
     expect(keys('elevenlabs')).toContain('speed');
   });
 
+  it('local carries the engine local VAD fields (contract 1.23.0)', () => {
+    expect(PROVIDER_SCHEMAS.local.requiresSpeechModel).toBe(true);
+    expect(PROVIDER_SCHEMAS.local.hasModelFetch).toBe(false);
+    const vadKeys = getProviderFieldsForModule('local', 'vad').map(f => f.key);
+    expect(vadKeys).toEqual([
+      'threshold',
+      'negative_threshold',
+      'min_speech_duration_ms',
+      'min_silence_duration_ms',
+      'speech_pad_ms',
+    ]);
+    expect(vadKeys).not.toContain('model');
+    expect(getProviderFieldsForModule('local', 'stt')).toEqual([]);
+    expect(field('local', 'threshold')).toMatchObject({
+      type: 'number',
+      min: 0.01,
+      max: 1,
+      placeholder: '0.5',
+    });
+    expect(field('local', 'negative_threshold')).toMatchObject({
+      min: 0,
+      max: 1,
+      placeholder: '0.35',
+    });
+    expect(field('local', 'min_speech_duration_ms')).toMatchObject({
+      min: 0,
+      max: 600000,
+      placeholder: '250',
+    });
+    expect(field('local', 'min_silence_duration_ms')).toMatchObject({
+      min: 0,
+      max: 600000,
+      placeholder: '100',
+    });
+    expect(field('local', 'speech_pad_ms')).toMatchObject({
+      min: 0,
+      max: 600000,
+      placeholder: '30',
+    });
+  });
+
   it('soulvoice carries the Silero VAD params (4-11)', () => {
     expect(keys('soulvoice')).toEqual(
       expect.arrayContaining([

@@ -83,6 +83,8 @@ const DRIVERS: Record<string, () => Promise<unknown>> = {
   'entities.emojiActions': () => engineApiClient.entityEmojiActions('ent-1'),
   'entities.emotion': () => engineApiClient.entityEmotion('ent-1'),
   'entities.memories': () => engineApiClient.entityMemories('ent-1'),
+  'entities.chatSettingsUpsert': () =>
+    engineApiClient.upsertChatSettings('ent-1', 'ent-1+ent-2', { reply_mode: 'instant' }),
   'messages.patch': () => engineApiClient.patchMessage('msg-1', { content: 'edited' }),
   'messages.delete': () => engineApiClient.deleteMessage('msg-1'),
   'characterProfiles.list': () => engineApiClient.listCharacterProfiles(),
@@ -173,6 +175,8 @@ const DRIVERS: Record<string, () => Promise<unknown>> = {
   'engineLogs.promptTypes': () => engineApiClient.engineLogPromptTypes(),
   'engineLogs.getLevels': () => engineApiClient.engineLogLevels(),
   'engineLogs.setLevels': () => engineApiClient.setEngineLogLevels({ defaultLevel: 'debug' }),
+  'models.vadStatus': () => engineApiClient.getVadModelStatus(),
+  'models.vadDownload': () => engineApiClient.downloadVadModel(),
 };
 
 function routesFromManifest(): MockRoute[] {

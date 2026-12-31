@@ -108,11 +108,19 @@ jest.mock('../../../services/streaming/streamingService', () => ({
   startAudioStream: jest.fn(),
 }));
 
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import AudioRecorder from '../../../services/AudioRecorder';
 import ChatPreferencesService from '../../../services/ChatPreferencesService';
 import { resolvePersonaId } from '../../../services/engine/repositories/userEntities';
 import { runTest, ModuleTestSessionError } from '../../../services/voiceInput/moduleTestSessionService';
 import { startAudioStream } from '../../../services/streaming/streamingService';
+import {
+  LOCAL_VAD_MODEL_PROMPT_CHOICE_KEY,
+  refreshLocalVadModelStatus,
+  resetLocalVadModelServiceForTests,
+  setLocalVadModelClientForTests,
+  setLocalVadModelPollIntervalForTests,
+} from '../../../services/vad/localVadModelService';
 
 const mockStartRecording = (AudioRecorder as any).startRecording as jest.Mock;
 const mockStopRecording = (AudioRecorder as any).stopRecording as jest.Mock;
@@ -207,9 +215,36 @@ describe('SttTestPanel — state machine + offline handling', () => {
     stop: jest.fn().mockResolvedValue(undefined),
   });
 
+  let mockGetVadStatus: jest.Mock;
+  let mockDownloadVad: jest.Mock;
+
+  const flushTimers = async () => {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    await flush();
+  };
+
+  const localVadDto = (status: string, extra: Record<string, unknown> = {}) => ({
+    status,
+    version: '6.3',
+    size: 1250932,
+    sha256: '59892301a48e373121ff29ef512598b4e5ff7ebba1a461e05d490fb3c21b354b',
+    ...extra,
+  });
+
   beforeEach(() => {
     mockIsConnected = true;
     jest.clearAllMocks();
+    resetLocalVadModelServiceForTests();
+    setLocalVadModelPollIntervalForTests(0);
+    (AsyncStorage.getItem as jest.Mock).mockResolvedValue(null);
+    mockGetVadStatus = jest.fn().mockResolvedValue(localVadDto('absent'));
+    mockDownloadVad = jest.fn();
+    setLocalVadModelClientForTests({
+      getVadModelStatus: mockGetVadStatus,
+      downloadVadModel: mockDownloadVad,
+    });
     mockCapturedSendEvents = [];
     liveStreamHandle = liveHandle();
     mockStartRecording.mockResolvedValue(undefined);
@@ -407,5 +442,197 @@ describe('SttTestPanel — state machine + offline handling', () => {
 
     expect(utils.getByTestId('stt-error')).toBeTruthy();
     expect(utils.getByText(/undecodable audio/)).toBeTruthy();
+  });
+
+  // ── Local Silero VAD model gate ───────────────────────────────────────────
+  it('local provider with the model absent blocks the live test and offers the prompt', async () => {
+    mockGetVadStatus.mockResolvedValue(localVadDto('absent'));
+    const utils = await render(<SttTestPanel enabled vadProvider="local" />);
+    await flush();
+
+    await fireEvent.press(utils.getByTestId('stt-record-button'));
+    await flush();
+
+    expect(mockStartAudioStream).not.toHaveBeenCalled();
+    expect(utils.getByTestId('stt-local-model-gate')).toBeTruthy();
+    expect(utils.getByText('localModelLiveGateAbsent')).toBeTruthy();
+    expect(utils.getByTestId('local-vad-model-prompt')).toBeTruthy();
+    expect(utils.getByTestId('local-vad-model-prompt-line')).toBeTruthy();
+    expect(utils.getByTestId('local-vad-model-prompt-source')).toBeTruthy();
+    expect(utils.getByTestId('local-vad-model-prompt-download')).toBeTruthy();
+  });
+
+  it('local provider prompt is shown once and not again after the choice', async () => {
+    mockGetVadStatus.mockResolvedValue(localVadDto('absent'));
+    const utils = await render(<SttTestPanel enabled vadProvider="local" />);
+    await flush();
+
+    await fireEvent.press(utils.getByTestId('stt-record-button'));
+    await flush();
+    expect(utils.getByTestId('local-vad-model-prompt')).toBeTruthy();
+
+    await fireEvent.press(utils.getByTestId('local-vad-model-prompt-dismiss'));
+    await flush();
+    expect(utils.queryByTestId('local-vad-model-prompt')).toBeNull();
+    expect(AsyncStorage.setItem).toHaveBeenCalledWith(
+      LOCAL_VAD_MODEL_PROMPT_CHOICE_KEY,
+      'dismissed',
+    );
+
+    await fireEvent.press(utils.getByTestId('stt-record-button'));
+    await flush();
+    expect(utils.queryByTestId('local-vad-model-prompt')).toBeNull();
+    expect(utils.getByTestId('stt-local-model-gate')).toBeTruthy();
+    expect(mockStartAudioStream).not.toHaveBeenCalled();
+  });
+
+  it('local provider with the model ready runs the live test', async () => {
+    mockGetVadStatus.mockResolvedValue(localVadDto('ready'));
+    const utils = await render(<SttTestPanel enabled vadProvider="local" />);
+    await flush();
+
+    await fireEvent.press(utils.getByTestId('stt-record-button'));
+    await flush();
+
+    expect(utils.queryByTestId('local-vad-model-prompt')).toBeNull();
+    expect(utils.queryByTestId('stt-local-model-gate')).toBeNull();
+    expect(mockStartAudioStream).toHaveBeenCalledTimes(1);
+    expect(mockStartRecording).toHaveBeenCalledTimes(1);
+  });
+
+  it('local provider shows download progress, then the failure with a retry', async () => {
+    let pollStatus = 'absent';
+    let pollError: string | undefined;
+    mockGetVadStatus.mockImplementation(() =>
+      Promise.resolve(localVadDto(pollStatus, pollError ? { error: pollError } : {})),
+    );
+    mockDownloadVad.mockResolvedValue(localVadDto('downloading'));
+    const utils = await render(<SttTestPanel enabled vadProvider="local" />);
+    await flush();
+
+    await fireEvent.press(utils.getByTestId('stt-record-button'));
+    await flush();
+
+    setLocalVadModelPollIntervalForTests(10);
+    pollStatus = 'downloading';
+    await fireEvent.press(utils.getByTestId('local-vad-model-prompt-download'));
+    await flush();
+    expect(utils.getByTestId('local-vad-model-prompt-progress')).toBeTruthy();
+    expect(utils.getByText('localModelDownloading')).toBeTruthy();
+    await flushTimers();
+
+    // The next poll reports a failed download; the prompt explains it + retry.
+    pollStatus = 'failed';
+    pollError = 'hash mismatch';
+    await flushTimers();
+    expect(utils.getByTestId('local-vad-model-prompt-error')).toBeTruthy();
+    expect(utils.getByTestId('local-vad-model-prompt-retry')).toBeTruthy();
+    expect(mockStartAudioStream).not.toHaveBeenCalled();
+
+    // Retry reaches ready → the prompt closes and the waiting live start runs.
+    pollStatus = 'ready';
+    pollError = undefined;
+    mockDownloadVad.mockResolvedValue(localVadDto('ready'));
+    await fireEvent.press(utils.getByTestId('local-vad-model-prompt-retry'));
+    await flushTimers();
+    await flush();
+    expect(utils.queryByTestId('local-vad-model-prompt')).toBeNull();
+    expect(mockStartAudioStream).toHaveBeenCalledTimes(1);
+    expect(mockStartRecording).toHaveBeenCalledTimes(1);
+  });
+
+  it('auto-starts the waiting live test exactly once when the model becomes ready', async () => {
+    let ready = false;
+    mockGetVadStatus.mockImplementation(() =>
+      Promise.resolve(localVadDto(ready ? 'ready' : 'absent')),
+    );
+    mockDownloadVad.mockImplementation(() => {
+      ready = true;
+      return Promise.resolve(localVadDto('ready'));
+    });
+    const utils = await render(<SttTestPanel enabled vadProvider="local" />);
+    await flush();
+
+    await fireEvent.press(utils.getByTestId('stt-record-button'));
+    await flush();
+    expect(utils.getByTestId('local-vad-model-prompt')).toBeTruthy();
+    expect(mockStartAudioStream).not.toHaveBeenCalled();
+
+    // A second press while waiting does not queue a second start.
+    await fireEvent.press(utils.getByTestId('stt-record-button'));
+    await flush();
+    expect(mockStartAudioStream).not.toHaveBeenCalled();
+
+    await fireEvent.press(utils.getByTestId('local-vad-model-prompt-download'));
+    await flushTimers();
+    await flush();
+
+    expect(utils.queryByTestId('local-vad-model-prompt')).toBeNull();
+    expect(utils.queryByTestId('stt-local-model-gate')).toBeNull();
+    expect(mockStartAudioStream).toHaveBeenCalledTimes(1);
+    expect(mockStartRecording).toHaveBeenCalledTimes(1);
+  });
+
+  it('Not now forgets the waiting start so model readiness starts nothing', async () => {
+    let ready = false;
+    mockGetVadStatus.mockImplementation(() =>
+      Promise.resolve(localVadDto(ready ? 'ready' : 'absent')),
+    );
+    const utils = await render(<SttTestPanel enabled vadProvider="local" />);
+    await flush();
+
+    await fireEvent.press(utils.getByTestId('stt-record-button'));
+    await flush();
+    expect(utils.getByTestId('local-vad-model-prompt')).toBeTruthy();
+
+    await fireEvent.press(utils.getByTestId('local-vad-model-prompt-dismiss'));
+    await flush();
+    expect(utils.queryByTestId('local-vad-model-prompt')).toBeNull();
+
+    ready = true;
+    await act(async () => {
+      await refreshLocalVadModelStatus();
+    });
+    await flush();
+
+    expect(mockStartAudioStream).not.toHaveBeenCalled();
+    expect(mockStartRecording).not.toHaveBeenCalled();
+  });
+
+  it('older engine 404 is unknown: no prompt, live test still attempted', async () => {
+    mockGetVadStatus.mockRejectedValue(Object.assign(new Error('not found'), { status: 404 }));
+    const utils = await render(<SttTestPanel enabled vadProvider="local" />);
+    await flush();
+
+    await fireEvent.press(utils.getByTestId('stt-record-button'));
+    await flush();
+
+    expect(utils.queryByTestId('local-vad-model-prompt')).toBeNull();
+    expect(utils.queryByTestId('stt-local-model-gate')).toBeNull();
+    expect(mockStartAudioStream).toHaveBeenCalledTimes(1);
+  });
+
+  // Kept last: manual cleanup inside a test leaves the RNTL root unmounted for
+  // any test that renders after it in this suite.
+  it('leaving the panel forgets the waiting start', async () => {
+    let ready = false;
+    mockGetVadStatus.mockImplementation(() =>
+      Promise.resolve(localVadDto(ready ? 'ready' : 'absent')),
+    );
+    const utils = await render(<SttTestPanel enabled vadProvider="local" />);
+    await flush();
+
+    await fireEvent.press(utils.getByTestId('stt-record-button'));
+    await flush();
+    expect(utils.getByTestId('local-vad-model-prompt')).toBeTruthy();
+
+    cleanup();
+    ready = true;
+    await act(async () => {
+      await refreshLocalVadModelStatus();
+    });
+    await flush();
+
+    expect(mockStartAudioStream).not.toHaveBeenCalled();
   });
 });

@@ -231,5 +231,8 @@
   "ttsOfflineTitle": "Connect to Soulbits Engine to test",
   "ttsOfflineHint": "The test panel synthesizes through Soulbits Engine with the settings above. Connect to Soulbits Engine to try it.",
   "ttsNeedsProviderHint": "Choose a provider above to test it here.",
-  "ttsError": "The test failed: {{message}}"
+  "ttsError": "The test failed: {{message}}",
+
+  "localVadRequiresModel": "Runs on this device. Needs the Silero speech model (about 1.3 MB); it downloads only when you choose.",
+  "localVadBadge": "On-device"
 }

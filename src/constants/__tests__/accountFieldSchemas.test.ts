@@ -14,6 +14,7 @@ import {
   canonicalProviderKeys,
   capabilityDefaultsOf,
   capabilityOverlayOf,
+  isAccountLessProvider,
   isAccountManaged,
   maskApiKey,
   validateAccount,
@@ -23,6 +24,16 @@ import { PROVIDER_DEFAULTS } from '../moduleDefaults';
 const keysOf = (type: string) => ACCOUNT_SCHEMAS[type].fields.map(f => f.key);
 
 describe('accountFieldSchemas — §3.1 matrix', () => {
+  it('marks the local VAD provider as account-less', () => {
+    expect(isAccountLessProvider('local')).toBe(true);
+    expect(isAccountLessProvider('openai')).toBe(false);
+    expect(isAccountLessProvider(null)).toBe(false);
+    expect(isAccountLessProvider(undefined)).toBe(false);
+    expect(capabilityOverlayOf('local', { threshold: 0.4, name: 'ignored', id: 'ignored' })).toEqual({
+      threshold: 0.4,
+    });
+  });
+
   it('requires api_key for the key-based providers', () => {
     for (const type of [
       'openai',

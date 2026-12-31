@@ -686,6 +686,7 @@ describe('ModuleConfigEditScreen — STT 2-stage realtime pipeline (3-6)', () =>
     expect(utils.queryByText('stage2CardTitle')).toBeNull();
     expect(utils.getAllByText('Soulbits Cloud').length).toBe(1);
     expect(utils.getAllByText('Soulvoice').length).toBe(1);
+    expect(utils.getAllByText('Local (Silero)').length).toBe(1);
     // Transcription-only providers are gone from the VAD stage.
     expect(utils.queryByText('OpenAI')).toBeNull();
 
@@ -709,6 +710,20 @@ describe('ModuleConfigEditScreen — STT 2-stage realtime pipeline (3-6)', () =>
     expect(body.vad_provider).toBe('soulbitscloud');
     expect(typeof body.vad_capability_json).toBe('string');
     expect(body.name).toBe('Voice');
+  });
+
+  it('offers the local Silero VAD provider without an account picker and notes the model requirement', async () => {
+    mockModuleType = 'stt';
+    const utils = await renderScreen();
+
+    await fireEvent.press(utils.getByTestId('stt-stage-vad'));
+    await waitFor(() => expect(utils.getByText('stage1CardTitle')).toBeTruthy());
+    await fireEvent.press(utils.getByText('Local (Silero)'));
+
+    await waitFor(() => expect(utils.getByTestId('provider-model-note-vad')).toBeTruthy());
+    expect(utils.getByText('localVadRequiresModel')).toBeTruthy();
+    expect(utils.queryByTestId('account-none-vad')).toBeNull();
+    expect(utils.queryByTestId('account-add-vad')).toBeNull();
   });
 
   it('clears the VAD provider from the Disabled chip and saves an empty VAD slot', async () => {

@@ -30,6 +30,7 @@ import type {
   AvatarRelationshipDto,
   AvatarStateDto,
   ChatListRowDto,
+  ChatSettingsDto,
   CharacterImageInfoDto,
   CharacterProfileDto,
   CharacterStatsResponseDto,
@@ -70,6 +71,7 @@ import type {
   SyncClientStatusDto,
   SyncGroupKeyStatusDto,
   TtsSpeechTestResponseDto,
+  VadModelStatusDto,
 } from '../EngineApiClient';
 import type { LanSyncPairingPayload, SyncPairingPayload } from '../../sync/syncCloudTypes';
 
@@ -79,7 +81,7 @@ import type { LanSyncPairingPayload, SyncPairingPayload } from '../../sync/syncC
  * otherwise (bumping one side without the other is the deliberate-drift canary
  * the plan asks for).
  */
-export const FIXTURE_CONTRACT_VERSION = '1.22.0';
+export const FIXTURE_CONTRACT_VERSION = '1.23.0';
 
 /** 1.21.0 additions on the library item wire shape. */
 export type AvatarLibraryItemFixture = AvatarLibraryItemDto & {
@@ -328,6 +330,18 @@ export const chatListRowFixture: ChatListRowDto = {
   pinned: false,
   archived: false,
   reply_mode: 'realistic',
+};
+
+/** Persisted chat-settings row returned by the chat-settings PUT (contract 1.23.0). */
+export const chatSettingsFixture: ChatSettingsDto = {
+  participant_key: 'ent-1+ent-2',
+  entity_id: 'ent-2',
+  pinned: 0,
+  archived: 0,
+  reply_mode: 'instant',
+  created_at: UPDATED,
+  updated_at: UPDATED,
+  deleted_at: null,
 };
 
 export const syncClientStatusFixture: SyncClientStatusDto = {
@@ -1590,6 +1604,17 @@ export const avatarRelationshipFixture: AvatarRelationshipDto = {
 };
 
 /**
+ * `GET /api/models/vad` / `POST /api/models/vad/download` — the local Silero
+ * speech model status (contract 1.23.0).
+ */
+export const vadModelStatusFixture: VadModelStatusDto = {
+  status: 'absent',
+  version: '6.3',
+  size: 1250932,
+  sha256: '59892301a48e373121ff29ef512598b4e5ff7ebba1a461e05d490fb3c21b354b',
+};
+
+/**
  * Every fixture keyed by the `fixture` field of a
  * {@link import('../engineContract').ContractEndpoint}. The loopback smoke uses
  * these as the mock server's response bodies.
@@ -1597,6 +1622,7 @@ export const avatarRelationshipFixture: AvatarRelationshipDto = {
 export const CONTRACT_FIXTURES: Record<string, unknown> = {
   conversationMessage: conversationMessageFixture,
   chatListRow: chatListRowFixture,
+  chatSettings: chatSettingsFixture,
   messagesPage: messagesPageFixture,
   interaction: interactionFixture,
   interactionsPage: interactionsPageFixture,
@@ -1683,4 +1709,5 @@ export const CONTRACT_FIXTURES: Record<string, unknown> = {
   avatarState: avatarStateFixture,
   avatarExpressionSet: avatarExpressionSetFixture,
   avatarRelationship: avatarRelationshipFixture,
+  vadModelStatus: vadModelStatusFixture,
 };

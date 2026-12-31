@@ -412,6 +412,46 @@ describe('shared wiring', () => {
     expect(avatarStageActions.getState().speakingByEntity.e1.active).toBe(false);
   });
 
+  it('does not fall back to another stage when the speaker has no mounted stage', () => {
+    const player = fakePlayerSource();
+    bindAudioPlayer(player.source);
+
+    const dispatched: StageEvent[] = [];
+    avatarStageActions.registerStageHandle('char-entity', {
+      dispatch: (event: StageEvent) => dispatched.push(event),
+      snapshot: () => ({}) as any,
+      destroy: () => {},
+    });
+    registerLipSyncStage('char-entity');
+
+    player.emit({
+      kind: 'state',
+      playing: true,
+      reason: 'playing',
+      messageId: 'm-unmounted',
+      entityId: 'other-char-entity',
+      drivesAvatar: true,
+      durationSeconds: 2,
+      at: 100,
+    });
+    expect(dispatched).toEqual([]);
+    expect(avatarStageActions.getState().speakingByEntity).toEqual({});
+    expect(isLipSyncDriving('char-entity')).toBe(false);
+
+    player.emit({
+      kind: 'state',
+      playing: false,
+      reason: 'ended',
+      messageId: 'm-unmounted',
+      entityId: 'other-char-entity',
+      drivesAvatar: true,
+      durationSeconds: 2,
+      at: 200,
+    });
+    expect(dispatched).toEqual([]);
+    expect(getLipSyncRuntime().isActive()).toBe(false);
+  });
+
   it('primes a binding made mid-utterance from the player\'s loaded audio', () => {
     const player = fakePlayerSource();
     player.setLoaded({

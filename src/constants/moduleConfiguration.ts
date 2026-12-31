@@ -4,6 +4,8 @@ export interface ProviderOption {
   id: string;       // e.g., 'openai', 'openaicompatible', 'openrouter'
   name: string;     // e.g., 'OpenAI', 'OpenAI Compatible', 'OpenRouter'
   icon: string;     // MaterialCommunityIcons name
+  /** True when the provider needs the downloaded local speech model. */
+  requiresSpeechModel?: boolean;
 }
 
 export interface ModuleTypeConfig {
@@ -38,10 +40,11 @@ const OPENAICOMPATIBLE_OPTION: ProviderOption = { id: 'openaicompatible', name: 
 //     soulvoice (A11: engine STT client exists; the app never offered it) and
 //     the reactivated ollama (R-AUDIO: `POST /v1/audio/transcriptions` exists —
 //     EXPERIMENTAL, no timestamps/segments, gemma4-only) and localai.
-//   • vad — ONLY the two providers with real VADClient implementations
-//     (soulbitscloud gateway `silero-vad`, soulvoice Silero). Today's shared
-//     list over-offered VAD on providers with no VAD client; fixing that is
-//     in-scope here.
+//   • vad — ONLY providers with real VADClient implementations: the cloud
+//     gateway (`silero-vad`) and soulvoice (Silero), plus the engine's
+//     account-less local Silero detector (`local`, contract 1.23.0), which
+//     needs the downloaded speech model. Today's shared list over-offered VAD
+//     on providers with no VAD client; fixing that is in-scope here.
 export const STT_TRANSCRIPTION_PROVIDERS: ProviderOption[] = [
   { id: 'openai', name: 'OpenAI', icon: 'api' },
   OPENAICOMPATIBLE_OPTION,
@@ -56,6 +59,7 @@ export const STT_TRANSCRIPTION_PROVIDERS: ProviderOption[] = [
 export const STT_VAD_PROVIDERS: ProviderOption[] = [
   { id: 'soulbitscloud', name: 'Soulbits Cloud', icon: 'cloud' },
   { id: 'soulvoice', name: 'Soulvoice', icon: 'volume-high' },
+  { id: 'local', name: 'Local (Silero)', icon: 'chip', requiresSpeechModel: true },
 ];
 
 /** Per-slot STT provider lists (the two STT slots never share a list). */

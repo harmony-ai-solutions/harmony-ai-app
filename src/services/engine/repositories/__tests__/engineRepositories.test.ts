@@ -501,6 +501,17 @@ describe('chatConversationSettings adapter', () => {
     expect(server.lastCall('PUT', /chat-settings/)!.body).toEqual({ archived: true });
   });
 
+  it('writes reply_mode via PUT chat-settings', async () => {
+    const server = createMockManagementServer([
+      { method: 'PUT', path: /chat-settings/, json: { reply_mode: 'instant' } },
+    ]);
+    install(server);
+    await chatSettingsRepo.setReplyMode('e1+e2', 'e1', 'instant');
+    const call = server.lastCall('PUT', /chat-settings/)!;
+    expect(call.path).toBe('/api/entities/e1/chat-settings/e1%2Be2');
+    expect(call.body).toEqual({ reply_mode: 'instant' });
+  });
+
   it('throws when the POV entity id is missing', async () => {
     const server = createMockManagementServer([]);
     install(server);

@@ -41,7 +41,6 @@ import {
   setConversationPinned,
   setConversationArchived,
   getReplyMode,
-  setReplyMode,
 } from '../../database/repositories';
 import {
   deleteConversationByParticipantKey,
@@ -58,6 +57,7 @@ import {
 } from '../../services/ChatBubbleService';
 import ChatPreferencesService, { ChatReplyMode } from '../../services/ChatPreferencesService';
 import EntitySessionService from '../../services/EntitySessionService';
+import { applyReplyModeToggle } from '../../services/replyModeToggle';
 import { getLockedEntityIds } from '../../services/variant/entityAccess';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { hexToRgba } from '../../utils/colorUtils';
@@ -292,24 +292,28 @@ export const ArchivedChatsScreen: React.FC = () => {
   }, [menuItem, reload, showToast, t]);
 
   // A6 — reply pacing toggle (instant vs realistic). Persists the preference
-  // per participant key; best-effort broadcasts SET_REPLY_MODE to an active
-  // session for this interaction if one exists (usually none from this screen).
+  // through the engine chat-settings PUT (the stored truth for the next
+  // session init); best-effort broadcasts SET_REPLY_MODE to an active session
+  // for this interaction if one exists (usually none from this screen). The
+  // success toast waits for the stored write; a failed write shows the failure
+  // toast.
   const handleToggleReplyMode = useCallback(async () => {
     const item = menuItem;
     if (!item) return;
     const newMode: ChatReplyMode =
       menuReplyMode === 'realistic' ? 'instant' : 'realistic';
-    try {
-      await setReplyMode(item.participantKey, newMode);
-      await EntitySessionService.setReplyMode(item.interactionId, newMode);
-      showToast(
+    await applyReplyModeToggle({
+      participantKey: item.participantKey,
+      entityId: impersonatedEntityIdRef.current,
+      interactionId: item.interactionId,
+      mode: newMode,
+      successMessage:
         newMode === 'instant'
           ? t('toastReplyModeInstant')
           : t('toastReplyModeRealistic'),
-      );
-    } catch (error) {
-      // ignore — storage failure shouldn't block the menu
-    }
+      failureMessage: t('toastReplyModeFailed'),
+      showToast,
+    });
   }, [menuItem, menuReplyMode, showToast, t]);
 
   // tts-voice-ux Phase 5 — "Show emotional state" parity toggle (app-local pref).

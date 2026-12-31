@@ -274,3 +274,50 @@ describe('EntitySessionService — startInteractionSession dedup', () => {
     expect(mockConnectionManager.createConnection).toHaveBeenCalledTimes(4);
   });
 });
+
+describe('EntitySessionService — setReplyMode live copy', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockConnectionManager.isConnected.mockReturnValue(true);
+    mockConnectionManager.createConnection.mockResolvedValue(undefined);
+    mockConnectionManager.sendEvent.mockResolvedValue(undefined);
+    resetSingleton();
+  });
+
+  it('updates session.replyMode, broadcasts SET_REPLY_MODE, and keeps the mode on reconnect', async () => {
+    const svc = EntitySessionService.getInstance();
+    const session = {
+      interactionId: 'ix-reply-1',
+      interaction: null,
+      participantIds: ['char-entity', 'user-entity'],
+      ownEntityId: 'user-entity',
+      connections: new Map([
+        ['char-entity', { connectionId: 'entity-char', status: 'active' as const }],
+        ['user-entity', { connectionId: 'entity-user', status: 'active' as const }],
+      ]),
+      pendingTranscriptions: new Map(),
+      replyMode: 'realistic',
+      initRetryCount: 0,
+    };
+    (svc as any).sessions.set(session.interactionId, session);
+
+    await svc.setReplyMode(session.interactionId, 'instant');
+
+    expect(session.replyMode).toBe('instant');
+    expect(mockConnectionManager.sendEvent).toHaveBeenCalledTimes(1);
+    expect(mockConnectionManager.sendEvent).toHaveBeenCalledWith(
+      'entity-char',
+      expect.objectContaining({
+        event_type: 'SET_REPLY_MODE',
+        payload: { entity_id: 'user-entity', reply_mode: 'instant' },
+      }),
+    );
+
+    // A reconnect inside the live session sends the updated session copy.
+    await (svc as any).sendInitEntityForEntity('char-entity', session);
+    const initCall = (mockConnectionManager.sendEvent as jest.Mock).mock.calls.find(
+      call => call[1]?.event_type === 'INIT_ENTITY',
+    );
+    expect(initCall?.[1]?.payload?.reply_mode).toBe('instant');
+  });
+});

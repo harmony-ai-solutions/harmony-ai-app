@@ -42,6 +42,7 @@ import {
   avatarStateFixture,
   characterImageInfoFixture,
   characterProfileFixture,
+  chatSettingsFixture,
   conversationMessageFixture,
   emojiActionFixture,
   emotionDerivedFixture,
@@ -63,6 +64,7 @@ import {
   ragQueryResultFixture,
   ragTestQueryFixture,
   ttsSpeechTestFixture,
+  vadModelStatusFixture,
 } from '../__fixtures__/managementContract.fixtures';
 import {
   mapCharacterImageInfo,
@@ -118,7 +120,10 @@ describe('engine contract — version gate', () => {
     // 1.22.0 adds garment switches (`garments_off`), so 1.21.0 artifacts lack
     // the fields the app's outfit screen now reads.
     expect(checkContractVersion('1.21.0').ok).toBe(false);
-    expect(checkContractVersion('1.22.0').ok).toBe(true);
+    // 1.23.0 adds the local speech model status/download endpoints the app's
+    // local VAD gate calls, so 1.22.0 artifacts are too old.
+    expect(checkContractVersion('1.22.0').ok).toBe(false);
+    expect(checkContractVersion('1.23.0').ok).toBe(true);
     expect(checkContractVersion('1.6.0').ok).toBe(false);
     expect(checkContractVersion('1.5.0').ok).toBe(false);
     expect(checkContractVersion('1.4.0').ok).toBe(false);
@@ -488,6 +493,18 @@ describe('engine contract — avatar shapes (1.14.0)', () => {
     expect(avatarStateFixture.current_expression?.expression_key).toBe('neutral');
     expect(CONTRACT_FIXTURES.avatarState).toBe(avatarStateFixture);
   });
+
+  it('carries the local speech model status fixture and endpoints (1.23.0)', () => {
+    const ids = REQUIRED_ENGINE_ENDPOINTS.map(e => e.id);
+    expect(ids).toEqual(expect.arrayContaining(['models.vadStatus', 'models.vadDownload']));
+    expect(vadModelStatusFixture).toEqual({
+      status: 'absent',
+      version: '6.3',
+      size: 1250932,
+      sha256: '59892301a48e373121ff29ef512598b4e5ff7ebba1a461e05d490fb3c21b354b',
+    });
+    expect(CONTRACT_FIXTURES.vadModelStatus).toBe(vadModelStatusFixture);
+  });
 });
 
 describe('engine contract — endpoint manifest completeness', () => {
@@ -592,5 +609,22 @@ describe('engine contract — endpoint manifest completeness', () => {
     expect(fixture.cognition_authority).toBe('local');
     expect(fixture.narration_paused).toBe(false);
     expect(CONTRACT_FIXTURES.syncGroupKeyStatus).toBeDefined();
+  });
+
+  it('declares the chat-settings reply_mode write manifest and persisted fixture (1.23.0)', () => {
+    const endpoint = REQUIRED_ENGINE_ENDPOINTS.find(
+      e => e.id === 'entities.chatSettingsUpsert',
+    );
+    expect(endpoint).toMatchObject({
+      method: 'PUT',
+      path: '/api/entities/:id/chat-settings/:participantKey',
+      fixture: 'chatSettings',
+    });
+    expect(CONTRACT_FIXTURES.chatSettings).toBe(chatSettingsFixture);
+    expect(chatSettingsFixture).toMatchObject({
+      participant_key: 'ent-1+ent-2',
+      entity_id: 'ent-2',
+      reply_mode: 'instant',
+    });
   });
 });

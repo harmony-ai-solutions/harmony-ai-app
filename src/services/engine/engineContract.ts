@@ -217,8 +217,16 @@
  * `avatarAppearanceNotADesign`, `avatarBundleInspectResult`, `avatarSet`,
  * `avatarSetList`, `avatarSetCardOverwrite`, `avatarSetCardCopy`,
  * `characterCardBackups`, `characterCardRestore`.
+ *
+ * 1.22.0 → 1.23.0 (local Silero VAD + chat-settings reply_mode, 2026-12-31):
+ * the local speech model endpoints — `GET /api/models/vad` (status) and
+ * `POST /api/models/vad/download` — with the shared `vadModelStatus` fixture;
+ * the existing chat-settings PUT also accepts `reply_mode` (manifest entry
+ * `entities.chatSettingsUpsert` + `chatSettings` fixture). Additive/MINOR; the
+ * provider catalog also gains the account-less `local` VAD entry marked
+ * `requires_speech_model`.
  */
-export const ENGINE_CONTRACT_VERSION = '1.22.0';
+export const ENGINE_CONTRACT_VERSION = '1.23.0';
 
 /** Outcome of a contract-version comparison. */
 export interface ContractVersionCheck {
@@ -367,6 +375,13 @@ export const REQUIRED_ENGINE_ENDPOINTS: ContractEndpoint[] = [
     path: '/api/entities/:id/memories',
     fixture: 'memoriesPage',
     note: 'memory reads',
+  },
+  {
+    id: 'entities.chatSettingsUpsert',
+    method: 'PUT',
+    path: '/api/entities/:id/chat-settings/:participantKey',
+    fixture: 'chatSettings',
+    note: 'pin / archive / reply_mode settings upsert',
   },
 
   // ── Message writes ──────────────────────────────────────────────────────
@@ -896,5 +911,21 @@ export const REQUIRED_ENGINE_ENDPOINTS: ContractEndpoint[] = [
     path: '/api/development/logs/level',
     fixture: 'engineLogLevelOk',
     note: 'runtime verbosity config write',
+  },
+
+  // ── Local speech model (local Silero VAD, contract 1.23.0) ──────────────
+  {
+    id: 'models.vadStatus',
+    method: 'GET',
+    path: '/api/models/vad',
+    fixture: 'vadModelStatus',
+    note: 'local Silero speech model status (absent/downloading/ready/failed)',
+  },
+  {
+    id: 'models.vadDownload',
+    method: 'POST',
+    path: '/api/models/vad/download',
+    fixture: 'vadModelStatus',
+    note: 'start the verified local speech model download',
   },
 ];

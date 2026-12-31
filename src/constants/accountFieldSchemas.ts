@@ -56,6 +56,17 @@ export function isAccountManaged(type: string): boolean {
   return MANAGED_ACCOUNT_TYPES.has(type);
 }
 
+/**
+ * Provider types that run in-process without any provider account (the local
+ * Silero VAD, contract 1.23.0). Their whole configuration is the capability
+ * overlay; the account picker is never shown for them.
+ */
+export const ACCOUNT_LESS_PROVIDER_TYPES: ReadonlySet<string> = new Set(['local']);
+
+export function isAccountLessProvider(type: string | null | undefined): boolean {
+  return !!type && ACCOUNT_LESS_PROVIDER_TYPES.has(type);
+}
+
 /** The account schema for a provider type, or `undefined` for unknown types. */
 export function getAccountSchema(type: string): AccountSchema | undefined {
   return ACCOUNT_SCHEMAS[type];

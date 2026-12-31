@@ -514,16 +514,17 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({
           // Wrong audio is loaded, load the correct one. The 4th argument is
           // the avatar role (5-3): ONLY the entity's own TTS may drive the
           // stage's mouth — a user's recording shared in the chat never can.
-          // Mirrors desktop's `drivesAvatar` (`!isOwn` + the partner authored
-          // it; another participant's broadcast must not animate this avatar).
+          // The target is the SPEAKER (on a user-POV reply row, the partner),
+          // not `message.entity_id` (the POV viewer). `!isOwn` is already
+          // sender-based (isPartnerMessage), matching desktop's `!isOut`; the
+          // exact entity id keeps another participant's audio off this stage.
           await AudioPlayer.loadAudioForMessage(
             message.id,
             audioBytes,
             message.audio_mime_type || 'audio/wav',
             {
-              entityId: message.entity_id,
-              drivesAvatar:
-                !isOwn && message.sender_entity_id === message.entity_id,
+              entityId: message.sender_entity_id,
+              drivesAvatar: !isOwn,
             },
           );
           

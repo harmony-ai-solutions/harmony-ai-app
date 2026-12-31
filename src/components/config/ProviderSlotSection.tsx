@@ -79,6 +79,7 @@ import {
   CONTEXT_WINDOW_CAPABILITY_KEY,
 } from '../../utils/contextSize';
 import type { ProviderOption } from '../../constants/moduleConfiguration';
+import { isAccountLessProvider } from '../../constants/accountFieldSchemas';
 import type { ProviderAccount } from '../../database/models';
 
 /** The OpenAI-family providers whose extra sampling params render in Advanced. */
@@ -647,16 +648,24 @@ export const ProviderSlotSection: React.FC<ProviderSlotSectionProps> = ({
       {renderProviderChips()}
 
       {state.providerType ? (
-        <View style={styles.accountInline}>
-          <AccountPicker
-            slot={slot}
-            providerType={state.providerType}
-            accounts={accounts}
-            selectedId={state.accountId}
-            onSelect={onAccountChange}
-            onAddAccount={onAddAccount}
-          />
-        </View>
+        isAccountLessProvider(state.providerType) ? (
+          <View style={styles.accountInline} testID={`provider-model-note-${slot}`}>
+            <ThemedText size={12} variant="muted">
+              {t('localVadRequiresModel')}
+            </ThemedText>
+          </View>
+        ) : (
+          <View style={styles.accountInline}>
+            <AccountPicker
+              slot={slot}
+              providerType={state.providerType}
+              accounts={accounts}
+              selectedId={state.accountId}
+              onSelect={onAccountChange}
+              onAddAccount={onAddAccount}
+            />
+          </View>
+        )
       ) : null}
     </>
   );
@@ -1732,7 +1741,7 @@ export const ProviderSlotSection: React.FC<ProviderSlotSectionProps> = ({
                   weight="medium"
                   style={{ color: theme.colors.accent.primary }}
                 >
-                  POST /v1/audio/vad
+                  {state.providerType === 'local' ? t('localVadBadge') : 'POST /v1/audio/vad'}
                 </ThemedText>
               </View>
             </View>

@@ -2,11 +2,11 @@
  * Chat conversation settings — management-API-backed repository adapter
  * (task 3-2 writes, task 3-4 reads).
  *
- * Writes: pin / archive ride `PUT /api/entities/:id/chat-settings/:participantKey`
- * (merge-preserving partial upsert). `reply_mode` is NOT writable here — it
- * flows via the WS `SET_REPLY_MODE` path (`EntitySessionService.setReplyMode`),
- * so {@link setReplyMode} is a deliberate no-op on the repo layer (the engine
- * stores the mode when the WS event lands).
+ * Writes: pin / archive / reply_mode ride
+ * `PUT /api/entities/:id/chat-settings/:participantKey` (merge-preserving
+ * partial upsert). The stored `reply_mode` is the truth the chat list and the
+ * next session init read; a live `SET_REPLY_MODE` broadcast updates the active
+ * session's copy as well.
  *
  * Reads: the engine's GLOBAL inbox (`GET /api/entities/chat-list`) folds
  * pinned/archived/reply_mode/unread per conversation; the adapter composes the
@@ -205,14 +205,19 @@ export async function getReplyMode(
 }
 
 /**
- * Set the reply-pacing mode. Deliberately a no-op on the repo layer: the engine
- * has no `reply_mode` write route — the mode is persisted engine-side when the
- * WS `SET_REPLY_MODE` event lands (`EntitySessionService.setReplyMode`, which
- * callers invoke alongside this).
+ * Persist the reply-pacing mode through the engine chat-settings PUT.
+ * `entityId` is the POV entity (Q6). The write is the stored truth for the next
+ * session init; callers also broadcast the live `SET_REPLY_MODE` event when a
+ * session is active.
  */
 export async function setReplyMode(
-  _participantKey: string,
-  _mode: 'realistic' | 'instant',
+  participantKey: string,
+  entityId: string | null,
+  mode: 'realistic' | 'instant',
 ): Promise<void> {
-  // No-op by design — see the doc comment.
+  await engineApiClient.upsertChatSettings(
+    requireEntityId(entityId, 'reply mode'),
+    participantKey,
+    { reply_mode: mode },
+  );
 }

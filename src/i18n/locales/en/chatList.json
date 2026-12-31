@@ -67,6 +67,7 @@
   "toastBubbleShown": "Chat bubble opened",
   "toastReplyModeInstant": "Instant replies enabled",
   "toastReplyModeRealistic": "Realistic replies enabled",
+  "toastReplyModeFailed": "Failed to update reply mode",
   "deleteConversationTitle": "Delete conversation",
   "deleteConversationBody": "Delete your chat history with {{name}}? Only this persona's conversation is removed — {{name}} is not deleted and will not forget you. To delete the complete entity, open the chat and use the entity menu → Delete entity.",
   "disableConversationBody": "Disable {{name}}? You will no longer send or receive messages with this AI. You can enable it anytime.",

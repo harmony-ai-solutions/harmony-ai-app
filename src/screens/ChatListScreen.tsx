@@ -48,6 +48,7 @@ import { useSyncConnection } from '../contexts/SyncConnectionContext';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import ChatPreferencesService, { ChatReplyMode } from '../services/ChatPreferencesService';
 import EntitySessionService from '../services/EntitySessionService';
+import { applyReplyModeToggle } from '../services/replyModeToggle';
 import { getBlockedUserIds } from '../services/social/SocialService';
 import { hexToRgba } from '../utils/colorUtils';
 import { InfoModal } from '../components/modals/InfoModal';
@@ -65,7 +66,6 @@ import {
   setConversationPinned,
   setConversationArchived,
   getReplyMode,
-  setReplyMode,
 } from '../database/repositories';
 import {
   deleteConversationByParticipantKey,
@@ -1149,27 +1149,27 @@ export const ChatListScreen: React.FC = () => {
   }, [menuItem, reloadAfterAction, showToast, t]);
 
   // A6 — reply pacing toggle (instant vs realistic). Persists the preference
-  // per participant key; best-effort broadcasts SET_REPLY_MODE to an active
-  // session for this interaction (e.g. the floating bubble) if one exists.
-  // The pacing itself is applied at session INIT (INIT_ENTITY.reply_mode) —
-  // see ChatDetailScreen.initializeSession.
+  // through the engine chat-settings PUT (the stored truth for the next
+  // session init); best-effort broadcasts SET_REPLY_MODE to an active session
+  // for this interaction (e.g. the floating bubble) if one exists. The success
+  // toast waits for the stored write; a failed write shows the failure toast.
   const handleToggleReplyMode = useCallback(async () => {
     const item = menuItem;
     if (!item) return;
     const newMode: ChatReplyMode =
       menuSettings.replyMode === 'realistic' ? 'instant' : 'realistic';
-    try {
-      await setReplyMode(item.participantKey, newMode);
-      // No-op (logs a warning) when no session matches — safe best-effort.
-      await EntitySessionService.setReplyMode(item.interactionId, newMode);
-      showToast(
+    await applyReplyModeToggle({
+      participantKey: item.participantKey,
+      entityId: impersonatedEntityIdRef.current,
+      interactionId: item.interactionId,
+      mode: newMode,
+      successMessage:
         newMode === 'instant'
           ? t('toastReplyModeInstant')
           : t('toastReplyModeRealistic'),
-      );
-    } catch (error) {
-      log.error('Failed to set reply mode:', error);
-    }
+      failureMessage: t('toastReplyModeFailed'),
+      showToast,
+    });
   }, [menuItem, menuSettings.replyMode, showToast, t]);
 
   // tts-voice-ux Phase 5 — "Show emotional state" parity toggle. App-local

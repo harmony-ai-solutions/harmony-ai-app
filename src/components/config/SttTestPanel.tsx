@@ -40,8 +40,19 @@ import { resolvePersonaId } from '../../database/repositories';
 import { runTest, ModuleTestSessionError } from '../../services/voiceInput/moduleTestSessionService';
 import { startAudioStream } from '../../services/streaming/streamingService';
 import type { AudioStreamHandle } from '../../services/streaming/types';
+import {
+  downloadLocalVadModel,
+  getLocalVadModelState,
+  getLocalVadPromptChoice,
+  refreshLocalVadModelStatus,
+  setLocalVadPromptChoice,
+  shouldShowLocalVadModelPrompt,
+  subscribeLocalVadModel,
+  type LocalVadModelState,
+} from '../../services/vad/localVadModelService';
 import { hapticLightPress } from '../../utils/haptics';
 import { createLogger } from '../../utils/logger';
+import { LocalVadModelPrompt } from './LocalVadModelPrompt';
 
 const log = createLogger('[SttTestPanel]');
 
@@ -54,6 +65,9 @@ interface SttTestPanelProps {
    *  When present the STT config is tested against THAT entity; when absent the
    *  (shared) persona is resolved as today. */
   entityId?: string;
+  /** The slot's selected VAD provider; `local` gates the live test on the
+   *  downloaded Silero speech model. */
+  vadProvider?: string;
 }
 
 export interface VadSegment {
@@ -120,6 +134,7 @@ export function computeVadBars(
 export const SttTestPanel: React.FC<SttTestPanelProps> = ({
   enabled = true,
   entityId,
+  vadProvider,
 }) => {
   const { theme } = useAppTheme();
   const { t } = useTranslation('voiceInput');
@@ -136,6 +151,15 @@ export const SttTestPanel: React.FC<SttTestPanelProps> = ({
   // Live AutoVAD (`STT_SPEECH_STARTED` / `STT_SPEECH_STOPPED`) state + segments.
   const [isVoiceActive, setIsVoiceActive] = useState(false);
   const [liveVadSegments, setLiveVadSegments] = useState<VadSegment[]>([]);
+  // Local Silero VAD model gate (only when `vadProvider === 'local'`).
+  const [vadModelState, setVadModelState] = useState<LocalVadModelState>(() =>
+    getLocalVadModelState(),
+  );
+  const [localModelPromptVisible, setLocalModelPromptVisible] = useState(false);
+  const [localModelGate, setLocalModelGate] = useState<string | null>(null);
+  // True when a live Start was blocked by the local model gate and should run
+  // once by itself when the model becomes ready (download/retry).
+  const [waitingLiveStart, setWaitingLiveStart] = useState(false);
   const recordingStartRef = useRef(0);
   const streamStartRef = useRef(0);
   const vadStartRef = useRef<number | null>(null);
@@ -164,6 +188,29 @@ export const SttTestPanel: React.FC<SttTestPanelProps> = ({
   // Clear the recording timer if the panel unmounts mid-recording (also keeps
   // the Jest timer out of the way).
   useEffect(() => stopTimer, [stopTimer]);
+
+  const isLocalVad = vadProvider === 'local';
+
+  // Subscribe to the cached local speech model status + ask for a fresh status
+  // when the panel opens on the local provider (older engines answer 404 →
+  // `unknown`, which never prompts and lets the engine decide).
+  useEffect(() => {
+    if (!isLocalVad) {
+      setLocalModelPromptVisible(false);
+      setLocalModelGate(null);
+      setWaitingLiveStart(false);
+      return;
+    }
+    let alive = true;
+    const unsubscribe = subscribeLocalVadModel((next) => {
+      if (alive) setVadModelState(next);
+    });
+    void refreshLocalVadModelStatus();
+    return () => {
+      alive = false;
+      unsubscribe();
+    };
+  }, [isLocalVad]);
 
   // Resolve the entity whose (shared) STT config is tested. An explicit entityId
   // (edit-mode CreateAI) overrides; otherwise resolve the persona the user chats
@@ -261,8 +308,50 @@ export const SttTestPanel: React.FC<SttTestPanelProps> = ({
     setPhase('done');
   }, []);
 
-  const handleStart = useCallback(async () => {
-    if (!enabled || isBusy) return;
+  const checkLocalVadModelGate = useCallback(async (): Promise<boolean> => {
+    if (!isLocalVad) return true;
+    const current = await refreshLocalVadModelStatus();
+    const choice = await getLocalVadPromptChoice();
+    if (current.status === 'ready' || current.status === 'unknown') {
+      setLocalModelGate(null);
+      setLocalModelPromptVisible(false);
+      return true;
+    }
+    if (current.status === 'absent') {
+      setLocalModelGate(t('localModelLiveGateAbsent'));
+    } else if (current.status === 'downloading') {
+      setLocalModelGate(t('localModelLiveGateDownloading'));
+    } else {
+      setLocalModelGate(
+        t('localModelLiveGateFailed', {
+          message: current.error || t('localModelDownloadFailedUnknown'),
+        }),
+      );
+    }
+    if (shouldShowLocalVadModelPrompt(current, choice)) {
+      setLocalModelPromptVisible(true);
+    }
+    return false;
+  }, [isLocalVad, t]);
+
+  const handlePromptDownload = useCallback(() => {
+    void (async () => {
+      await setLocalVadPromptChoice('accepted');
+      await downloadLocalVadModel();
+    })();
+  }, []);
+
+  const handlePromptRetry = useCallback(() => {
+    void downloadLocalVadModel();
+  }, []);
+
+  const handlePromptDismiss = useCallback(() => {
+    setWaitingLiveStart(false);
+    void setLocalVadPromptChoice('dismissed');
+    setLocalModelPromptVisible(false);
+  }, []);
+
+  const runStart = useCallback(async () => {
     try {
       hapticLightPress();
       setError(null);
@@ -272,8 +361,19 @@ export const SttTestPanel: React.FC<SttTestPanelProps> = ({
       setIsVoiceActive(false);
       vadStartRef.current = null;
       if (mode === 'live') {
+        // A fresh attempt supersedes any previous blocked-start wait while the
+        // gate is re-checked; a blocked attempt records exactly one wait.
+        setWaitingLiveStart(false);
+        if (!(await checkLocalVadModelGate())) {
+          setWaitingLiveStart(true);
+          setPhase('idle');
+          return;
+        }
         await startLive();
       } else {
+        setWaitingLiveStart(false);
+        setLocalModelGate(null);
+        setLocalModelPromptVisible(false);
         await AudioRecorder.startRecording();
         setPhase('recording');
         startTimer();
@@ -284,7 +384,25 @@ export const SttTestPanel: React.FC<SttTestPanelProps> = ({
       setError(message.toLowerCase().includes('permission') ? t('permissionDenied') : t('testError', { message }));
       log.error('Failed to start test:', err);
     }
-  }, [enabled, isBusy, mode, startLive, startTimer, t]);
+  }, [mode, startLive, startTimer, t, checkLocalVadModelGate]);
+
+  const handleStart = useCallback(async () => {
+    if (!enabled || isBusy) return;
+    await runStart();
+  }, [enabled, isBusy, runStart]);
+
+  // The model just became ready: close the gate/prompt and, if a live start was
+  // waiting for it, run it once through the normal Start path. One-shot and
+  // non-local starts never set the wait.
+  useEffect(() => {
+    if (vadModelState.status !== 'ready') return;
+    setLocalModelPromptVisible(false);
+    setLocalModelGate(null);
+    if (!isLocalVad || mode !== 'live') return;
+    if (!waitingLiveStart) return;
+    setWaitingLiveStart(false);
+    void handleStart();
+  }, [vadModelState.status, isLocalVad, mode, waitingLiveStart, handleStart]);
 
   const handleStop = useCallback(async () => {
     if (phase !== 'recording') return;
@@ -419,6 +537,9 @@ export const SttTestPanel: React.FC<SttTestPanelProps> = ({
                   setLiveText('');
                   setLiveVadSegments([]);
                   setIsVoiceActive(false);
+                  setLocalModelGate(null);
+                  setLocalModelPromptVisible(false);
+                  setWaitingLiveStart(false);
                   vadStartRef.current = null;
                 }
               }}
@@ -545,6 +666,29 @@ export const SttTestPanel: React.FC<SttTestPanelProps> = ({
           </View>
         </View>
       )}
+
+      {/* ── Local Silero speech model gate ── */}
+      {localModelGate ? (
+        <View
+          testID="stt-local-model-gate"
+          style={[
+            styles.modelGate,
+            { borderColor: theme.colors.status.warning + '66' },
+          ]}
+        >
+          <ThemedText size={12} style={{ color: theme.colors.status.warning }}>
+            {localModelGate}
+          </ThemedText>
+        </View>
+      ) : null}
+
+      <LocalVadModelPrompt
+        visible={localModelPromptVisible}
+        state={vadModelState}
+        onDownload={handlePromptDownload}
+        onDismiss={handlePromptDismiss}
+        onRetry={handlePromptRetry}
+      />
 
       {/* ── Start / Stop realtime stream ── */}
       <TouchableOpacity
@@ -720,4 +864,10 @@ const styles = StyleSheet.create({
   recordButtonActiveText: { color: '#f472b6', fontWeight: '600' },
   recordDuration: { color: '#94A3B8', fontWeight: '600' },
   disabled: { opacity: 0.55 },
+  modelGate: {
+    borderWidth: 1,
+    borderRadius: 9,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+  },
 });

@@ -148,7 +148,25 @@ describe('moduleConfiguration — STT per-slot provider lists (6-5 step 2 / A11 
     expect(STT_SLOT_PROVIDER_OPTIONS.vad.map(p => p.id)).toEqual([
       'soulbitscloud',
       'soulvoice',
+      'local',
     ]);
+    const local = STT_SLOT_PROVIDER_OPTIONS.vad.find(p => p.id === 'local');
+    expect(local).toMatchObject({ id: 'local', name: 'Local (Silero)', requiresSpeechModel: true });
+  });
+
+  it('seeds the local VAD capability defaults in the engine catalog shape', () => {
+    const overlay = capabilityDefaultsOf(
+      'local',
+      PROVIDER_DEFAULTS.local ?? {},
+      'vad',
+    );
+    expect(overlay).toEqual({
+      threshold: 0.5,
+      negative_threshold: 0.35,
+      min_speech_duration_ms: 250,
+      min_silence_duration_ms: 100,
+      speech_pad_ms: 30,
+    });
   });
 
   it('labels ollama as experimental in the transcription list (R-AUDIO)', () => {

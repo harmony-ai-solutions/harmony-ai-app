@@ -33,6 +33,7 @@ import { probeRestoreOfferOnce } from './src/services/backup/restoreOnboarding';
 import { onBubbleOpen } from './src/services/ChatBubbleService';
 import ChatPreferencesService from './src/services/ChatPreferencesService';
 import CategoryPreferencesService from './src/services/CategoryPreferencesService';
+import { startLocalVadModelService } from './src/services/vad/localVadModelService';
 import {
   getEngineConnection,
   onEngineConnectionChange,
@@ -99,6 +100,10 @@ function AppShell() {
     // than the chat-list seam so it runs exactly once per launch regardless of
     // which screen first touches the preference service.
     ChatPreferencesService.sweepLegacyEntityPrefs().catch(() => {});
+    // Local Silero speech model status: ask once at startup and refresh on each
+    // engine connection. Features (the speech test panel's live test today,
+    // call mode's open microphone later) read the cached status.
+    startLocalVadModelService();
   }, []);
 
   // One-time fold of the pre-sync category list (AsyncStorage names +

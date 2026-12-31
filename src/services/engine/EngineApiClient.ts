@@ -565,10 +565,23 @@ export interface MessagePatchDto {
   edit_of_message_id?: string | null;
 }
 
+/** Persisted conversation settings row (`PUT /api/entities/:id/chat-settings/:participantKey`). */
+export interface ChatSettingsDto {
+  participant_key: string;
+  entity_id: string | null;
+  pinned: number;
+  archived: number;
+  reply_mode: 'instant' | 'realistic';
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+}
+
 /** PUT body for `/api/entities/:id/chat-settings/:participantKey` (≥1 field). */
 export interface ChatSettingsWriteDto {
   pinned?: boolean;
   archived?: boolean;
+  reply_mode?: 'instant' | 'realistic';
 }
 
 // ── Provider accounts (provider-registry 3-2/5-1/6-1) ────────────────────
@@ -797,6 +810,14 @@ export interface ProviderCapabilityWireDto {
   route: string;
 }
 
+/** One editable field of an account-less provider (e.g. the local VAD). */
+export interface ProviderCapabilityFieldDto {
+  type: string;
+  default: unknown;
+  min?: number;
+  max?: number;
+}
+
 /** One provider's slice of the tier-2 capability payload. */
 export interface ProviderCapabilitySliceDto {
   /** Canonical param → provider wire field. */
@@ -806,6 +827,12 @@ export interface ProviderCapabilitySliceDto {
   temperature_max?: number;
   /** Model catalog keyed by model id (a MAP, not an array). */
   models?: Record<string, CatalogModelDto>;
+  /** Module slot an account-less provider serves (e.g. `vad` for `local`). */
+  slot?: string;
+  /** True when the provider needs the downloaded local speech model. */
+  requires_speech_model?: boolean;
+  /** Editable settings and their defaults/ranges for an account-less provider. */
+  fields?: Record<string, ProviderCapabilityFieldDto>;
 }
 
 /**
@@ -835,6 +862,18 @@ export interface ProviderCapabilitiesDto {
   /** LEGACY pre-`providers` shape: per-provider param mapping. */
   param_mapping?: Record<string, Record<string, string>>;
   [key: string]: unknown;
+}
+
+// ── Local speech model (local Silero VAD, contract 1.23.0) ──────────────
+
+/** One local speech model status payload (`GET/POST /api/models/vad*`). */
+export interface VadModelStatusDto {
+  status: 'absent' | 'downloading' | 'ready' | 'failed' | string;
+  version?: string;
+  size?: number;
+  sha256?: string;
+  /** Failure reason when `status === 'failed'`. */
+  error?: string;
 }
 
 // ── Sampling presets (provider-registry 2-2) ─────────────────────────────
@@ -1995,6 +2034,26 @@ export class EngineApiClient {
     return bytes ? uint8ArrayToBase64(bytes) : '';
   }
 
+  // ── Local speech model (local Silero VAD, contract 1.23.0) ──────────────
+
+  /**
+   * Read the local speech model status (`GET /api/models/vad`).
+   * `404` means an engine older than 1.23.0 — callers treat it as unknown.
+   */
+  getVadModelStatus(): Promise<VadModelStatusDto> {
+    return this.getJson<VadModelStatusDto>('/api/models/vad');
+  }
+
+  /**
+   * Start the verified local speech model download
+   * (`POST /api/models/vad/download`). The response is the current status
+   * (`downloading` while the engine fetches/verifies; poll the status route for
+   * progress).
+   */
+  downloadVadModel(): Promise<VadModelStatusDto> {
+    return this.sendJson<VadModelStatusDto>('POST', '/api/models/vad/download');
+  }
+
   // ── Entity conversation writes ─────────────────────────────────────────
 
   /** Clear a conversation: tombstone its messages + interactions + settings. */
@@ -2029,16 +2088,15 @@ export class EngineApiClient {
   }
 
   /**
-   * Merge-preserving partial upsert of a conversation's pin/archive flags
-   * (`PUT /api/entities/:id/chat-settings/:participantKey`). reply_mode is
-   * deliberately NOT writable here (it flows via the WS `SET_REPLY_MODE` path).
+   * Merge-preserving partial upsert of a conversation's pin/archive flags and
+   * reply pacing mode (`PUT /api/entities/:id/chat-settings/:participantKey`).
    */
   upsertChatSettings(
     entityId: string,
     participantKey: string,
     body: ChatSettingsWriteDto,
-  ): Promise<unknown> {
-    return this.sendJson<unknown>(
+  ): Promise<ChatSettingsDto> {
+    return this.sendJson<ChatSettingsDto>(
       'PUT',
       `/api/entities/${encodeURIComponent(entityId)}/chat-settings/${encodeURIComponent(
         participantKey,

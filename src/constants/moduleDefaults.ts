@@ -118,6 +118,15 @@ export const PROVIDER_DEFAULTS: Record<string, Record<string, any>> = {
     speech_pad_ms: 30,
     return_seconds: 0,
   },
+  // Account-less local Silero VAD (contract 1.23.0): every key is a capability
+  // field; the speech model itself is downloaded by the engine on choice.
+  local: {
+    threshold: 0.5,
+    negative_threshold: 0.35,
+    min_speech_duration_ms: 250,
+    min_silence_duration_ms: 100,
+    speech_pad_ms: 30,
+  },
   localai: {
     name: '',
     model: '',

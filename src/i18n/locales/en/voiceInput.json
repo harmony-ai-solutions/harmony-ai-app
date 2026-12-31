@@ -31,5 +31,17 @@
   "usesSavedConfig": "Tests your saved voice input configuration (unsaved draft changes aren't applied).",
   "permissionDenied": "Microphone permission is required to record.",
   "testError": "The test failed: {{message}}",
-  "emptyTranscript": "Nothing transcribed — try again."
+  "emptyTranscript": "Nothing transcribed — try again.",
+
+  "localModelPromptLine": "Realtime speech on this device needs the Silero speech model (about 1.3 MB).",
+  "localModelPromptSource": "Source: the official Silero release.",
+  "localModelDownloadButton": "Download speech model",
+  "localModelNotNow": "Not now",
+  "localModelDownloading": "Downloading the speech model…",
+  "localModelDownloadFailed": "Download failed: {{message}}",
+  "localModelDownloadFailedUnknown": "the engine could not finish the download.",
+  "localModelRetry": "Retry download",
+  "localModelLiveGateAbsent": "The local voice detector needs the Silero speech model (about 1.3 MB). Download it to start the live test.",
+  "localModelLiveGateDownloading": "The Silero speech model is downloading. The live test can start when it is ready.",
+  "localModelLiveGateFailed": "The local voice detector cannot start: the speech model download failed ({{message}})."
 }

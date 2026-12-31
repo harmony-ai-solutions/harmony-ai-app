@@ -1231,6 +1231,9 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
       log.warn(`No active session for interaction ${interactionId}, cannot set reply mode`);
       return;
     }
+    // Keep the session's own copy in step so a reconnect (INIT_ENTITY) inside
+    // this session sends the new mode, not the value it started with.
+    session.replyMode = mode;
 
     const event = {
       event_id: this.generateEventId(),

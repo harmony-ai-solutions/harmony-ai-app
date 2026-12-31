@@ -1545,7 +1545,11 @@ export const ModuleConfigEditScreen: React.FC = () => {
             <ThemedCard elevated style={styles.section}>
               <SectionHeader title={t('realtimeVadSttTestStudio')} />
               <View style={styles.sectionContent}>
-                <SttTestPanel enabled={!!slots.transcription?.providerType} entityId={entityId} />
+                <SttTestPanel
+                  enabled={!!slots.transcription?.providerType}
+                  entityId={entityId}
+                  vadProvider={slots.vad?.providerType}
+                />
               </View>
             </ThemedCard>
           )}

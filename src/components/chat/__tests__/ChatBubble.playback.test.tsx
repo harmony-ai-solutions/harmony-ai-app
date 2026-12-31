@@ -418,11 +418,62 @@ describe('ChatBubble — metadata-only media (two-phase loading)', () => {
     expect(isShowingPlaying(utils)).toBe(true);
   });
 
+  it('drives the avatar for a user-POV partner reply through the sender entity', async () => {
+    mockIsMessageLoaded.mockReturnValue(false);
+    const userPovReply: ConversationMessage = {
+      ...metaAudioMessage,
+      id: 'user-pov-reply-1',
+      entity_id: 'user-entity',
+      sender_entity_id: 'char-entity',
+    };
+    const utils = await render(
+      <ChatBubble message={userPovReply} isOwn={false} theme={theme} />,
+    );
+    await flush();
+
+    await fireEvent.press(utils.getByTestId('chat-audio-user-pov-reply-1'));
+    await flush();
+
+    expect(mockLoadAudio).toHaveBeenCalledWith(
+      'user-pov-reply-1',
+      'UVVJRFJBPT0=',
+      'audio/wav',
+      { entityId: 'char-entity', drivesAvatar: true },
+    );
+  });
+
+  it('addresses an unmounted participant by sender id, not the viewer', async () => {
+    mockIsMessageLoaded.mockReturnValue(false);
+    const otherParticipant: ConversationMessage = {
+      ...metaAudioMessage,
+      id: 'other-participant-audio-1',
+      entity_id: 'user-entity',
+      sender_entity_id: 'other-char-entity',
+    };
+    const utils = await render(
+      <ChatBubble message={otherParticipant} isOwn={false} theme={theme} />,
+    );
+    await flush();
+
+    await fireEvent.press(utils.getByTestId('chat-audio-other-participant-audio-1'));
+    await flush();
+
+    // Exact-id routing: no stage is mounted for other-char-entity, so the
+    // speaker id (never the viewer id or a broadcast) is what the runtime sees.
+    expect(mockLoadAudio).toHaveBeenCalledWith(
+      'other-participant-audio-1',
+      'UVVJRFJBPT0=',
+      'audio/wav',
+      { entityId: 'other-char-entity', drivesAvatar: true },
+    );
+  });
+
   it('never assigns the avatar role to a user recording (isOwn)', async () => {
     mockIsMessageLoaded.mockReturnValue(false);
     const ownAudio: ConversationMessage = {
       ...audioMessage,
       id: 'own-audio-1',
+      entity_id: 'user-entity',
       sender_entity_id: 'user-entity',
     };
     const utils = await render(
@@ -437,7 +488,7 @@ describe('ChatBubble — metadata-only media (two-phase loading)', () => {
       'own-audio-1',
       'QUJDRA==',
       'audio/wav',
-      { entityId: 'char-entity', drivesAvatar: false },
+      { entityId: 'user-entity', drivesAvatar: false },
     );
   });
 

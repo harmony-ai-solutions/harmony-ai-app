@@ -127,6 +127,8 @@ export interface FieldDefinition {
 export interface ProviderSchema {
   fields: FieldDefinition[];
   hasModelFetch?: boolean;
+  /** True when the provider needs the downloaded local speech model. */
+  requiresSpeechModel?: boolean;
 }
 
 /**
@@ -417,6 +419,20 @@ export const PROVIDER_SCHEMAS: Record<string, ProviderSchema> = {
       { key: 'min_speech_duration_ms', label: 'Min Speech Duration (ms)', type: 'number', placeholder: '250', width: 'half', modules: ['vad'] },
       { key: 'min_silence_duration_ms', label: 'Min Silence (Auto-Stop)', type: 'number', placeholder: '100', width: 'half', modules: ['vad'] },
       { key: 'return_seconds', label: 'Return Seconds', type: 'toggle', toggleValueType: 'numeric', modules: ['vad'] },
+    ],
+  },
+  // Local Silero VAD — the engine's in-process detector (catalog provider
+  // `local`, contract 1.23.0). Account-less: the settings live in the
+  // capability overlay, and the downloaded speech model supplies the weights.
+  local: {
+    hasModelFetch: false,
+    requiresSpeechModel: true,
+    fields: [
+      { key: 'threshold', label: 'Speech Threshold', type: 'number', step: 0.01, min: 0.01, max: 1, placeholder: '0.5', width: 'half', modules: ['vad'] },
+      { key: 'negative_threshold', label: 'Negative Threshold', type: 'number', step: 0.01, min: 0, max: 1, placeholder: '0.35', width: 'half', modules: ['vad'] },
+      { key: 'min_speech_duration_ms', label: 'Min Speech Duration (ms)', type: 'number', min: 0, max: 600000, placeholder: '250', width: 'half', modules: ['vad'] },
+      { key: 'min_silence_duration_ms', label: 'Min Silence (Auto-Stop)', type: 'number', min: 0, max: 600000, placeholder: '100', width: 'half', modules: ['vad'] },
+      { key: 'speech_pad_ms', label: 'Speech Pad (ms)', type: 'number', min: 0, max: 600000, placeholder: '30', width: 'half', modules: ['vad'] },
     ],
   },
   localai: {

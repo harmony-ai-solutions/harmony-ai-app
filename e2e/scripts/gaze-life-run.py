@@ -49,6 +49,9 @@ DEFAULT_BOXES = {
     "eye_band": [340, 480, 400, 260],
     "iris_split_x": 540,
     "head_roi": [350, 430, 380, 330],
+    # Lower-face / mouth region (task 7-4f reply-audio run): used only for the
+    # lip-sync activity metric; no close-up picture is produced from it.
+    "mouth_roi": [450, 720, 180, 110],
     "hair_rois": [
         [220, 245, 640, 290],
         [215, 520, 190, 360],
@@ -309,11 +312,13 @@ def extract_features(video: Path, out_npz: Path, boxes: dict, ffmpeg: str, ffpro
     # ROIs relative to the analysis crop, in pixel coords
     eye_band = scale_rect(boxes["eye_band"], vw, vh)
     head_roi = scale_rect(boxes["head_roi"], vw, vh)
+    mouth_roi = scale_rect(boxes.get("mouth_roi", [450, 720, 180, 110]), vw, vh)
     hair_rois = [scale_rect(r, vw, vh) for r in boxes["hair_rois"]]
     chest_roi = scale_rect(boxes["chest_roi"], vw, vh)
 
     ex0, ey0, ex1, ey1 = crop_relative(eye_band, region)
     hx0, hy0, hx1, hy1 = crop_relative(head_roi, region)
+    mx0, my0, mx1, my1 = crop_relative(mouth_roi, region)
     hair_rel = [crop_relative(r, region) for r in hair_rois]
     chx0, chy0, chx1, chy1 = crop_relative(chest_roi, region)
     # columns of the eye-band slice are relative to the analysis crop; the
@@ -335,15 +340,22 @@ def extract_features(video: Path, out_npz: Path, boxes: dict, ffmpeg: str, ffpro
     n = 0
     counts_l, counts_r = [], []
     lx, ly, rx, ry = [], [], [], []
-    head_diff, hair_diff = [], []
+    head_diff, hair_diff, frame_diff = [], [], []
+    mouth_diff, mouth_changed = [], []
     chest_prof = []
-    prev_head = prev_hair = None
+    prev_head = prev_hair = prev_mouth = prev_crop = None
     # crop-relative luma helper per ROI (bounding)
     while True:
         buf = p.stdout.read(frame_bytes)
         if not buf or len(buf) < frame_bytes:
             break
         rgb = np.frombuffer(buf, dtype=np.uint8).reshape(ch, cw, 3)
+        # whole analysis-crop inter-frame diff (view transitions are huge spikes)
+        if prev_crop is not None:
+            frame_diff.append(float(np.abs(rgb.astype(np.int16) - prev_crop).mean()))
+        else:
+            frame_diff.append(0.0)
+        prev_crop = rgb.astype(np.int16)
         # iris band (green dominant)
         sub = rgb[ey0:ey1, ex0:ex1].astype(np.int16)
         r, g, b = sub[..., 0], sub[..., 1], sub[..., 2]
@@ -373,6 +385,20 @@ def extract_features(video: Path, out_npz: Path, boxes: dict, ffmpeg: str, ffpro
         else:
             head_diff.append(0.0)
         prev_head = hl
+        # lower-face/mouth lip-sync activity (inter-frame luma diff)
+        if mx1 > mx0 and my1 > my0:
+            ml = luma(rgb[my0:my1, mx0:mx1])
+            if prev_mouth is not None:
+                md = np.abs(ml - prev_mouth)
+                mouth_diff.append(float(md.mean()))
+                mouth_changed.append(float((md > 10.0).mean()))
+            else:
+                mouth_diff.append(0.0)
+                mouth_changed.append(0.0)
+            prev_mouth = ml
+        else:
+            mouth_diff.append(0.0)
+            mouth_changed.append(0.0)
         # hair luma diff (mean across the three hair ROIs)
         vals = []
         if prev_hair is not None:
@@ -405,6 +431,9 @@ def extract_features(video: Path, out_npz: Path, boxes: dict, ffmpeg: str, ffpro
         pts = pts[:m]
         head_diff = head_diff[:m]
         hair_diff = hair_diff[:m]
+        frame_diff = frame_diff[:m]
+        mouth_diff = mouth_diff[:m]
+        mouth_changed = mouth_changed[:m]
         chest_prof = chest_prof[:m]
         for arr in (counts_l, counts_r, lx, ly, rx, ry):
             del arr[m:]
@@ -428,6 +457,9 @@ def extract_features(video: Path, out_npz: Path, boxes: dict, ffmpeg: str, ffpro
         sep=sep, midx=midx, midy=midy, roll=roll,
         head_diff=np.array(head_diff, dtype=np.float32),
         hair_diff=np.array(hair_diff, dtype=np.float32),
+        frame_diff=np.array(frame_diff, dtype=np.float32),
+        mouth_diff=np.array(mouth_diff, dtype=np.float32),
+        mouth_changed=np.array(mouth_changed, dtype=np.float32),
         chest_profile=cp,
     )
     meta = {
@@ -435,6 +467,7 @@ def extract_features(video: Path, out_npz: Path, boxes: dict, ffmpeg: str, ffpro
         "duration_s": float(pts_arr[-1] - pts_arr[0]) if n > 1 else 0.0,
         "fps": float((n - 1) / (pts_arr[-1] - pts_arr[0])) if n > 1 and pts_arr[-1] > pts_arr[0] else None,
         "crop": region, "eye_band": eye_band, "head_roi": head_roi,
+        "mouth_roi": mouth_roi,
         "hair_rois": hair_rois, "chest_roi": chest_roi,
     }
     out_npz.with_suffix(".meta.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
