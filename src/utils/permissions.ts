@@ -14,6 +14,15 @@ export const PERMISSIONS = {
   CAMERA: 'android.permission.CAMERA' as const,
 } as const;
 
+/** Android permission rationale copy (shown by PermissionsAndroid when applicable). */
+export interface PermissionRationale {
+  title: string;
+  message: string;
+  buttonPositive?: string;
+  buttonNegative?: string;
+  buttonNeutral?: string;
+}
+
 /**
  * Check if a specific permission is already granted
  * Returns true if granted, false otherwise
@@ -38,14 +47,20 @@ export async function checkPermission(permission: string): Promise<boolean> {
  * Request a specific permission from the user
  * Returns a PermissionResult
  */
-export async function requestPermission(permission: string): Promise<PermissionResult> {
+export async function requestPermission(
+  permission: string,
+  rationale?: PermissionRationale,
+): Promise<PermissionResult> {
   if (Platform.OS !== 'android') {
     return PermissionResult.GRANTED;
   }
 
   try {
     log.info(`Requesting permission: ${permission}`);
-    const result = await PermissionsAndroid.request(permission as any);
+    const result = await PermissionsAndroid.request(
+      permission as any,
+      rationale as any,
+    );
 
     if (result === PermissionsAndroid.RESULTS.GRANTED) {
       log.info(`Permission ${permission} GRANTED`);

@@ -163,3 +163,113 @@ export function getWavDurationSeconds(base64Audio: string): number | null {
 
   return null;
 }
+
+/** Raw PCM format used when wrapping captured microphone/feed audio into a WAV. */
+export interface PcmWavParams {
+  channels: number;
+  bitDepth: number;
+  sampleRate: number;
+}
+
+/** Decoded PCM WAV payload (header stripped). */
+export interface ParsedPcmWav {
+  pcm: Uint8Array;
+  params: PcmWavParams;
+}
+
+/**
+ * Wrap raw PCM bytes in a canonical 44-byte RIFF/WAVE header and return the
+ * result as base64 (the `audio_data` / `audio` shape the chat sends).
+ */
+export function buildWavBase64(pcm: Uint8Array, params: PcmWavParams): string {
+  const bytesPerSample = params.bitDepth / 8;
+  const blockAlign = params.channels * bytesPerSample;
+  const byteRate = params.sampleRate * blockAlign;
+  const dataSize = pcm.byteLength;
+  const buffer = Buffer.alloc(44 + dataSize);
+  buffer.write('RIFF', 0, 'ascii');
+  buffer.writeUInt32LE(36 + dataSize, 4);
+  buffer.write('WAVE', 8, 'ascii');
+  buffer.write('fmt ', 12, 'ascii');
+  buffer.writeUInt32LE(16, 16);
+  buffer.writeUInt16LE(1, 20); // PCM
+  buffer.writeUInt16LE(params.channels, 22);
+  buffer.writeUInt32LE(params.sampleRate, 24);
+  buffer.writeUInt32LE(byteRate, 28);
+  buffer.writeUInt16LE(blockAlign, 32);
+  buffer.writeUInt16LE(params.bitDepth, 34);
+  buffer.write('data', 36, 'ascii');
+  buffer.writeUInt32LE(dataSize, 40);
+  Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength).copy(buffer, 44);
+  return buffer.toString('base64');
+}
+
+/**
+ * Parse a base64 WAV (PCM format, 16-bit) into its raw PCM bytes + format.
+ * Returns null for non-WAV, non-PCM, missing fmt/data or truncated payloads.
+ */
+export function parseWavPcmBase64(base64: string): ParsedPcmWav | null {
+  if (typeof base64 !== 'string' || base64.length === 0) return null;
+  const commaIndex = base64.indexOf(',');
+  const payload =
+    base64.startsWith('data:') && commaIndex >= 0
+      ? base64.slice(commaIndex + 1)
+      : base64;
+  let buffer: Buffer;
+  try {
+    buffer = Buffer.from(payload, 'base64');
+  } catch {
+    return null;
+  }
+  if (buffer.length < 44) return null;
+  if (asciiAt(buffer, 0, 4) !== 'RIFF' || asciiAt(buffer, 8, 4) !== 'WAVE') {
+    return null;
+  }
+
+  let channels = 0;
+  let sampleRate = 0;
+  let bitDepth = 0;
+  let audioFormat = 0;
+  let dataStart = -1;
+  let dataSize = 0;
+  let offset = 12;
+
+  while (offset + 8 <= buffer.length) {
+    const chunkId = asciiAt(buffer, offset, 4);
+    if (chunkId == null) return null;
+    const chunkSize = buffer.readUInt32LE(offset + 4);
+    const chunkDataStart = offset + 8;
+    if (chunkDataStart + chunkSize > buffer.length) return null;
+
+    if (chunkId === 'fmt ') {
+      if (chunkSize < 16) return null;
+      audioFormat = buffer.readUInt16LE(chunkDataStart);
+      channels = buffer.readUInt16LE(chunkDataStart + 2);
+      sampleRate = buffer.readUInt32LE(chunkDataStart + 4);
+      bitDepth = buffer.readUInt16LE(chunkDataStart + 14);
+    } else if (chunkId === 'data') {
+      dataStart = chunkDataStart;
+      dataSize = chunkSize;
+    }
+
+    const nextOffset = chunkDataStart + chunkSize + (chunkSize % 2);
+    if (nextOffset <= offset) return null;
+    offset = nextOffset;
+  }
+
+  if (
+    audioFormat !== 1 ||
+    channels <= 0 ||
+    sampleRate <= 0 ||
+    (bitDepth !== 16 && bitDepth !== 24 && bitDepth !== 32) ||
+    dataStart < 0
+  ) {
+    return null;
+  }
+
+  const copy = buffer.subarray(dataStart, dataStart + dataSize);
+  return {
+    pcm: new Uint8Array(copy),
+    params: { channels, bitDepth, sampleRate },
+  };
+}

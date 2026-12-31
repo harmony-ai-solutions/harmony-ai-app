@@ -121,7 +121,10 @@
   "hud": {
     "exit": "Leave call mode",
     "showTranscript": "Show transcript",
-    "hideTranscript": "Hide transcript"
+    "hideTranscript": "Hide transcript",
+    "muteMic": "Mute microphone",
+    "unmuteMic": "Unmute microphone",
+    "micOpen": "Microphone is open"
   },
   "capability": {
     "camera": "Camera",

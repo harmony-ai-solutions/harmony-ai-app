@@ -9,9 +9,11 @@
  * bottom sheet; the HUD only owns the reveal affordance, so the transcript
  * keeps a single implementation.
  *
- * Mic: the app's existing voice path is reused (`AudioRecorder` +
- * `EntitySessionService.sendUtterance`) — this component only renders the FAB
- * and reports presses; it never records on its own.
+ * Mic: in call mode the microphone is open while the call is active. The FAB
+ * is the mute control (remembered per chat by ChatDetailScreen) and the accent
+ * + open dot indicate that the local microphone is open; `micActive` reflects
+ * the local recorder/stream state, never the partner's recording event. This
+ * component only renders the FAB and reports presses.
  *
  * Camera is **reserved for Phase 10**: it renders `disabled` with the registry
  * copy (never hidden, never a silent no-op).
@@ -61,9 +63,11 @@ export interface CallModeHUDProps {
   /** Toggle the transcript bottom sheet. */
   onToggleTranscript: () => void;
   transcriptOpen: boolean;
-  /** Mic state as the chat already knows it (recording in flight). */
+  /** True while the LOCAL call microphone/recorder is open (live). */
   micActive: boolean;
-  /** Press on the mic FAB — the screen starts/stops its existing recorder. */
+  /** True when the user muted the call microphone for this chat. */
+  micMuted?: boolean;
+  /** Press on the mic FAB — toggles the call microphone mute. */
   onToggleMic: () => void;
   /** Disable the mic while the session is not connected. */
   micDisabled?: boolean;
@@ -77,6 +81,7 @@ export const CallModeHUD: React.FC<CallModeHUDProps> = ({
   onToggleTranscript,
   transcriptOpen,
   micActive,
+  micMuted = false,
   onToggleMic,
   micDisabled = false,
   style,
@@ -123,6 +128,7 @@ export const CallModeHUD: React.FC<CallModeHUDProps> = ({
   if (!theme) return null;
 
   const accent = theme.colors.accent.primary;
+  const micOpen = micActive && !micMuted;
 
   return (
     <View
@@ -215,20 +221,32 @@ export const CallModeHUD: React.FC<CallModeHUDProps> = ({
         pointerEvents="box-none"
         testID={`${testID}-bottom-cluster`}
       >
-        <ThemedFab
-          icon={micActive ? 'microphone-off' : 'microphone'}
-          onPress={() => {
-            if (micDisabled) return;
-            hapticLightPress();
-            onToggleMic();
-          }}
-          disabled={micDisabled}
-          style={{
-            ...styles.micFab,
-            backgroundColor: micActive ? accent : undefined,
-          }}
-          testID={`${testID}-mic`}
-        />
+        <View style={styles.micWrap}>
+          <ThemedFab
+            icon={micOpen ? 'microphone' : 'microphone-off'}
+            onPress={() => {
+              if (micDisabled) return;
+              hapticLightPress();
+              onToggleMic();
+            }}
+            disabled={micDisabled}
+            accessibilityLabel={micMuted ? t('hud.unmuteMic') : t('hud.muteMic')}
+            accessibilityState={{ disabled: micDisabled, selected: micOpen }}
+            style={{
+              ...styles.micFab,
+              backgroundColor: micOpen ? accent : undefined,
+            }}
+            testID={`${testID}-mic`}
+          />
+          {micOpen ? (
+            <View
+              testID={`${testID}-mic-open-indicator`}
+              accessibilityLabel={t('hud.micOpen')}
+              style={[styles.micOpenDot, { backgroundColor: accent }]}
+              pointerEvents="none"
+            />
+          ) : null}
+        </View>
 
         <TouchableOpacity
           onPress={() => {
@@ -310,11 +328,26 @@ const styles = StyleSheet.create({
     // Matches `callTranscriptSheet` height in ChatDetailScreen.
     bottom: '52%',
   },
+  micWrap: {
+    position: 'relative',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   micFab: {
     position: 'relative',
     bottom: 0,
     right: 0,
     alignSelf: 'center',
+  },
+  micOpenDot: {
+    position: 'absolute',
+    top: 4,
+    right: 4,
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    borderWidth: 1.5,
+    borderColor: '#ffffff',
   },
   transcriptHandle: {
     flexDirection: 'row',

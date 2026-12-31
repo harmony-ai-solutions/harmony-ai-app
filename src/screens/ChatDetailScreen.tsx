@@ -46,6 +46,7 @@ import type { ChatInputBarHandle } from '../components/chat/ChatInputBar';
 import { AvatarStageWebView } from '../components/avatar/AvatarStageWebView';
 import { CallModeHUD } from '../components/avatar/CallModeHUD';
 import { ModePill } from '../components/avatar/ModePill';
+import { LocalVadModelPrompt } from '../components/config/LocalVadModelPrompt';
 import { avatarStageActions, useAvatarStageStore } from '../store/avatarStageStore';
 import { appearanceCountOf } from '../store/avatarStageUtils';
 import { getEntityAvatarState } from '../services/avatar/avatarService';
@@ -78,7 +79,28 @@ import EntityEmojiActionService from '../services/EntityEmojiActionService';
 import { useEntitySession } from '../contexts/EntitySessionContext';
 import EntitySessionService, { InteractionSession, PendingMessage, isIngestionSessionError } from '../services/EntitySessionService'; // Still needed for event listeners
 import AudioPlayer from '../services/AudioPlayer';
+import AudioRecorder from '../services/AudioRecorder';
+import { startAudioStream } from '../services/streaming/streamingService';
 import { CallModeAutoPlayer } from '../services/callModeAutoPlay';
+import { CallModeOpenMic, type CallPhrase } from '../services/callModeOpenMic';
+import { loadDevCallMicFeed } from '../services/devCallMicFeed';
+import { ensureCallMicPermission } from '../services/callModeMicPermission';
+import { resolveEntityVadProvider } from '../services/voiceInput/entityVadProvider';
+import {
+  downloadLocalVadModel,
+  getLocalVadModelState,
+  isLocalVadModelUnavailable,
+  refreshLocalVadModelStatus,
+  setLocalVadPromptChoice,
+  subscribeLocalVadModel,
+  type LocalVadModelState,
+} from '../services/vad/localVadModelService';
+import {
+  getCallMicMuted,
+  getCallMicMutedSync,
+  hasCallMicMutedSync,
+  setCallMicMuted as persistCallMicMuted,
+} from '../services/callModeMicPrefs';
 import { fetchMessageAudioBase64, loadMessageAudioForPlayback } from '../services/messageAudioPlayback';
 import { enterCallModeReplyMode, leaveCallModeReplyMode } from '../services/callModeReplyMode';
 import { createPlaybackSignalReporter } from '../services/playbackSignals';
@@ -629,6 +651,33 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
   const callModeAutoPlayArmedRef = useRef(false);
   const chatInputBarRef = useRef<ChatInputBarHandle>(null);
   const avatarEntityId = chatEntityId ?? '';
+
+  // Call-mode open microphone state. `callMicActive` is the LOCAL recorder/
+  // stream state (drives the HUD indicator); `callMicMuted` is remembered per
+  // chat. The controller and its effects live further below once
+  // `connectionState` is known.
+  const callMicPrefKey = participantKey || routeParticipantKey || '';
+  const [callMicMuted, setCallMicMutedState] = useState<boolean>(() =>
+    getCallMicMutedSync(callMicPrefKey),
+  );
+  const [callMicMutedLoaded, setCallMicMutedLoaded] = useState<boolean>(() =>
+    hasCallMicMutedSync(callMicPrefKey),
+  );
+  const [callMicActive, setCallMicActive] = useState(false);
+  // Local-VAD model gate for the entity's STT slot. `resolving` waits for the
+  // entity provider read (and, when local, the fresh model status) before the
+  // stream may open; `other` starts with no gate exactly as before.
+  const [callVadProvider, setCallVadProvider] = useState<'resolving' | 'local' | 'other'>('resolving');
+  const [localVadModelState, setLocalVadModelState] = useState<LocalVadModelState>(() =>
+    getLocalVadModelState(),
+  );
+  const [callVadPromptDismissed, setCallVadPromptDismissed] = useState(false);
+  const [appInForeground, setAppInForeground] = useState<boolean>(() => {
+    const state = String((AppLifecycle as any)?.currentState ?? 'active');
+    return state === 'active' || state === 'foreground';
+  });
+  const callMicControllerRef = useRef<CallModeOpenMic | null>(null);
+  const callMicGenerationRef = useRef(0);
   // Phase 8-3/8-6 inline reveal note: present only when the last
   // APPEARANCE_UPDATE carried a note; an update without one leaves it null.
   const revealNote = useAvatarStageStore(state =>
@@ -898,6 +947,19 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
       player?.setEnabled(true);
     }
   }, [avatarMode]);
+
+  // Tell the session service when this chat is in call mode: its engine
+  // recording indicator must not be forwarded as the stage's thinking channel
+  // while the open microphone is listening.
+  useEffect(() => {
+    const active = avatarMode === 'fullscreen';
+    if (!avatarEntityId) return undefined;
+    (EntitySessionService as any).setCallModeActive?.(avatarEntityId, active);
+    if (active) setIsRecording(false);
+    return () => {
+      (EntitySessionService as any).setCallModeActive?.(avatarEntityId, false);
+    };
+  }, [avatarMode, avatarEntityId]);
 
   // Queue only NEW partner audible messages that arrive while call mode is open.
   // On entering call mode (or while the initial window is still loading) the
@@ -1551,6 +1613,19 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
     // facts; rearmSessionIfNeeded stays unchanged (its HIGH-impact identity guard).
   }, [rearmSessionIfNeeded, loadMessagesAndTimestamp]);
 
+  // App foreground/background state for the call-mode open microphone: the
+  // stream stops on a real background and resumes on foreground when call mode
+  // is still open and not muted.
+  useEffect(() => {
+    const subscription = AppLifecycle.addEventListener('change', nextState => {
+      const state = String(nextState);
+      setAppInForeground(state === 'active' || state === 'foreground');
+    });
+    return () => {
+      subscription?.remove?.();
+    };
+  }, []);
+
   // Listen for new messages and typing indicator
   useEffect(() => {
     const handleNewMessage = (receivedInteractionId: string) => {
@@ -1595,6 +1670,10 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
         receivedInteractionId === currentInteractionIdRef.current &&
         (senderId !== ownEntityId || senderId === '')
       ) {
+        // Call mode: the engine's recording indicator is the partner's
+        // generation state, not the open microphone — never show it as
+        // thinking in the call view.
+        if (callModeActiveRef.current) return;
         setIsRecording(isRecordingActive);
         if (isRecordingActive) setIsTyping(false);
       }
@@ -2364,6 +2443,89 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
       t,
     ],
   );
+
+  /**
+   * One detected call-mode phrase → the chat's own voice-message path
+   * (audio + transcription as an UTTERANCE_COMBINED). The streaming transcript
+   * is already known, so the voice-note's second STT round-trip is skipped.
+   */
+  const sendCallPhrase = useCallback(
+    async (phrase: CallPhrase) => {
+      const interactionId = currentInteractionIdRef.current;
+      if (!interactionId || !isSessionActive(interactionId)) {
+        log.warn('Dropping call-mode phrase: session not active');
+        return;
+      }
+      if (isDisabled) {
+        log.warn('Dropping call-mode phrase: AI is disabled');
+        return;
+      }
+
+      if (chatEntityId) avatarStageActions.clearEntityRevealNote(chatEntityId);
+
+      let sendText = phrase.text;
+      let additionalEffects: any = null;
+      const resolved = await EntityEmojiActionService.resolveMessageActions(
+        ownEntityId,
+        sendText,
+      );
+      if (resolved.hasActions) {
+        sendText = resolved.substitutedText;
+        additionalEffects = resolved.effects;
+      }
+
+      const service = EntitySessionService as any;
+      if (typeof service.sendAudioMessageWithTranscription === 'function') {
+        await service.sendAudioMessageWithTranscription(
+          interactionId,
+          phrase.audioBase64,
+          phrase.mimeType,
+          phrase.durationSeconds,
+          sendText,
+          additionalEffects,
+        );
+      } else {
+        // Test/mocked-service fallback: the same UTTERANCE_COMBINED shape the
+        // voice-note confirmation path broadcasts.
+        const session = service.getInteractionSession?.(interactionId);
+        if (!session || typeof service.sendCombinedMessage !== 'function') {
+          throw new Error('Voice message send path unavailable');
+        }
+        const utterance: any = {
+          message_id: `pending-${uuidv7()}`,
+          entity_id: session.ownEntityId,
+          content: sendText,
+          type: 'UTTERANCE_COMBINED',
+          audio: phrase.audioBase64,
+          audio_type: phrase.mimeType,
+          audio_duration: phrase.durationSeconds,
+        };
+        if (additionalEffects) utterance.additional_effects = additionalEffects;
+        await service.sendCombinedMessage(interactionId, utterance);
+      }
+
+      log.info(`Call-mode phrase sent for interaction ${interactionId}`);
+      if (participantKey) {
+        const updatedMessages = await getRecentConversationMessages(
+          ownEntityId,
+          participantKey,
+          MESSAGES_PAGE_SIZE,
+        );
+        pendingOwnMessageScroll.current = true;
+        setMessages(updatedMessages);
+      }
+    },
+    [
+      currentInteractionIdRef,
+      isSessionActive,
+      isDisabled,
+      chatEntityId,
+      ownEntityId,
+      participantKey,
+    ],
+  );
+  const sendCallPhraseRef = useRef(sendCallPhrase);
+  sendCallPhraseRef.current = sendCallPhrase;
 
   const handleSendImages = useCallback(
     async (images: PickedImage[], caption?: string) => {
@@ -3541,6 +3703,207 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
     locked: isLocked,
   });
 
+  // ── Call-mode open microphone ─────────────────────────────────────────────
+  // Per-chat mute preference load (remembered across calls).
+  useEffect(() => {
+    let cancelled = false;
+    if (!callMicPrefKey) {
+      setCallMicMutedState(false);
+      setCallMicMutedLoaded(true);
+      return undefined;
+    }
+    if (hasCallMicMutedSync(callMicPrefKey)) {
+      setCallMicMutedState(getCallMicMutedSync(callMicPrefKey));
+      setCallMicMutedLoaded(true);
+      return undefined;
+    }
+    setCallMicMutedLoaded(false);
+    void getCallMicMuted(callMicPrefKey).then(value => {
+      if (cancelled) return;
+      setCallMicMutedState(value);
+      setCallMicMutedLoaded(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [callMicPrefKey]);
+
+  const stopCallMic = useCallback(async () => {
+    const controller = callMicControllerRef.current;
+    callMicControllerRef.current = null;
+    if (screenMountedRef.current) setCallMicActive(false);
+    if (!controller) return;
+    try {
+      await controller.stop();
+    } catch (error) {
+      log.warn('Call-mode open microphone stop failed:', error);
+    }
+  }, []);
+
+  const handleToggleCallMic = useCallback(() => {
+    const next = !callMicMuted;
+    setCallMicMutedState(next);
+    if (callMicPrefKey) {
+      void persistCallMicMuted(callMicPrefKey, next);
+    }
+  }, [callMicMuted, callMicPrefKey]);
+
+  // Subscribe to the local speech model status while call mode is open and
+  // resolve the entity's STT VAD slot. The entity's STT link is the same
+  // source the speech config screens use (`stt_config_id` -> `vad_provider`).
+  useEffect(() => {
+    if (avatarMode !== 'fullscreen') return undefined;
+    setLocalVadModelState(getLocalVadModelState());
+    return subscribeLocalVadModel(next => setLocalVadModelState(next));
+  }, [avatarMode]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setCallVadPromptDismissed(false);
+    if (avatarMode !== 'fullscreen' || !avatarEntityId) {
+      setCallVadProvider('resolving');
+      return undefined;
+    }
+    setCallVadProvider('resolving');
+    void (async () => {
+      const provider = await resolveEntityVadProvider(avatarEntityId);
+      if (cancelled) return;
+      if (provider !== 'local') {
+        setCallVadProvider('other');
+        return;
+      }
+      // Local VAD: read a fresh model status before letting the stream open.
+      // Older engines answer 404 -> `unknown`, which falls through to the
+      // engine like the speech test panel.
+      const refreshed = await refreshLocalVadModelStatus();
+      if (cancelled) return;
+      setLocalVadModelState(refreshed);
+      setCallVadProvider('local');
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [avatarMode, avatarEntityId]);
+
+  const callVadModelBlocked =
+    avatarMode === 'fullscreen' &&
+    callVadProvider === 'local' &&
+    isLocalVadModelUnavailable(localVadModelState);
+  const callVadPromptVisible = callVadModelBlocked && !callVadPromptDismissed;
+
+  const handleCallVadDownload = useCallback(() => {
+    setCallVadPromptDismissed(false);
+    void setLocalVadPromptChoice('accepted');
+    void downloadLocalVadModel();
+  }, []);
+
+  const handleCallVadRetry = useCallback(() => {
+    setCallVadPromptDismissed(false);
+    void downloadLocalVadModel();
+  }, []);
+
+  const handleCallVadDismiss = useCallback(() => {
+    setCallVadPromptDismissed(true);
+    void setLocalVadPromptChoice('dismissed');
+  }, []);
+
+  const desiredCallMicOpen =
+    avatarMode === 'fullscreen' &&
+    callMicMutedLoaded &&
+    !callMicMuted &&
+    appInForeground &&
+    !isDisabled &&
+    !isLocked &&
+    connectionState === 'connected' &&
+    !!avatarEntityId;
+  const callMicCanStart =
+    desiredCallMicOpen &&
+    callVadProvider !== 'resolving' &&
+    !callVadModelBlocked;
+
+  useEffect(() => {
+    const token = ++callMicGenerationRef.current;
+    if (!callMicCanStart) {
+      void stopCallMic();
+      return undefined;
+    }
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        const granted = await ensureCallMicPermission({
+          title: tRef.current('callMicPermissionTitle'),
+          message: tRef.current('callMicPermissionMessage'),
+          buttonPositive: tRef.current('callMicPermissionAllow'),
+        });
+        if (cancelled || token !== callMicGenerationRef.current) return;
+        if (!granted) {
+          log.debug('Call-mode microphone permission not granted');
+          return;
+        }
+
+        const devFeed = await loadDevCallMicFeed().catch(error => {
+          log.warn('Dev call microphone feed unavailable:', error);
+          return null;
+        });
+        if (cancelled || token !== callMicGenerationRef.current) return;
+
+        if (callMicControllerRef.current) return;
+
+        const controller = new CallModeOpenMic({
+          entityId: avatarEntityId,
+          startStream: startAudioStream,
+          subscribeLivePcm: onChunk => AudioRecorder.subscribeLivePcm(onChunk),
+          startRecorder: () => AudioRecorder.startRecording(),
+          stopRecorder: async () => {
+            await AudioRecorder.stopRecording();
+          },
+          devFeed,
+          sendPhrase: phrase => sendCallPhraseRef.current(phrase),
+          dispatchStageEvent: event => {
+            if (avatarEntityId) {
+              avatarStageActions.dispatchStageEvent(avatarEntityId, event);
+            }
+          },
+          onStateChange: state => {
+            if (!cancelled && token === callMicGenerationRef.current) {
+              setCallMicActive(state === 'live');
+            }
+          },
+          onShortPhraseDropped: (durationMs, transcript) => {
+            log.info(
+              `Dropped short call-mode phrase (${Math.round(durationMs)} ms): "${transcript.text}"`,
+            );
+          },
+          onError: (error, phase) => {
+            log.warn(`Call-mode open microphone error (${phase}):`, error);
+          },
+        });
+        callMicControllerRef.current = controller;
+        await controller.start();
+
+        if (cancelled || token !== callMicGenerationRef.current) {
+          if (callMicControllerRef.current === controller) {
+            callMicControllerRef.current = null;
+          }
+          await controller.stop();
+          if (!cancelled) setCallMicActive(false);
+        }
+      } catch (error) {
+        if (!cancelled && token === callMicGenerationRef.current) {
+          setCallMicActive(false);
+          log.warn('Call-mode open microphone failed to start:', error);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      callMicGenerationRef.current++;
+      void stopCallMic();
+    };
+  }, [callMicCanStart, avatarEntityId, stopCallMic]);
+
   // Pulsing affordance for the "connecting" state.
   const pulseAnim = useRef(new Animated.Value(1)).current;
   useEffect(() => {
@@ -4478,16 +4841,27 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
           }}
           onToggleTranscript={() => setCallTranscriptOpen(open => !open)}
           transcriptOpen={callTranscriptOpen}
-          micActive={isRecording}
+          micActive={callMicActive}
+          micMuted={callMicMuted}
           micDisabled={isDisabled || isLocked || connectionState !== 'connected'}
-          onToggleMic={() => {
-            // Reuse the composer's existing voice path — the HUD only reports
-            // the press; recording start/stop and the engine utterance are
-            // unchanged.
-            chatInputBarRef.current?.toggleRecording();
-          }}
+          onToggleMic={handleToggleCallMic}
           testID="chat-avatar-call-hud"
         />
+      ) : null}
+
+      {/* Local Silero speech model gate for call-mode open microphone. Shown
+          when the entity's STT VAD slot is `local` and the model is missing,
+          downloading, or failed; the open-mic stream waits until it is ready. */}
+      {avatarMode === 'fullscreen' ? (
+        <View style={styles.callVadPromptWrap} pointerEvents="box-none">
+          <LocalVadModelPrompt
+            visible={callVadPromptVisible}
+            state={localVadModelState}
+            onDownload={handleCallVadDownload}
+            onDismiss={handleCallVadDismiss}
+            onRetry={handleCallVadRetry}
+          />
+        </View>
       ) : null}
 
       {/* ── Mode pill (avatar 3-3 step 5) ──────────────────────────────────
@@ -4840,5 +5214,12 @@ const styles = StyleSheet.create({
     right: 12,
     bottom: 84,
     alignItems: 'flex-end',
+  },
+  callVadPromptWrap: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    top: 96,
+    zIndex: 30,
   },
 });

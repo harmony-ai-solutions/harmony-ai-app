@@ -428,6 +428,13 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
   // Participant keys of conversations currently open on screen — incoming
   // messages for these do NOT bump the unread counter.
   private openConversationKeys: Set<string> = new Set();
+  /**
+   * Partner entities whose chat is currently in call mode (fullscreen). In
+   * call mode an open microphone is listening, not thinking: the engine's
+   * RECORDING_INDICATOR is not forwarded as the stage's thinking channel and
+   * the app-owned thinking wait is not started for the user's phrases.
+   */
+  private callModeEntityIds: Set<string> = new Set();
 
   /**
    * D-35 — OPTIMISTIC in-memory outgoing rows, keyed by interactionId. The
@@ -1233,6 +1240,30 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
     };
 
     await this.connectionManager.sendEvent(session.connectionId, event);
+  }
+
+  /**
+   * Mark a partner entity's chat as being in call mode. Used to keep the
+   * engine's recording indicator (which normally maps to the stage's thinking
+   * accent) out of the stage's thinking channel while the open microphone is
+   * the active input.
+   */
+  setCallModeActive(entityId: string, active: boolean): void {
+    if (!entityId) return;
+    if (active) this.callModeEntityIds.add(entityId);
+    else this.callModeEntityIds.delete(entityId);
+  }
+
+  /** True when the given partner entity (or any participant of a session) is in call mode. */
+  isCallModeActive(entityId?: string): boolean {
+    if (entityId) return this.callModeEntityIds.has(entityId);
+    return this.callModeEntityIds.size > 0;
+  }
+
+  private isSessionInCallMode(session: InteractionSession): boolean {
+    return this.getOtherParticipantIds(session).some(id =>
+      this.callModeEntityIds.has(id),
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -2096,6 +2127,67 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
   }
 
   /**
+   * Send one already-transcribed voice message (audio + text) through the
+   * chat's own voice-note send path: an optimistic combined pending row, then
+   * the same UTTERANCE_COMBINED broadcast handleConfirmAndSendMessage uses.
+   * Call-mode open-microphone phrases arrive via streaming STT, so no second
+   * STT_INPUT_AUDIO round-trip is needed.
+   */
+  async sendAudioMessageWithTranscription(
+    interactionId: string,
+    audioData: string,
+    mimeType: string,
+    duration: number,
+    text: string,
+    additionalEffects?: any | null,
+  ): Promise<void> {
+    const session = this.sessions.get(interactionId);
+    if (!session) {
+      throw new Error(`No active session for interaction ${interactionId}`);
+    }
+    await this.assertNotDisabled(session);
+    const partnerConnectionIds = this.getPartnerConnectionIds(session);
+    if (partnerConnectionIds.length === 0) {
+      throw new Error(`No active partner connections for interaction ${interactionId}`);
+    }
+
+    const messageId = this.generatePendingId();
+    this.addPendingMessage({
+      id: messageId,
+      interactionId: session.interactionId,
+      entity_id: session.ownEntityId,
+      sender_entity_id: session.ownEntityId,
+      content: text,
+      message_type: 'combined',
+      audio_data: audioData,
+      audio_mime_type: mimeType,
+      audio_duration: duration,
+      image_data: null,
+      image_mime_type: null,
+      reply_to_message_id: null,
+      created_at: new Date(),
+    });
+    log.info(
+      `Registered optimistic combined voice message ${messageId} for interaction ${interactionId}`,
+    );
+
+    const utterance: any = {
+      message_id: messageId,
+      entity_id: session.ownEntityId,
+      content: text,
+      type: 'UTTERANCE_COMBINED',
+      audio: audioData,
+      audio_type: mimeType,
+      audio_duration: duration,
+    };
+    if (additionalEffects && additionalEffects.emotionEffects && additionalEffects.emotionEffects.length > 0) {
+      utterance.additional_effects = additionalEffects;
+    }
+
+    await this.sendCombinedMessage(interactionId, utterance);
+  }
+
+  /**
    * Send a combined utterance (e.g., audio+text) to ALL participant sessions
    * (participant-agnostic broadcast; the own user session included, which lets
    * the engine record the user-POV copy). Used by ChatDetailScreen for the
@@ -2344,6 +2436,8 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
   private startLocalThinkingWait(interactionId: string, session: InteractionSession): void {
     const entityIds = this.getOtherParticipantIds(session);
     if (entityIds.length === 0) return;
+    // In call mode the stage is listening / waiting for speech, not thinking.
+    if (this.isSessionInCallMode(session)) return;
     if (!this.hasLiveAvatarStage(entityIds)) return;
     const existing = this.localThinkingWaits.get(interactionId);
     if (existing) clearTimeout(existing.timer);
@@ -2617,18 +2711,33 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
         await this.handleAvatarEngineEvent(entityId, event, connectionId);
         break;
 
-      case 'RECORDING_INDICATOR':
+      case 'RECORDING_INDICATOR': {
         this.emit(
           'recording:indicator',
           interactionId,
           event.payload.entity_id,
           event.payload.is_recording
         );
+        const recordingEntityId =
+          typeof event.payload?.entity_id === 'string' && event.payload.entity_id !== ''
+            ? event.payload.entity_id
+            : entityId;
+        if (
+          this.callModeEntityIds.has(recordingEntityId) ||
+          this.isSessionInCallMode(interactionSession)
+        ) {
+          // Call mode: an open microphone is listening, not thinking. The
+          // indicator is still announced on the event bus for UI state, but it
+          // is not forwarded as the stage's TYPING_INDICATOR / thinking channel.
+          this.endLocalThinkingWait(interactionSession.interactionId, true);
+          break;
+        }
         // 7-4e C2/C3: audio mode's indicator drives the stage's thinking; it is
         // also an engine indicator, so it takes ownership of the flag.
         this.endLocalThinkingWait(interactionSession.interactionId, false);
         await this.handleAvatarEngineEvent(entityId, event, connectionId);
         break;
+      }
 
       case 'SET_REPLY_MODE':
         // The server should never broadcast SET_REPLY_MODE to clients.

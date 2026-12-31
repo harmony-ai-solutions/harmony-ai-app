@@ -12,7 +12,17 @@ import { act, fireEvent, render } from '@testing-library/react-native';
 import { ChatDetailScreen } from '../ChatDetailScreen';
 import EntitySessionService from '../../services/EntitySessionService';
 import AudioPlayer from '../../services/AudioPlayer';
-import { avatarStageActions } from '../../store/avatarStageStore';
+import AudioRecorder from '../../services/AudioRecorder';
+import { startAudioStream } from '../../services/streaming/streamingService';
+import { loadDevCallMicFeed } from '../../services/devCallMicFeed';
+import { resetCallMicPrefsForTests } from '../../services/callModeMicPrefs';
+import {
+  resetLocalVadModelServiceForTests,
+  setLocalVadModelClientForTests,
+  setLocalVadModelPollIntervalForTests,
+} from '../../services/vad/localVadModelService';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { avatarStageActions, resetAvatarStageStore } from '../../store/avatarStageStore';
 import {
   getReplyMode as readStoredReplyMode,
   setReplyMode as writeStoredReplyMode,
@@ -156,6 +166,9 @@ jest.mock('../../services/EntitySessionService', () => {
   svc.reconcilePendingMessages = jest.fn();
   svc.clearPendingMessages = jest.fn();
   svc.patchPendingMessage = jest.fn();
+  svc.sendAudioMessageWithTranscription = jest.fn().mockResolvedValue(undefined);
+  svc.sendCombinedMessage = jest.fn().mockResolvedValue(undefined);
+  svc.setCallModeActive = jest.fn();
   return {
     __esModule: true,
     EntitySessionService: svc,
@@ -283,6 +296,36 @@ jest.mock('../../services/EntityEmojiActionService', () => ({
   },
 }));
 
+jest.mock('../../services/streaming/streamingService', () => ({
+  __esModule: true,
+  startAudioStream: jest.fn(async () => ({
+    entityId: 'char-entity',
+    feedAudio: jest.fn(),
+    stop: jest.fn(async () => undefined),
+  })),
+  default: { startAudioStream: jest.fn() },
+}));
+
+jest.mock('../../services/AudioRecorder', () => ({
+  __esModule: true,
+  default: {
+    startRecording: jest.fn(async () => undefined),
+    stopRecording: jest.fn(async () => ({
+      data: '',
+      mimeType: 'audio/wav',
+      duration: 0,
+    })),
+    subscribeLivePcm: jest.fn(() => () => undefined),
+    getRecordingStatus: jest.fn(() => false),
+  },
+}));
+
+jest.mock('../../services/devCallMicFeed', () => ({
+  __esModule: true,
+  loadDevCallMicFeed: jest.fn(async () => null),
+  default: jest.fn(async () => null),
+}));
+
 jest.mock('../../services/ChatPreferencesService', () => ({
   __esModule: true,
   default: {
@@ -324,6 +367,11 @@ jest.mock('../../services/engine/repositories/entities', () => ({
   getAllEntities: jest.fn().mockResolvedValue([]),
   deleteEntity: jest.fn().mockResolvedValue(undefined),
   getEntity: jest.fn().mockResolvedValue(null),
+  getEntityModuleMapping: jest.fn().mockResolvedValue(null),
+}));
+
+jest.mock('../../services/engine/repositories/modules', () => ({
+  getSTTConfig: jest.fn().mockResolvedValue(null),
 }));
 
 jest.mock('../../services/engine/repositories/interactions', () => ({
@@ -392,8 +440,9 @@ jest.mock('../../components/avatar/CallModeHUD', () => {
   const { View, TouchableOpacity } = require('react-native');
   return {
     __esModule: true,
-    CallModeHUD: (props: any) =>
-      React.createElement(
+    CallModeHUD: (props: any) => {
+      (globalThis as any).__callHudProps = props;
+      return React.createElement(
         View,
         { testID: 'call-hud-mock' },
         React.createElement(TouchableOpacity, {
@@ -404,7 +453,12 @@ jest.mock('../../components/avatar/CallModeHUD', () => {
           testID: 'call-hud-exit',
           onPress: props.onExit,
         }),
-      ),
+        React.createElement(TouchableOpacity, {
+          testID: 'call-hud-mic',
+          onPress: props.onToggleMic,
+        }),
+      );
+    },
   };
 });
 
@@ -907,6 +961,486 @@ describe('ChatDetailScreen — call mode (instant + auto-play + signals)', () =>
       'done',
       expect.objectContaining({ messageId: 'm3' }),
     );
+    await utils.unmount();
+  });
+});
+
+describe('ChatDetailScreen — call mode open microphone (task 2-1)', () => {
+  let streamOptions: any[] = [];
+  let streamHandles: Array<{
+    entityId: string;
+    feedAudio: jest.Mock;
+    stop: jest.Mock;
+  }> = [];
+  let pcmListeners: Array<(pcm: Uint8Array) => void> = [];
+
+  const mockStartStream = startAudioStream as jest.Mock;
+  const mockGetEntityModuleMapping = require('../../services/engine/repositories/entities')
+    .getEntityModuleMapping as jest.Mock;
+  const mockGetSTTConfig = require('../../services/engine/repositories/modules')
+    .getSTTConfig as jest.Mock;
+  let mockGetVadStatus: jest.Mock;
+  let mockDownloadVad: jest.Mock;
+  const localVadDto = (status: string, extra: Record<string, unknown> = {}) => ({
+    status,
+    version: '6.3',
+    size: 1250932,
+    sha256: '59892301a48e373121ff29ef512598b4e5ff7ebba1a461e05d490fb3c21b354b',
+    ...extra,
+  });
+  const flushTimers = async () => {
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 20));
+    });
+    await flush();
+  };
+  const mockSubscribeLivePcm = (AudioRecorder as any).subscribeLivePcm as jest.Mock;
+  const mockStartRecorder = (AudioRecorder as any).startRecording as jest.Mock;
+  const mockStopRecorder = (AudioRecorder as any).stopRecording as jest.Mock;
+  const mockLoadDevFeed = loadDevCallMicFeed as jest.Mock;
+  const mockSetCallModeActive = (EntitySessionService as any).setCallModeActive as jest.Mock;
+  const mockSendVoice = (EntitySessionService as any).sendAudioMessageWithTranscription as jest.Mock;
+
+  function setStageMode(mode: 'chat-only' | 'fullscreen') {
+    avatarStageActions.setAvatarsOff(false);
+    avatarStageActions.setEntityAvatarState(partnerEntityId, {
+      entity_id: partnerEntityId,
+      available_appearances: [{}],
+      active_appearance: {},
+      current_expression: null,
+      expression_set_ref: {},
+    });
+    avatarStageActions.setMode(partnerEntityId, mode);
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    resetCallMicPrefsForTests();
+    resetAvatarStageStore();
+    mockLifecycleHandlers.length = 0;
+    mockActiveSessions.clear();
+    mockStartSession.mockResolvedValue(undefined);
+    getRecentConversationMessages.mockReset();
+    getRecentConversationMessages.mockResolvedValue([]);
+    (globalThis as any).__callHudProps = {};
+    (EntitySessionService as any).getInteractionSession.mockReturnValue({
+      interactionId: INTERACTION_ID,
+      ownEntityId,
+      participantIds: [ownEntityId, partnerEntityId],
+      replyMode: 'instant',
+      connections: new Map(),
+    });
+    mockSetCallModeActive.mockReset();
+    mockSendVoice.mockReset().mockResolvedValue(undefined);
+
+    (AsyncStorage.getItem as jest.Mock).mockReset();
+    (AsyncStorage.getItem as jest.Mock).mockResolvedValue(null);
+    (AsyncStorage.setItem as jest.Mock).mockReset();
+    (AsyncStorage.setItem as jest.Mock).mockResolvedValue(undefined);
+
+    streamOptions = [];
+    streamHandles = [];
+    pcmListeners = [];
+    mockStartStream.mockReset();
+    mockStartStream.mockImplementation(async (options: any) => {
+      const handle = {
+        entityId: partnerEntityId,
+        feedAudio: jest.fn(),
+        stop: jest.fn(async () => undefined),
+      };
+      streamOptions.push(options);
+      streamHandles.push(handle);
+      return handle;
+    });
+    mockSubscribeLivePcm.mockReset();
+    mockSubscribeLivePcm.mockImplementation((listener: (pcm: Uint8Array) => void) => {
+      pcmListeners.push(listener);
+      return () => undefined;
+    });
+    mockStartRecorder.mockReset();
+    mockStartRecorder.mockResolvedValue(undefined);
+    mockStopRecorder.mockReset();
+    mockStopRecorder.mockResolvedValue({ data: '', mimeType: 'audio/wav', duration: 0 });
+    mockLoadDevFeed.mockReset();
+    mockLoadDevFeed.mockResolvedValue(null);
+
+    resetLocalVadModelServiceForTests();
+    setLocalVadModelPollIntervalForTests(0);
+    mockGetVadStatus = jest.fn().mockResolvedValue(localVadDto('unknown'));
+    mockDownloadVad = jest.fn();
+    setLocalVadModelClientForTests({
+      getVadModelStatus: mockGetVadStatus,
+      downloadVadModel: mockDownloadVad,
+    });
+    mockGetEntityModuleMapping.mockReset();
+    mockGetEntityModuleMapping.mockResolvedValue(null);
+    mockGetSTTConfig.mockReset();
+    mockGetSTTConfig.mockResolvedValue(null);
+  });
+
+  afterEach(() => {
+    resetAvatarStageStore();
+    resetCallMicPrefsForTests();
+    resetLocalVadModelServiceForTests();
+  });
+
+  it('opens the stream with the phone device type while call mode is open and stops it on close', async () => {
+    const utils = await renderScreen();
+    expect(mockStartStream).not.toHaveBeenCalled();
+
+    await act(async () => {
+      setStageMode('fullscreen');
+    });
+    await flush();
+    await flush();
+
+    expect(mockStartStream).toHaveBeenCalledTimes(1);
+    const options = streamOptions[0];
+    expect(options.entityId).toBe(partnerEntityId);
+    expect(options.deviceType).toBe('phone');
+    expect(options.autoVad).toBe(true);
+    expect(options.resultMode).toBe('return');
+    expect(options.format).toEqual({ channels: 1, bitDepth: 16, sampleRate: 16000 });
+    expect(mockSubscribeLivePcm).toHaveBeenCalledTimes(1);
+    expect(mockStartRecorder).toHaveBeenCalledTimes(1);
+    expect(mockSetCallModeActive).toHaveBeenCalledWith(partnerEntityId, true);
+
+    expect((globalThis as any).__callHudProps.micActive).toBe(true);
+    expect((globalThis as any).__callHudProps.micMuted).toBe(false);
+
+    await act(async () => {
+      setStageMode('chat-only');
+    });
+    await flush();
+
+    expect(streamHandles[0].stop).toHaveBeenCalledTimes(1);
+    expect(mockStopRecorder).toHaveBeenCalledTimes(1);
+    expect(mockSetCallModeActive).toHaveBeenCalledWith(partnerEntityId, false);
+    await utils.unmount();
+  });
+
+  it('forwards listening and speech transitions to the avatar stage while open', async () => {
+    const dispatched: any[] = [];
+    avatarStageActions.registerStageHandle(partnerEntityId, {
+      dispatched,
+      dispatch: (event: any) => dispatched.push(event),
+      snapshot: () => ({}) as any,
+      destroy: () => undefined,
+    } as any);
+
+    const utils = await renderScreen();
+    await act(async () => {
+      setStageMode('fullscreen');
+    });
+    await flush();
+    await flush();
+
+    expect(dispatched.map(e => e.type)).toEqual(['STT_START_LISTEN']);
+    const options = streamOptions[0];
+    await act(async () => {
+      options.onVoiceActivity?.(true, 1000);
+      options.onVoiceActivity?.(false, 1600);
+    });
+    expect(dispatched.map(e => e.type)).toEqual([
+      'STT_START_LISTEN',
+      'STT_SPEECH_STARTED',
+      'STT_SPEECH_STOPPED',
+    ]);
+
+    await act(async () => {
+      setStageMode('chat-only');
+    });
+    await flush();
+    expect(dispatched.map(e => e.type).slice(-1)).toEqual(['STT_STOP_LISTEN']);
+    await utils.unmount();
+  });
+
+  it('sends a detected phrase once through the chat voice path and drops a shorter one', async () => {
+    const utils = await renderScreen();
+    await act(async () => {
+      setStageMode('fullscreen');
+    });
+    await flush();
+    await flush();
+
+    const options = streamOptions[0];
+    await act(async () => {
+      pcmListeners[0](new Uint8Array(16000).fill(1));
+      options.onVoiceActivity?.(true, 1000);
+      options.onVoiceActivity?.(false, 1600);
+      options.onTranscript?.({ text: 'hello open mic', messageId: 'call-1' });
+    });
+    await flush();
+
+    expect(mockSendVoice).toHaveBeenCalledTimes(1);
+    const args = mockSendVoice.mock.calls[0];
+    expect(args[0]).toBe(INTERACTION_ID);
+    expect(String(args[1])).toMatch(/^UklGR/); // RIFF WAV base64
+    expect(args[2]).toBe('audio/wav');
+    expect(typeof args[3]).toBe('number');
+    expect(args[4]).toBe('hello open mic');
+
+    // Duplicate transcript message id is ignored.
+    await act(async () => {
+      options.onTranscript?.({ text: 'hello open mic', messageId: 'call-1' });
+    });
+    await flush();
+    expect(mockSendVoice).toHaveBeenCalledTimes(1);
+
+    // A 100 ms phrase is dropped and counted (not sent).
+    await act(async () => {
+      options.onVoiceActivity?.(true, 2000);
+      options.onVoiceActivity?.(false, 2100);
+      options.onTranscript?.({ text: 'noise', messageId: 'call-2' });
+    });
+    await flush();
+    expect(mockSendVoice).toHaveBeenCalledTimes(1);
+    await utils.unmount();
+  });
+
+  it('mutes and unmutes from the HUD, stopping/restarting the stream and remembering the choice', async () => {
+    const utils = await renderScreen();
+    await act(async () => {
+      setStageMode('fullscreen');
+    });
+    await flush();
+    await flush();
+
+    expect((globalThis as any).__callHudProps.micActive).toBe(true);
+    await act(async () => {
+      fireEvent.press(utils.getByTestId('call-hud-mic'));
+    });
+    await flush();
+
+    expect(streamHandles[0].stop).toHaveBeenCalledTimes(1);
+    expect(mockStopRecorder).toHaveBeenCalledTimes(1);
+    expect(AsyncStorage.setItem).toHaveBeenCalledWith(
+      '@soulbits_chat_call_mic_muted_pk',
+      '1',
+    );
+    expect((globalThis as any).__callHudProps.micMuted).toBe(true);
+    expect((globalThis as any).__callHudProps.micActive).toBe(false);
+
+    await act(async () => {
+      fireEvent.press(utils.getByTestId('call-hud-mic'));
+    });
+    await flush();
+    await flush();
+
+    expect(streamOptions).toHaveLength(2);
+    expect(AsyncStorage.setItem).toHaveBeenLastCalledWith(
+      '@soulbits_chat_call_mic_muted_pk',
+      '0',
+    );
+    expect((globalThis as any).__callHudProps.micMuted).toBe(false);
+    expect((globalThis as any).__callHudProps.micActive).toBe(true);
+    await utils.unmount();
+  });
+
+  it('remembers a muted chat on entering call mode and does not open the stream', async () => {
+    (AsyncStorage.getItem as jest.Mock).mockResolvedValueOnce('1');
+    const utils = await renderScreen();
+    await act(async () => {
+      setStageMode('fullscreen');
+    });
+    await flush();
+    await flush();
+
+    expect(mockStartStream).not.toHaveBeenCalled();
+    expect(mockStartRecorder).not.toHaveBeenCalled();
+    expect((globalThis as any).__callHudProps.micMuted).toBe(true);
+    expect((globalThis as any).__callHudProps.micActive).toBe(false);
+    await utils.unmount();
+  });
+
+  it('stops on app background and restarts on foreground while call mode stays open', async () => {
+    const utils = await renderScreen();
+    await act(async () => {
+      setStageMode('fullscreen');
+    });
+    await flush();
+    await flush();
+    expect(mockStartStream).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      mockLifecycleHandlers.forEach(handler => handler('background'));
+    });
+    await flush();
+
+    expect(streamHandles[0].stop).toHaveBeenCalledTimes(1);
+    expect(mockStopRecorder).toHaveBeenCalledTimes(1);
+    expect((globalThis as any).__callHudProps.micActive).toBe(false);
+
+    await act(async () => {
+      mockLifecycleHandlers.forEach(handler => handler('active'));
+    });
+    await flush();
+    await flush();
+
+    expect(mockStartStream).toHaveBeenCalledTimes(2);
+    expect((globalThis as any).__callHudProps.micActive).toBe(true);
+    await utils.unmount();
+  });
+
+  it('does not forward the partner recording indicator as thinking and keeps the HUD bound to local state', async () => {
+    const utils = await renderScreen();
+    await act(async () => {
+      setStageMode('fullscreen');
+    });
+    await flush();
+    await flush();
+
+    expect((globalThis as any).__callHudProps.micActive).toBe(true);
+    await act(async () => {
+      EntitySessionService.emit('recording:indicator', INTERACTION_ID, partnerEntityId, true);
+    });
+    await flush();
+    expect(utils.queryByTestId('typing-indicator-mock')).toBeNull();
+    expect((globalThis as any).__callHudProps.micActive).toBe(true);
+
+    // Mute the local mic: the partner recording event still cannot flip the indicator.
+    await act(async () => {
+      fireEvent.press(utils.getByTestId('call-hud-mic'));
+    });
+    await flush();
+    expect((globalThis as any).__callHudProps.micActive).toBe(false);
+    await act(async () => {
+      EntitySessionService.emit('recording:indicator', INTERACTION_ID, partnerEntityId, true);
+    });
+    await flush();
+    expect(utils.queryByTestId('typing-indicator-mock')).toBeNull();
+    expect((globalThis as any).__callHudProps.micActive).toBe(false);
+    await utils.unmount();
+  });
+
+  it('local VAD slot with the model absent shows the prompt and opens no stream', async () => {
+    mockGetEntityModuleMapping.mockResolvedValue({
+      entity_id: partnerEntityId,
+      stt_config_id: 'stt-local',
+    });
+    mockGetSTTConfig.mockResolvedValue({
+      id: 'stt-local',
+      transcription_provider: 'soulbitscloud',
+      vad_provider: 'local',
+    });
+    mockGetVadStatus.mockResolvedValue(localVadDto('absent'));
+
+    const utils = await renderScreen();
+    await act(async () => {
+      setStageMode('fullscreen');
+    });
+    await flush();
+    await flush();
+
+    expect(utils.getByTestId('local-vad-model-prompt')).toBeTruthy();
+    expect(utils.getByTestId('local-vad-model-prompt-download')).toBeTruthy();
+    expect(mockStartStream).not.toHaveBeenCalled();
+    expect(mockStartRecorder).not.toHaveBeenCalled();
+    expect((globalThis as any).__callHudProps.micActive).toBe(false);
+    await utils.unmount();
+  });
+
+  it('local VAD slot starts the stream exactly once when the model becomes ready', async () => {
+    let ready = false;
+    mockGetEntityModuleMapping.mockResolvedValue({
+      entity_id: partnerEntityId,
+      stt_config_id: 'stt-local',
+    });
+    mockGetSTTConfig.mockResolvedValue({
+      id: 'stt-local',
+      transcription_provider: 'soulbitscloud',
+      vad_provider: 'local',
+    });
+    mockGetVadStatus.mockImplementation(() =>
+      Promise.resolve(localVadDto(ready ? 'ready' : 'absent')),
+    );
+    mockDownloadVad.mockImplementation(() => {
+      ready = true;
+      return Promise.resolve(localVadDto('ready'));
+    });
+
+    const utils = await renderScreen();
+    await act(async () => {
+      setStageMode('fullscreen');
+    });
+    await flush();
+    await flush();
+
+    expect(utils.getByTestId('local-vad-model-prompt')).toBeTruthy();
+    expect(mockStartStream).not.toHaveBeenCalled();
+
+    await act(async () => {
+      fireEvent.press(utils.getByTestId('local-vad-model-prompt-download'));
+    });
+    await flushTimers();
+    await flush();
+    await flush();
+
+    expect(utils.queryByTestId('local-vad-model-prompt')).toBeNull();
+    expect(mockStartStream).toHaveBeenCalledTimes(1);
+    expect(mockStartRecorder).toHaveBeenCalledTimes(1);
+    expect((globalThis as any).__callHudProps.micActive).toBe(true);
+    await utils.unmount();
+  });
+
+  it('another VAD provider has no local model gate and starts at once', async () => {
+    mockGetEntityModuleMapping.mockResolvedValue({
+      entity_id: partnerEntityId,
+      stt_config_id: 'stt-cloud',
+    });
+    mockGetSTTConfig.mockResolvedValue({
+      id: 'stt-cloud',
+      transcription_provider: 'soulbitscloud',
+      vad_provider: 'soulbitscloud',
+    });
+    mockGetVadStatus.mockResolvedValue(localVadDto('absent'));
+
+    const utils = await renderScreen();
+    await act(async () => {
+      setStageMode('fullscreen');
+    });
+    await flush();
+    await flush();
+
+    expect(utils.queryByTestId('local-vad-model-prompt')).toBeNull();
+    expect(mockGetVadStatus).not.toHaveBeenCalled();
+    expect(mockStartStream).toHaveBeenCalledTimes(1);
+    expect(mockStartRecorder).toHaveBeenCalledTimes(1);
+    await utils.unmount();
+  });
+
+  it('a failed local model download shows the retry and starts nothing', async () => {
+    mockGetEntityModuleMapping.mockResolvedValue({
+      entity_id: partnerEntityId,
+      stt_config_id: 'stt-local',
+    });
+    mockGetSTTConfig.mockResolvedValue({
+      id: 'stt-local',
+      transcription_provider: 'soulbitscloud',
+      vad_provider: 'local',
+    });
+    mockGetVadStatus.mockResolvedValue(localVadDto('absent'));
+    mockDownloadVad.mockRejectedValueOnce(new Error('network down'));
+
+    const utils = await renderScreen();
+    await act(async () => {
+      setStageMode('fullscreen');
+    });
+    await flush();
+    await flush();
+
+    expect(utils.getByTestId('local-vad-model-prompt')).toBeTruthy();
+    await act(async () => {
+      fireEvent.press(utils.getByTestId('local-vad-model-prompt-download'));
+    });
+    await flushTimers();
+    await flush();
+
+    expect(utils.getByTestId('local-vad-model-prompt-error')).toBeTruthy();
+    expect(utils.getByTestId('local-vad-model-prompt-retry')).toBeTruthy();
+    expect(mockStartStream).not.toHaveBeenCalled();
+    expect(mockStartRecorder).not.toHaveBeenCalled();
+    expect((globalThis as any).__callHudProps.micActive).toBe(false);
     await utils.unmount();
   });
 });

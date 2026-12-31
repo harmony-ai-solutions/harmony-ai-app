@@ -203,6 +203,35 @@ afterEach(() => {
   (EntitySessionService as any).instance = null;
 });
 
+// ── Call mode: recording indicator is not thinking ─────────────────────────
+
+describe('call mode suppresses the recording indicator as thinking', () => {
+  it('does not forward RECORDING_INDICATOR as TYPING_INDICATOR and does not start a thinking wait', async () => {
+    const { svc, session, charConn } = await startStartedSession();
+    const { handle } = registerHandles();
+    const listener = jest.fn();
+    svc.on('recording:indicator', listener);
+
+    svc.setCallModeActive('claire', true);
+    await (svc as any).handleEntityEvent('claire', recordingEvent(true), charConn);
+    await (svc as any).handleEntityEvent('claire', recordingEvent(false), charConn);
+
+    expect(typingValues(handle)).toEqual([]);
+    // The UI event bus still receives the indicator for non-stage consumers.
+    expect(listener).toHaveBeenCalledWith(expect.any(String), 'claire', true);
+    expect(listener).toHaveBeenCalledWith(expect.any(String), 'claire', false);
+
+    // A send in call mode does not arm the app-owned thinking wait.
+    await svc.sendTextMessage(session.interactionId, 'Hi Claire');
+    expect(typingValues(handle)).toEqual([]);
+
+    // Leaving call mode restores the normal mapping.
+    svc.setCallModeActive('claire', false);
+    await (svc as any).handleEntityEvent('claire', recordingEvent(true), charConn);
+    expect(typingValues(handle)).toEqual([true]);
+  });
+});
+
 // ── C2: recording indicator as thinking ─────────────────────────────────────
 
 describe('RECORDING_INDICATOR drives the stage thinking', () => {

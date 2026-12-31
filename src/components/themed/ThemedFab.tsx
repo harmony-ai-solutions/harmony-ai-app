@@ -13,6 +13,8 @@ interface ThemedFabProps {
     iconColor?: string;
     disabled?: boolean;
     testID?: string;
+    accessibilityLabel?: string;
+    accessibilityState?: { disabled?: boolean; selected?: boolean };
 }
 
 /**
@@ -27,6 +29,8 @@ export const ThemedFab: React.FC<ThemedFabProps> = ({
     iconColor = '#ffffff',
     disabled = false,
     testID,
+    accessibilityLabel,
+    accessibilityState,
 }) => {
     const { theme } = useAppTheme();
 
@@ -43,6 +47,9 @@ export const ThemedFab: React.FC<ThemedFabProps> = ({
             disabled={disabled}
             activeOpacity={0.8}
             testID={testID}
+            accessibilityRole="button"
+            accessibilityLabel={accessibilityLabel}
+            accessibilityState={accessibilityState ?? { disabled }}
             style={[
                 styles.container,
                 styles.glowShadow,

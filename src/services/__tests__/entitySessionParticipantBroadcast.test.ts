@@ -217,6 +217,51 @@ describe('EntitySessionService — outgoing participant broadcast', () => {
     }
   });
 
+  it('sendAudioMessageWithTranscription registers a combined pending row and broadcasts audio + transcription to every participant', async () => {
+    const { svc, session, userConn, charConn } = await startStartedSession();
+    mockConnectionManager.sendEvent.mockClear();
+    const pendingEvents: any[] = [];
+    svc.on('message:pending', (_iid: string, pending: any[]) => pendingEvents.push(pending));
+
+    await svc.sendAudioMessageWithTranscription(
+      session.interactionId,
+      'UklGRg==',
+      'audio/wav',
+      1.25,
+      'hello from the open mic',
+    );
+
+    const sends = utteranceSends();
+    expect(sends.map(s => s.cid).sort()).toEqual([userConn, charConn].sort());
+    expect(sends).toHaveLength(2);
+    for (const send of sends) {
+      expect(send.event.payload).toMatchObject({
+        entity_id: 'user',
+        content: 'hello from the open mic',
+        type: 'UTTERANCE_COMBINED',
+        audio: 'UklGRg==',
+        audio_type: 'audio/wav',
+        audio_duration: 1.25,
+      });
+    }
+    const idA = sends[0].event.payload.message_id;
+    const idB = sends[1].event.payload.message_id;
+    expect(idA).toBeTruthy();
+    expect(idA).toBe(idB);
+
+    const pending = svc.getPendingMessages(session.interactionId);
+    expect(pending).toHaveLength(1);
+    expect(pending[0]).toMatchObject({
+      id: idA,
+      message_type: 'combined',
+      content: 'hello from the open mic',
+      audio_data: 'UklGRg==',
+      audio_mime_type: 'audio/wav',
+      audio_duration: 1.25,
+    });
+    expect(pendingEvents.length).toBeGreaterThan(0);
+  });
+
   it('still refuses to send when no PARTNER connection is active', async () => {
     const { svc, session } = await startStartedSession({ initCharacter: false });
     mockConnectionManager.sendEvent.mockClear();
