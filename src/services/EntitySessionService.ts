@@ -388,6 +388,14 @@ interface EntitySessionEvents {
 // EntitySessionService — manages InteractionSessions (participant-agnostic)
 // ============================================================================
 
+export interface SetReplyModeOptions {
+  /**
+   * Sent only when supplied. Absent/true keeps the engine's persisted chat
+   * settings update; false asks for a live-presence-only switch.
+   */
+  persist?: boolean;
+}
+
 export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
   private static instance: EntitySessionService;
   private connectionManager: typeof ConnectionManager;
@@ -468,6 +476,12 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
    */
   private relayAckWaiters: Map<string, { session: InteractionSession; payload: any }> = new Map();
   private relayAckWaiterOrder: string[] = [];
+  /**
+   * Engine-provided audio-file paths carried by file-output utterances, keyed
+   * by message id. Binary-output utterances have none. Used by the plugin
+   * protocol's `TTS_PLAYBACK_DONE` at the end of chat playback (bounded).
+   */
+  private messageAudioFiles: Map<string, string> = new Map();
 
   private constructor() {
     super();
@@ -1225,7 +1239,11 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
   // setReplyMode — participant-agnostic broadcast to ALL partner connections
   // ---------------------------------------------------------------------------
 
-  async setReplyMode(interactionId: string, mode: string): Promise<void> {
+  async setReplyMode(
+    interactionId: string,
+    mode: string,
+    options?: SetReplyModeOptions,
+  ): Promise<void> {
     const session = this.sessions.get(interactionId);
     if (!session) {
       log.warn(`No active session for interaction ${interactionId}, cannot set reply mode`);
@@ -1235,14 +1253,19 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
     // this session sends the new mode, not the value it started with.
     session.replyMode = mode;
 
+    const payload: { entity_id: string; reply_mode: string; persist?: boolean } = {
+      entity_id: session.ownEntityId, // The entity whose reply mode is changing
+      reply_mode: mode,
+    };
+    if (options?.persist !== undefined) {
+      payload.persist = options.persist;
+    }
+
     const event = {
       event_id: this.generateEventId(),
       event_type: 'SET_REPLY_MODE',
       status: 'NEW',
-      payload: {
-        entity_id: session.ownEntityId, // The entity whose reply mode is changing
-        reply_mode: mode
-      }
+      payload,
     };
 
     // Send to ALL participant connections (excluding own entity's STT connection)
@@ -1252,6 +1275,70 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
     }
 
     log.info(`Reply mode updated to '${mode}' for interaction ${interactionId} (sent to ${partnerConnectionIds.length} partners)`);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Playback signals — chat playback start/end to the speaker's engine connection
+  // ---------------------------------------------------------------------------
+
+  /** Engine-supplied audio file path for a file-output utterance, if any. */
+  getMessageAudioFile(messageId: string): string | null {
+    return this.messageAudioFiles.get(messageId) ?? null;
+  }
+
+  /**
+   * Tell the engine that a partner utterance's playback started or finished.
+   *
+   * `TTS_PLAYBACK_DONE` is the plugin protocol's end signal; its payload is the
+   * utterance's `audio_file` path (empty string when the engine returned binary
+   * audio, where the engine today has no file to clean and ignores it).
+   * `TTS_PLAYBACK_STARTED` is the app's start signal; the engine-side receiver
+   * is reported as a required engine change (no such event exists yet).
+   *
+   * Sent on the SPEAKER entity's connection (where that entity's TTS module is
+   * initialized), never on the user's own STT connection. Best-effort caller.
+   */
+  async sendPlaybackSignal(
+    interactionId: string,
+    entityId: string,
+    signal: 'started' | 'done',
+    info: { messageId?: string | null; durationSeconds?: number | null } = {},
+  ): Promise<void> {
+    const session = this.sessions.get(interactionId);
+    if (!session) {
+      log.warn(`No active session for interaction ${interactionId}, cannot send playback signal`);
+      return;
+    }
+    const speakerId = entityId || session.participantIds.find(id => id !== session.ownEntityId) || '';
+    const connection = speakerId ? session.connections.get(speakerId) : undefined;
+    const connectionId = connection?.connectionId ?? this.getPartnerConnectionIds(session)[0];
+    if (!connectionId) {
+      log.warn(`No connection for playback signal (${signal}) in interaction ${interactionId}`);
+      return;
+    }
+
+    const messageId = info.messageId ?? null;
+    const audioFile = messageId ? this.messageAudioFiles.get(messageId) ?? '' : '';
+    const eventType = signal === 'started' ? 'TTS_PLAYBACK_STARTED' : 'TTS_PLAYBACK_DONE';
+    const payload =
+      signal === 'done'
+        ? audioFile
+        : {
+            message_id: messageId,
+            entity_id: speakerId,
+            duration_seconds:
+              typeof info.durationSeconds === 'number' ? info.durationSeconds : null,
+          };
+
+    await this.connectionManager.sendEvent(connectionId, {
+      event_id: this.generateEventId(),
+      event_type: eventType,
+      status: 'NEW',
+      payload,
+    });
+    log.info(
+      `Playback signal ${signal} for message ${messageId ?? '?'} sent on ${connectionId}`,
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -3110,6 +3197,18 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
       if (event.status && event.status !== 'NEW') {
         log.debug(`Ignoring non-NEW ENTITY_UTTERANCE (${event.status}) in interaction ${interactionId}`);
         return;
+      }
+
+      const incomingMessageId =
+        typeof event.payload?.message_id === 'string' ? event.payload.message_id : '';
+      const incomingAudioFile =
+        typeof event.payload?.audio_file === 'string' ? event.payload.audio_file : '';
+      if (incomingMessageId && incomingAudioFile) {
+        this.messageAudioFiles.set(incomingMessageId, incomingAudioFile);
+        if (this.messageAudioFiles.size > 200) {
+          const oldest = this.messageAudioFiles.keys().next().value;
+          if (oldest !== undefined) this.messageAudioFiles.delete(oldest);
+        }
       }
 
       // Disabled entities cannot RECEIVE messages either — drop before they

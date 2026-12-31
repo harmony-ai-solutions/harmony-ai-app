@@ -77,6 +77,11 @@ import { DayDivider } from '../components/chat/DayDivider';
 import EntityEmojiActionService from '../services/EntityEmojiActionService';
 import { useEntitySession } from '../contexts/EntitySessionContext';
 import EntitySessionService, { InteractionSession, PendingMessage, isIngestionSessionError } from '../services/EntitySessionService'; // Still needed for event listeners
+import AudioPlayer from '../services/AudioPlayer';
+import { CallModeAutoPlayer } from '../services/callModeAutoPlay';
+import { fetchMessageAudioBase64, loadMessageAudioForPlayback } from '../services/messageAudioPlayback';
+import { enterCallModeReplyMode, leaveCallModeReplyMode } from '../services/callModeReplyMode';
+import { createPlaybackSignalReporter } from '../services/playbackSignals';
 import {
   getConversationMessagesByParticipantKey,
   getRecentConversationMessages,
@@ -616,6 +621,12 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
     [chatEntityId, avatarSnapshot, avatarStoredMode, avatarAvatarsOff],
   );
   const [callTranscriptOpen, setCallTranscriptOpen] = useState(false);
+  const [activePlaybackMessageId, setActivePlaybackMessageId] = useState<string | null>(null);
+  const callModeActiveRef = useRef(false);
+  const callModeRestoreGenRef = useRef(0);
+  const autoPlayerRef = useRef<CallModeAutoPlayer | null>(null);
+  const autoPlaySeenIdsRef = useRef<Set<string>>(new Set());
+  const callModeAutoPlayArmedRef = useRef(false);
   const chatInputBarRef = useRef<ChatInputBarHandle>(null);
   const avatarEntityId = chatEntityId ?? '';
   // Phase 8-3/8-6 inline reveal note: present only when the last
@@ -816,6 +827,144 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
       screenMountedRef.current = false;
     };
   }, []);
+
+  // Call-mode auto-play: a new partner utterance is loaded through the same
+  // speaker-role path a bubble tap uses, one at a time, in arrival order.
+  useEffect(() => {
+    const player = new CallModeAutoPlayer({
+      fetchAudio: async message => {
+        try {
+          return await fetchMessageAudioBase64(message);
+        } catch (error) {
+          log.warn(`Call-mode auto-play audio fetch failed for ${message.id}:`, error);
+          return null;
+        }
+      },
+      isMessageLoaded: messageId => AudioPlayer.isMessageLoaded(messageId),
+      loadAudio: (message, bytes) => loadMessageAudioForPlayback(message, bytes, false),
+      resume: () => AudioPlayer.resume(),
+      stop: () => AudioPlayer.stopSessionAudio(),
+      subscribePlayback: listener => AudioPlayer.subscribePlayback(listener),
+      onActiveMessageChange: messageId => {
+        if (screenMountedRef.current) setActivePlaybackMessageId(messageId);
+      },
+      onError: (error, message) =>
+        log.warn(
+          `Call-mode auto-play failed${message ? ` for ${message.id}` : ''}:`,
+          error,
+        ),
+    });
+    autoPlayerRef.current = player;
+    return () => {
+      autoPlayerRef.current = null;
+      player.dispose();
+    };
+  }, []);
+
+  // Call mode reply-mode switch: entering switches the live session to instant
+  // without writing the stored preference; leaving reads the stored preference
+  // through the repository read and restores the live session (best-effort).
+  useEffect(() => {
+    const entering = avatarMode === 'fullscreen';
+    const wasActive = callModeActiveRef.current;
+    if (entering === wasActive) return;
+    callModeActiveRef.current = entering;
+    const generation = ++callModeRestoreGenRef.current;
+    const interactionId = currentInteractionIdRef.current;
+
+    if (entering) {
+      void enterCallModeReplyMode(interactionId).catch(error =>
+        log.warn('Call-mode enter reply-mode switch failed:', error),
+      );
+    } else {
+      const key = participantKey || routeParticipantKey || '';
+      void leaveCallModeReplyMode(interactionId, key, ownEntityId, {
+        shouldApply: () =>
+          callModeRestoreGenRef.current === generation && !callModeActiveRef.current,
+      }).catch(error => log.warn('Call-mode leave reply-mode restore failed:', error));
+    }
+  }, [avatarMode, participantKey, routeParticipantKey, ownEntityId]);
+
+  // Enable/disable auto-play with call mode; leaving drops the queue and stops
+  // an auto-play track so a tap remains the only playback path outside it.
+  useEffect(() => {
+    const player = autoPlayerRef.current;
+    if (avatarMode !== 'fullscreen') {
+      callModeAutoPlayArmedRef.current = false;
+      autoPlaySeenIdsRef.current = new Set();
+      setActivePlaybackMessageId(null);
+      player?.setEnabled(false);
+    } else {
+      player?.setEnabled(true);
+    }
+  }, [avatarMode]);
+
+  // Queue only NEW partner audible messages that arrive while call mode is open.
+  // On entering call mode (or while the initial window is still loading) the
+  // current rows are marked as history and never replayed. Order is array order.
+  useEffect(() => {
+    if (avatarMode !== 'fullscreen') return;
+    const player = autoPlayerRef.current;
+    if (!player) return;
+
+    if (!callModeAutoPlayArmedRef.current) {
+      if (loading) return;
+      autoPlaySeenIdsRef.current = new Set(messages.map(message => message.id));
+      callModeAutoPlayArmedRef.current = true;
+      return;
+    }
+
+    const seen = autoPlaySeenIdsRef.current;
+    for (const message of messages) {
+      if (seen.has(message.id)) continue;
+      if (message.sender_entity_id === ownEntityId || message.deleted_at) {
+        seen.add(message.id);
+        continue;
+      }
+      if (!indicatesAudio(message)) continue;
+      seen.add(message.id);
+      player.enqueue(message as any);
+    }
+  }, [avatarMode, messages, loading, ownEntityId]);
+
+  // Playback signals to the engine + the active playback message for the
+  // transcript sheet (auto-play and taps both flow through AudioPlayer events).
+  useEffect(() => {
+    if (typeof AudioPlayer.subscribePlayback !== 'function') return;
+    const reporter = createPlaybackSignalReporter({
+      send: (signal, event) => {
+        const interactionId = currentInteractionIdRef.current;
+        const speakerId = event.entityId || chatEntityId || '';
+        if (!interactionId || !speakerId || !event.messageId) return;
+        const service = EntitySessionService as any;
+        if (typeof service.sendPlaybackSignal !== 'function') return;
+        return service.sendPlaybackSignal(interactionId, speakerId, signal, {
+          messageId: event.messageId,
+          durationSeconds: event.durationSeconds,
+        });
+      },
+      onError: error => log.warn('Failed to send playback signal:', error),
+    });
+    const unsubscribe = AudioPlayer.subscribePlayback(event => {
+      reporter.handle(event);
+      if (event.kind !== 'state' || !event.messageId) return;
+      if (event.playing && event.drivesAvatar) {
+        setActivePlaybackMessageId(event.messageId);
+      } else if (
+        !event.playing &&
+        (event.reason === 'ended' ||
+          event.reason === 'stopped' ||
+          event.reason === 'error' ||
+          event.reason === 'paused')
+      ) {
+        setActivePlaybackMessageId(prev => (prev === event.messageId ? null : prev));
+      }
+    });
+    return () => {
+      unsubscribe();
+      reporter.reset();
+    };
+  }, [chatEntityId]);
 
   // HARD GATE — marketplace preview lock (viewable free, chat locked until
   // acquired; own library never locked): once set, this chat is a locked
@@ -1193,6 +1342,13 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
           // message window — a reply generated while backgrounded is already
           // an engine-authored row with no live event to chase.
           setIsTyping(false);
+          if (callModeActiveRef.current) {
+            // A session started/restarted while call mode is open: switch its
+            // live copy to instant without touching the stored preference.
+            void enterCallModeReplyMode(interactionId).catch(error =>
+              log.warn('Call-mode session-start reply-mode switch failed:', error),
+            );
+          }
           void loadMessagesAndTimestamp();
         }
       }
@@ -3337,6 +3493,9 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
           onRetryTranscription={handleRetryTranscription}
           onLongPress={handleLongPressMessage}
           onReact={handleReactToMessage}
+          forceShowTranscription={
+            avatarMode === 'fullscreen' && activePlaybackMessageId === item.id
+          }
           theme={theme!}
         />
       );
@@ -3363,6 +3522,8 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
       handleLongPressMessage,
       handleReactToMessage,
       handleBubbleImagePress,
+      avatarMode,
+      activePlaybackMessageId,
     ],
   );
 
@@ -3980,27 +4141,6 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
         </View>
       ) : null}
 
-      {avatarMode === 'fullscreen' ? (
-        <CallModeHUD
-          characterName={headerName}
-          onExit={() => {
-            setCallTranscriptOpen(false);
-            avatarStageActions.exitFullscreen(avatarEntityId);
-          }}
-          onToggleTranscript={() => setCallTranscriptOpen(open => !open)}
-          transcriptOpen={callTranscriptOpen}
-          micActive={isRecording}
-          micDisabled={isDisabled || isLocked || connectionState !== 'connected'}
-          onToggleMic={() => {
-            // Reuse the composer's existing voice path — the HUD only reports
-            // the press; recording start/stop and the engine utterance are
-            // unchanged.
-            chatInputBarRef.current?.toggleRecording();
-          }}
-          testID="chat-avatar-call-hud"
-        />
-      ) : null}
-
       <View
         style={[
           styles.chatBody,
@@ -4010,6 +4150,31 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
         pointerEvents={avatarMode === 'fullscreen' && !callTranscriptOpen ? 'none' : 'auto'}
         testID="chat-body-surface"
       >
+      {avatarMode === 'fullscreen' && callTranscriptOpen ? (
+        <View style={styles.callTranscriptHeader}>
+          <TouchableOpacity
+            onPress={() => {
+              hapticLightPress();
+              setCallTranscriptOpen(false);
+            }}
+            accessibilityRole="button"
+            accessibilityLabel={t('avatar:hud.hideTranscript')}
+            testID="call-transcript-close"
+            style={[
+              styles.callTranscriptClose,
+              {
+                backgroundColor: theme?.colors.background.surface + 'D9',
+                borderColor: theme?.colors.border.default + '77',
+              },
+            ]}
+          >
+            <Icon name="chevron-down" size={18} color={theme?.colors.text.muted} />
+            <ThemedText size={12} variant="muted">
+              {t('avatar:hud.hideTranscript')}
+            </ThemedText>
+          </TouchableOpacity>
+        </View>
+      ) : null}
       <View
         style={[
           styles.content,
@@ -4301,6 +4466,29 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
         />
       )}
       </View>
+
+      {/* Call-mode HUD renders above the transcript sheet so its own mic and
+          transcript controls stay reachable while the sheet is open. */}
+      {avatarMode === 'fullscreen' ? (
+        <CallModeHUD
+          characterName={headerName}
+          onExit={() => {
+            setCallTranscriptOpen(false);
+            avatarStageActions.exitFullscreen(avatarEntityId);
+          }}
+          onToggleTranscript={() => setCallTranscriptOpen(open => !open)}
+          transcriptOpen={callTranscriptOpen}
+          micActive={isRecording}
+          micDisabled={isDisabled || isLocked || connectionState !== 'connected'}
+          onToggleMic={() => {
+            // Reuse the composer's existing voice path — the HUD only reports
+            // the press; recording start/stop and the engine utterance are
+            // unchanged.
+            chatInputBarRef.current?.toggleRecording();
+          }}
+          testID="chat-avatar-call-hud"
+        />
+      ) : null}
 
       {/* ── Mode pill (avatar 3-3 step 5) ──────────────────────────────────
           Bottom-corner switcher; visibility/enabled come from the shared
@@ -4626,6 +4814,23 @@ const styles = StyleSheet.create({
     borderTopRightRadius: 18,
     overflow: 'hidden',
     backgroundColor: 'rgba(10, 12, 20, 0.92)',
+  },
+  callTranscriptHeader: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingTop: 8,
+    paddingBottom: 6,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: 'rgba(255,255,255,0.08)',
+  },
+  callTranscriptClose: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 999,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
   },
   callTranscriptSheetHidden: {
     transform: [{ translateY: '108%' }],

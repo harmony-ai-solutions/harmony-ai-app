@@ -275,6 +275,94 @@ describe('EntitySessionService — startInteractionSession dedup', () => {
   });
 });
 
+describe('EntitySessionService — playback signals', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockConnectionManager.isConnected.mockReturnValue(true);
+    mockConnectionManager.createConnection.mockResolvedValue(undefined);
+    mockConnectionManager.sendEvent.mockResolvedValue(undefined);
+    resetSingleton();
+  });
+
+  it('sends start and done on the speaker connection (done carries the utterance audio_file)', async () => {
+    const svc = EntitySessionService.getInstance();
+    const session = {
+      interactionId: 'ix-play-1',
+      interaction: null,
+      participantIds: ['char-entity', 'user-entity'],
+      ownEntityId: 'user-entity',
+      connections: new Map([
+        ['char-entity', { connectionId: 'entity-char', status: 'active' as const }],
+        ['user-entity', { connectionId: 'entity-user', status: 'active' as const }],
+      ]),
+      pendingTranscriptions: new Map(),
+      replyMode: 'instant',
+      initRetryCount: 0,
+    };
+    (svc as any).sessions.set(session.interactionId, session);
+    (svc as any).messageAudioFiles.set('msg-1', 'C:\\soulbits-tmp\\tts\\a.wav');
+
+    await svc.sendPlaybackSignal('ix-play-1', 'char-entity', 'started', {
+      messageId: 'msg-1',
+      durationSeconds: 2.5,
+    });
+    expect(mockConnectionManager.sendEvent).toHaveBeenLastCalledWith(
+      'entity-char',
+      expect.objectContaining({
+        event_type: 'TTS_PLAYBACK_STARTED',
+        status: 'NEW',
+        payload: {
+          message_id: 'msg-1',
+          entity_id: 'char-entity',
+          duration_seconds: 2.5,
+        },
+      }),
+    );
+
+    await svc.sendPlaybackSignal('ix-play-1', 'char-entity', 'done', {
+      messageId: 'msg-1',
+    });
+    expect(mockConnectionManager.sendEvent).toHaveBeenLastCalledWith(
+      'entity-char',
+      expect.objectContaining({
+        event_type: 'TTS_PLAYBACK_DONE',
+        status: 'NEW',
+        payload: 'C:\\soulbits-tmp\\tts\\a.wav',
+      }),
+    );
+  });
+
+  it('sends an empty-string done payload for a binary-output utterance (no engine file path)', async () => {
+    const svc = EntitySessionService.getInstance();
+    const session = {
+      interactionId: 'ix-play-2',
+      interaction: null,
+      participantIds: ['char-entity', 'user-entity'],
+      ownEntityId: 'user-entity',
+      connections: new Map([
+        ['char-entity', { connectionId: 'entity-char', status: 'active' as const }],
+        ['user-entity', { connectionId: 'entity-user', status: 'active' as const }],
+      ]),
+      pendingTranscriptions: new Map(),
+      replyMode: 'instant',
+      initRetryCount: 0,
+    };
+    (svc as any).sessions.set(session.interactionId, session);
+
+    await svc.sendPlaybackSignal('ix-play-2', 'char-entity', 'done', {
+      messageId: 'binary-msg',
+    });
+
+    expect(mockConnectionManager.sendEvent).toHaveBeenCalledWith(
+      'entity-char',
+      expect.objectContaining({
+        event_type: 'TTS_PLAYBACK_DONE',
+        payload: '',
+      }),
+    );
+  });
+});
+
 describe('EntitySessionService — setReplyMode live copy', () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -319,5 +407,54 @@ describe('EntitySessionService — setReplyMode live copy', () => {
       call => call[1]?.event_type === 'INIT_ENTITY',
     );
     expect(initCall?.[1]?.payload?.reply_mode).toBe('instant');
+  });
+
+  it('puts persist in the payload only when supplied and keeps the no-options payload byte-for-byte unchanged', async () => {
+    const svc = EntitySessionService.getInstance();
+    const session = {
+      interactionId: 'ix-reply-2',
+      interaction: null,
+      participantIds: ['char-entity', 'user-entity'],
+      ownEntityId: 'user-entity',
+      connections: new Map([
+        ['char-entity', { connectionId: 'entity-char', status: 'active' as const }],
+        ['user-entity', { connectionId: 'entity-user', status: 'active' as const }],
+      ]),
+      pendingTranscriptions: new Map(),
+      replyMode: 'realistic',
+      initRetryCount: 0,
+    };
+    (svc as any).sessions.set(session.interactionId, session);
+
+    await svc.setReplyMode(session.interactionId, 'instant', { persist: false });
+    const liveOnlyPayload = mockConnectionManager.sendEvent.mock.calls[0][1].payload;
+    expect(liveOnlyPayload).toEqual({
+      entity_id: 'user-entity',
+      reply_mode: 'instant',
+      persist: false,
+    });
+    expect(JSON.stringify(liveOnlyPayload)).toBe(
+      '{"entity_id":"user-entity","reply_mode":"instant","persist":false}',
+    );
+
+    mockConnectionManager.sendEvent.mockClear();
+    await svc.setReplyMode(session.interactionId, 'realistic', { persist: true });
+    expect(mockConnectionManager.sendEvent.mock.calls[0][1].payload).toEqual({
+      entity_id: 'user-entity',
+      reply_mode: 'realistic',
+      persist: true,
+    });
+
+    mockConnectionManager.sendEvent.mockClear();
+    await svc.setReplyMode(session.interactionId, 'instant');
+    const defaultPayload = mockConnectionManager.sendEvent.mock.calls[0][1].payload;
+    expect(defaultPayload).toEqual({
+      entity_id: 'user-entity',
+      reply_mode: 'instant',
+    });
+    expect(Object.prototype.hasOwnProperty.call(defaultPayload, 'persist')).toBe(false);
+    expect(JSON.stringify(defaultPayload)).toBe(
+      '{"entity_id":"user-entity","reply_mode":"instant"}',
+    );
   });
 });

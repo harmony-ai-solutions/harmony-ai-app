@@ -10,6 +10,7 @@ import {
   getConversationMessageAudioBase64,
   getConversationMessageImageBase64,
 } from '../../services/engine/repositories/conversation_messages';
+import { loadMessageAudioForPlayback } from '../../services/messageAudioPlayback';
 import { hasPlaybackStarted, isPlaybackPaused, isPlaybackInProgress } from '../../services/playbackState';
 import { Theme } from '../../theme/types';
 import { ConversationMessage } from '../../database/models';
@@ -160,6 +161,12 @@ interface ChatBubbleProps {
   onLongPress?: (message: ConversationMessage) => void;
   /** Called when the user taps a reaction chip below the bubble. */
   onReact?: (messageId: string, emoji: string) => void;
+  /**
+   * Call-mode playback can force the audio transcription open while this
+   * message plays; outside call mode it is omitted and the tap/reveal toggle
+   * behaves unchanged.
+   */
+  forceShowTranscription?: boolean;
   theme: Theme;
 }
 
@@ -224,6 +231,7 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({
   onRetryTranscription,
   onLongPress,
   onReact,
+  forceShowTranscription = false,
   theme,
 }) => {
   const { t } = useTranslation('chatDetail');
@@ -245,6 +253,7 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({
   const [currentPosition, setCurrentPosition] = useState<number>(0);
   const [isLoadingAudio, setIsLoadingAudio] = useState(false);
   const [showTranscription, setShowTranscription] = useState(false);
+  const transcriptionVisible = showTranscription || forceShowTranscription;
   /**
    * Engine parity: image bytes for the inline tile resolve lazily from
    * `GET /api/messages/:id/image` — the timeline payload only carries the mime.
@@ -518,15 +527,8 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({
           // not `message.entity_id` (the POV viewer). `!isOwn` is already
           // sender-based (isPartnerMessage), matching desktop's `!isOut`; the
           // exact entity id keeps another participant's audio off this stage.
-          await AudioPlayer.loadAudioForMessage(
-            message.id,
-            audioBytes,
-            message.audio_mime_type || 'audio/wav',
-            {
-              entityId: message.sender_entity_id,
-              drivesAvatar: !isOwn,
-            },
-          );
+          // Shared with call-mode auto-play so both use the same role.
+          await loadMessageAudioForPlayback(message, audioBytes, isOwn);
           
           // Update duration if we get it
           setTimeout(async () => {
@@ -794,7 +796,7 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({
               {t('transcription')}
             </ThemedText>
             <IconButton
-              icon={showTranscription ? 'chevron-up' : 'chevron-down'}
+              icon={transcriptionVisible ? 'chevron-up' : 'chevron-down'}
               size={16}
               iconColor={theme.colors.text.muted}
               style={styles.transcriptionToggleIcon}
@@ -814,7 +816,7 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({
               />
             ) : (
               <>
-                {(!hasAudioWithTranscription || isPendingSend || showTranscription) && (
+                {(!hasAudioWithTranscription || isPendingSend || transcriptionVisible) && (
                   <View style={styles.textContentContainer}>
                     <ThemedText variant={isOwn ? 'primary' : 'secondary'} style={styles.textContent}>
                       <FormattedRPText

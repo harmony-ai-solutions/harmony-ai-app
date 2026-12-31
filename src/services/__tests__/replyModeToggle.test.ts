@@ -83,4 +83,13 @@ describe('applyReplyModeToggle', () => {
 
     expect(opts.showToast).toHaveBeenCalledWith('Instant replies enabled');
   });
+
+  it('broadcasts the live switch with no persist flag (menu persistence path unchanged)', async () => {
+    const opts = options();
+
+    await expect(applyReplyModeToggle(opts)).resolves.toBe(true);
+
+    expect(mockLiveSet).toHaveBeenCalledTimes(1);
+    expect(mockLiveSet.mock.calls[0]).toEqual(['int-1', 'instant']);
+  });
 });

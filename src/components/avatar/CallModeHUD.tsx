@@ -203,10 +203,17 @@ export const CallModeHUD: React.FC<CallModeHUDProps> = ({
         </View>
       ) : null}
 
-      {/* Bottom cluster: mic FAB (existing voice path) + transcript handle */}
+      {/* Bottom cluster: mic FAB (existing voice path) + transcript handle.
+          When the transcript sheet is open (52% of the screen), lift the
+          cluster above it so the HUD controls stay reachable. */}
       <View
-        style={[styles.bottomCluster, { paddingBottom: insets.bottom + 18 }]}
+        style={[
+          styles.bottomCluster,
+          transcriptOpen && styles.bottomClusterAboveSheet,
+          { paddingBottom: insets.bottom + 18 },
+        ]}
         pointerEvents="box-none"
+        testID={`${testID}-bottom-cluster`}
       >
         <ThemedFab
           icon={micActive ? 'microphone-off' : 'microphone'}
@@ -298,6 +305,10 @@ const styles = StyleSheet.create({
     bottom: 0,
     alignItems: 'center',
     gap: 14,
+  },
+  bottomClusterAboveSheet: {
+    // Matches `callTranscriptSheet` height in ChatDetailScreen.
+    bottom: '52%',
   },
   micFab: {
     position: 'relative',

@@ -512,6 +512,34 @@ describe('ChatBubble — metadata-only media (two-phase loading)', () => {
     expect(utils.queryByTestId('chat-image-meta-image-1')).not.toBeNull();
   });
 
+  it('keeps the transcription hidden by default outside call mode', async () => {
+    const combined: ConversationMessage = {
+      ...audioMessage,
+      id: 'combined-default-1',
+      content: 'Her spoken words',
+      message_type: 'combined',
+    };
+    const utils = await render(
+      <ChatBubble message={combined} isOwn={false} theme={theme} />,
+    );
+    await flush();
+    expect(utils.queryByText('Her spoken words')).toBeNull();
+  });
+
+  it('shows the transcription while call-mode playback forces it', async () => {
+    const combined: ConversationMessage = {
+      ...audioMessage,
+      id: 'combined-forced-1',
+      content: 'Her spoken words',
+      message_type: 'combined',
+    };
+    const utils = await render(
+      <ChatBubble message={combined} isOwn={false} theme={theme} forceShowTranscription />,
+    );
+    await flush();
+    expect(utils.getByText('Her spoken words')).toBeTruthy();
+  });
+
   it('stops retrying the image fetch after a failure (no refetch loop)', async () => {
     (getConversationMessageImageBase64 as jest.Mock).mockRejectedValue(
       new Error('engine unreachable'),
