@@ -568,9 +568,10 @@ export interface ConversationMessage {
   // Message actions (Migration 46)
   reactions_json?: string | null;   // JSON array of emoji reaction strings, e.g. '["❤️","👍"]'
   reply_to_message_id?: string | null; // references the message this one replies to (dormant — UI gated off)
-  // Playback interruption record (contract 1.24.0): always emitted by the
-  // engine, nullable; "cut" or "held" when a reply was interrupted.
-  playback_state?: 'cut' | 'held' | null;
+  // Playback interruption record (contract 1.24.0, "unheard" in 1.25.0):
+  // always emitted by the engine, nullable; "cut", "held" or "unheard" when a
+  // reply was interrupted or never started before the user's next turn.
+  playback_state?: 'cut' | 'held' | 'unheard' | null;
   played_ms?: number | null;
   is_pinned?: boolean;              // true if the message is pinned
 

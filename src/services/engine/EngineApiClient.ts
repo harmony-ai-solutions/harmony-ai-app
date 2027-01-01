@@ -87,8 +87,8 @@ export interface ConversationMessageDto {
   is_edited: boolean;
   edit_of_message_id?: string | null;
   reply_to_message_id?: string | null;
-  /** 1.24.0 playback interruption record: null, "cut" or "held". */
-  playback_state?: 'cut' | 'held' | null;
+  /** 1.24.0 playback interruption record; 1.25.0 adds "unheard". */
+  playback_state?: 'cut' | 'held' | 'unheard' | null;
   /** 1.24.0 playback position in milliseconds when playback_state was recorded. */
   played_ms?: number | null;
   created_at: string;

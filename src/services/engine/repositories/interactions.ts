@@ -18,6 +18,10 @@ import type {
 } from '../EngineApiClient';
 import { mapConversationMessage, mapInteraction } from '../engineApiMappers';
 import { EngineApiError, EngineApiUnsupportedError } from '../EngineApiClient';
+import {
+  filterVisibleConversationMessages,
+  isMessageHiddenFromUser,
+} from '../../messageVisibility';
 
 /** One row of the paginated phone-conversation list (re-homed from the SQLite repo). */
 export interface PhoneConversationPageRow {
@@ -176,6 +180,91 @@ function mapGlobalChatListRow(row: GlobalChatListRowDto): PhoneConversationPageR
   };
 }
 
+const INBOX_HELD_SCAN_PAGE_SIZE = 50;
+const INBOX_HELD_SCAN_MAX_PAGES = 5;
+
+/**
+ * D359: a held reply is invisible to the user, so it must not feed the chat
+ * list preview or unread count. The engine inbox row only says the newest row
+ * is held; when that happens we walk back just far enough to find the newest
+ * visible reply and count any hidden unread held rows in that same window.
+ */
+async function resolveVisibleInboxRow(
+  row: PhoneConversationPageRow,
+  povEntityId: string | undefined,
+): Promise<PhoneConversationPageRow> {
+  const lastMessage = row.lastMessage;
+  const lastHidden =
+    !!lastMessage && isMessageHiddenFromUser(lastMessage, { ownEntityId: povEntityId });
+  const rawUnread = row.unreadCount ?? 0;
+  // Nothing hidden to resolve: ordinary rows stay untouched (no extra reads).
+  if (!lastHidden && rawUnread <= 0) return row;
+
+  const entityId = povEntityId || row.entityId || row.partnerEntityId || '';
+  let lastVisible: ConversationMessage | null = lastHidden ? null : lastMessage ?? null;
+  let hiddenUnread = 0;
+
+  if (entityId && row.participantKey) {
+    try {
+      let before: string | undefined;
+      let seenUnreadPartner = 0;
+      for (let page = 0; page < INBOX_HELD_SCAN_MAX_PAGES; page += 1) {
+        const res = await engineApiClient.entityMessages(entityId, row.participantKey, {
+          limit: INBOX_HELD_SCAN_PAGE_SIZE,
+          before,
+        });
+        const pageMessages = (res.messages ?? []).map(mapConversationMessage);
+        if (pageMessages.length === 0) break;
+
+        if (lastHidden) {
+          for (let i = pageMessages.length - 1; i >= 0; i -= 1) {
+            const message = pageMessages[i];
+            if (!isMessageHiddenFromUser(message, { ownEntityId: entityId })) {
+              lastVisible = message;
+              break;
+            }
+          }
+        }
+        for (const message of pageMessages) {
+          if (!message || message.deleted_at) continue;
+          if (message.sender_entity_id === entityId) continue;
+          if (message.is_read === false) {
+            seenUnreadPartner += 1;
+            if (isMessageHiddenFromUser(message, { ownEntityId: entityId })) {
+              hiddenUnread += 1;
+            }
+          }
+        }
+
+        if (
+          (!lastHidden || lastVisible) &&
+          (rawUnread <= 0 || seenUnreadPartner >= rawUnread)
+        ) {
+          break;
+        }
+        if (!res.has_more || !res.next_cursor) break;
+        before = res.next_cursor;
+      }
+    } catch {
+      if (!lastHidden) return row;
+      // The preview must still hide the held row even when the messages read
+      // fails; fall back to the row itself for the unread adjustment.
+      lastVisible = null;
+      hiddenUnread = lastMessage?.is_read === false ? 1 : 0;
+    }
+  } else if (lastHidden) {
+    hiddenUnread = lastMessage?.is_read === false ? 1 : 0;
+  }
+
+  if (!lastHidden && hiddenUnread === 0) return row;
+  return {
+    ...row,
+    lastMessage: lastVisible,
+    lastMessageAt: lastVisible ? lastVisible.created_at.toISOString() : null,
+    unreadCount: Math.max(0, rawUnread - hiddenUnread),
+  };
+}
+
 /**
  * One page of the GLOBAL inbox (`GET /api/entities/chat-list`, task 02-1):
  * every conversation across every companion in a single call, ordered by the
@@ -220,12 +309,20 @@ export async function getGlobalInboxPage(
     throw new EngineApiUnsupportedError('getGlobalInboxPage (unexpected response shape)');
   }
 
+  const rows = await Promise.all(
+    res.conversations.map(row =>
+      resolveVisibleInboxRow(mapGlobalChatListRow(row), povEntityId),
+    ),
+  );
+  const archivedRows = await Promise.all(
+    (res.archived ?? []).map(row =>
+      resolveVisibleInboxRow({ ...mapGlobalChatListRow(row), archived: true }, povEntityId),
+    ),
+  );
+
   return {
-    rows: res.conversations.map(mapGlobalChatListRow),
-    archived: (res.archived ?? []).map(row => ({
-      ...mapGlobalChatListRow(row),
-      archived: true,
-    })),
+    rows,
+    archived: archivedRows,
     hasMore: Boolean(res.has_more),
     nextOffset:
       typeof res.next_offset === 'number' && Number.isFinite(res.next_offset)
@@ -250,12 +347,22 @@ export async function getLastInteractionMessage(
   entity_id: string,
   participant_key: string,
 ): Promise<ConversationMessage | null> {
-  // limit 1 with no `before` returns the newest message (the endpoint reverses
-  // its newest-first page to chronological).
-  const res = await engineApiClient.entityMessages(entity_id, participant_key, { limit: 1 });
-  const rows = res.messages ?? [];
-  if (rows.length === 0) return null;
-  return mapConversationMessage(rows[rows.length - 1]);
+  // Walk backwards only when the newest rows are hidden held replies (D359).
+  let before: string | undefined;
+  for (let page = 0; page < INBOX_HELD_SCAN_MAX_PAGES; page += 1) {
+    const res = await engineApiClient.entityMessages(entity_id, participant_key, {
+      limit: 20,
+      before,
+    });
+    const rows = filterVisibleConversationMessages(
+      (res.messages ?? []).map(mapConversationMessage),
+      { ownEntityId: entity_id },
+    );
+    if (rows.length > 0) return rows[rows.length - 1];
+    if (!res.has_more || !res.next_cursor) break;
+    before = res.next_cursor;
+  }
+  return null;
 }
 
 export async function createInteraction(_interaction: Interaction): Promise<void> {

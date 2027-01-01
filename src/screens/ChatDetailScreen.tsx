@@ -109,6 +109,15 @@ import { fetchMessageAudioBase64, loadMessageAudioForPlayback } from '../service
 import { enterCallModeReplyMode, leaveCallModeReplyMode } from '../services/callModeReplyMode';
 import { createPlaybackSignalReporter } from '../services/playbackSignals';
 import {
+  markPlaybackReported,
+  markPlaybackStarted,
+  observeStoredMessages,
+  rememberHeldPlaybackIds,
+  subscribePlaybackStarted,
+} from '../services/playbackTrackingStore';
+import { reportUnheardRepliesBeforeSend } from '../services/playbackInterruptionTrigger';
+import { filterVisibleConversationMessages } from '../services/messageVisibility';
+import {
   getConversationMessagesByParticipantKey,
   getRecentConversationMessages,
   updateConversationMessage,
@@ -648,9 +657,14 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
   );
   const [callTranscriptOpen, setCallTranscriptOpen] = useState(false);
   const [activePlaybackMessageId, setActivePlaybackMessageId] = useState<string | null>(null);
-  const [heldPlaybackMessageIds, setHeldPlaybackMessageIds] = useState<Set<string>>(
+  // D359: the auto-player's held set hides a reply at once, before its
+  // `playback_state` arrives through sync. Vis-only — no tap/transcription path.
+  const [autoHeldPlaybackMessageIds, setAutoHeldPlaybackMessageIds] = useState<Set<string>>(
     () => new Set(),
   );
+  // D359: a held reply stays hidden until its local `started` marker fires;
+  // bumping this revision re-runs the visible-list filter.
+  const [playbackTrackingRevision, setPlaybackTrackingRevision] = useState(0);
   const avatarModeRef = useRef(avatarMode);
   avatarModeRef.current = avatarMode;
   const callModeActiveRef = useRef(false);
@@ -660,6 +674,11 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
   const callModeAutoPlayArmedRef = useRef(false);
   const chatInputBarRef = useRef<ChatInputBarHandle>(null);
   const avatarEntityId = chatEntityId ?? '';
+  const chatEntityIdRef = useRef<string | null>(chatEntityId);
+  chatEntityIdRef.current = chatEntityId;
+  const ownEntityIdRef = useRef<string>(ownEntityId);
+  ownEntityIdRef.current = ownEntityId;
+  const previousAvatarModeRef = useRef(avatarMode);
 
   // Call-mode open microphone state. `callMicActive` is the LOCAL recorder/
   // stream state (drives the HUD indicator); `callMicMuted` is remembered per
@@ -901,14 +920,17 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
       isMessageLoaded: messageId => AudioPlayer.isMessageLoaded(messageId),
       loadAudio: (message, bytes) => loadMessageAudioForPlayback(message, bytes, false),
       resume: () => AudioPlayer.resume(),
-      stop: () => AudioPlayer.stopSessionAudio(),
+      stop: cause => AudioPlayer.stopSessionAudio(cause),
       subscribePlayback: listener => AudioPlayer.subscribePlayback(listener),
       onActiveMessageChange: messageId => {
         if (screenMountedRef.current) setActivePlaybackMessageId(messageId);
       },
       onHeldMessageIdsChange: messageIds => {
+        // Keep the launch-local knowledge even if this screen is unmounting
+        // (chat list preview/unread must not surface the held reply either).
+        rememberHeldPlaybackIds(messageIds);
         if (screenMountedRef.current) {
-          setHeldPlaybackMessageIds(new Set(messageIds));
+          setAutoHeldPlaybackMessageIds(new Set(messageIds));
         }
       },
       onMessageHeld: message => {
@@ -923,7 +945,9 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
             state: 'held',
             playedMs: 0,
           }),
-        ).catch(error => log.warn('Failed to send held playback signal:', error));
+        )
+          .then(() => markPlaybackReported(message.id))
+          .catch(error => log.warn('Failed to send held playback signal:', error));
       },
       onError: (error, message) =>
         log.warn(
@@ -963,15 +987,27 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
   }, [avatarMode, participantKey, routeParticipantKey, ownEntityId]);
 
   // Enable/disable auto-play with call mode; leaving drops the queue and stops
-  // an auto-play track so a tap remains the only playback path outside it.
+  // playback so a tap remains the only playback path outside it.
   useEffect(() => {
+    const wasFullscreen = previousAvatarModeRef.current === 'fullscreen';
+    previousAvatarModeRef.current = avatarMode;
     const player = autoPlayerRef.current;
     if (avatarMode !== 'fullscreen') {
       callModeAutoPlayArmedRef.current = false;
       autoPlaySeenIdsRef.current = new Set();
       setActivePlaybackMessageId(null);
-      setHeldPlaybackMessageIds(new Set());
-      player?.setEnabled(false);
+      setAutoHeldPlaybackMessageIds(new Set());
+      // Leaving call mode (the HUD hang-up or any mode exit) stops a voice
+      // reply that is still playing with the hang-up cause on the FIRST stop:
+      // the auto-player's disable path stops its active track with `hangup`
+      // before the fallback session stop below. Both carry the same cause so
+      // a competing later stop can never yield a causeless cut.
+      player?.setEnabled(false, 'hangup');
+      if (wasFullscreen && typeof AudioPlayer.stopSessionAudio === 'function') {
+        void Promise.resolve(AudioPlayer.stopSessionAudio('hangup')).catch(error =>
+          log.warn('Call-mode leave audio stop failed:', error),
+        );
+      }
     } else {
       player?.setEnabled(true);
     }
@@ -1045,16 +1081,50 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
   useEffect(() => {
     if (typeof AudioPlayer.subscribePlayback !== 'function') return;
     const reporter = createPlaybackSignalReporter({
-      send: (signal, event) => {
+      send: async (signal, event) => {
         const interactionId = currentInteractionIdRef.current;
-        const speakerId = event.entityId || chatEntityId || '';
+        const speakerId = event.entityId || chatEntityIdRef.current || '';
         if (!interactionId || !speakerId || !event.messageId) return;
         const service = EntitySessionService as any;
         if (typeof service.sendPlaybackSignal !== 'function') return;
+        if (signal === 'started' && event.messageId) {
+          await markPlaybackStarted(event.messageId);
+        }
         return service.sendPlaybackSignal(interactionId, speakerId, signal, {
           messageId: event.messageId,
           durationSeconds: event.durationSeconds,
         });
+      },
+      sendCut: async payload => {
+        const interactionId = currentInteractionIdRef.current;
+        if (!interactionId || !payload.message_id || !payload.entity_id) return;
+        const service = EntitySessionService as any;
+        if (typeof service.sendPlaybackSignal !== 'function') return;
+        await service.sendPlaybackSignal(interactionId, payload.entity_id, 'interrupted', {
+          messageId: payload.message_id,
+          state: 'cut',
+          playedMs: payload.played_ms,
+          ...(payload.cause ? { cause: payload.cause } : {}),
+        });
+        await markPlaybackReported(payload.message_id);
+      },
+      getParticipantId: () => ownEntityIdRef.current,
+      getPositionSeconds: async () => {
+        const audio = AudioPlayer as any;
+        try {
+          if (typeof audio.getPosition === 'function') {
+            const position = await audio.getPosition();
+            if (typeof position === 'number' && Number.isFinite(position)) return position;
+          }
+          if (typeof audio.getProgress === 'function') {
+            const progress = await audio.getProgress();
+            const position = progress?.position;
+            if (typeof position === 'number' && Number.isFinite(position)) return position;
+          }
+        } catch {
+          // fall through to 0
+        }
+        return 0;
       },
       onError: error => log.warn('Failed to send playback signal:', error),
     });
@@ -1074,10 +1144,33 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
       }
     });
     return () => {
-      unsubscribe();
-      reporter.reset();
+      // Leaving the chat while a voice message plays stops it (2-5). Keep the
+      // listener attached until the stopped event has been reported so the
+      // cut signal still goes out before the session tears down.
+      let stopPromise: Promise<void> | null = null;
+      try {
+        if (typeof AudioPlayer.stopSessionAudio === 'function') {
+          const result = AudioPlayer.stopSessionAudio('left');
+          if (result && typeof (result as Promise<void>).then === 'function') {
+            stopPromise = result as Promise<void>;
+          }
+        }
+      } catch (error) {
+        log.warn('Failed to stop session audio on leave:', error);
+      }
+      const finish = () => {
+        unsubscribe();
+        reporter.reset();
+      };
+      if (stopPromise) {
+        void stopPromise
+          .catch(error => log.warn('Session audio stop on leave failed:', error))
+          .finally(finish);
+      } else {
+        finish();
+      }
     };
-  }, [chatEntityId]);
+  }, []);
 
   // HARD GATE — marketplace preview lock (viewable free, chat locked until
   // acquired; own library never locked): once set, this chat is a locked
@@ -1424,6 +1517,40 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
   useEffect(() => {
     loadedMessagesRef.current = messages;
   }, [messages]);
+
+  // Sync/read ingestion path (2-2c): messages arriving from this version on
+  // are marked tracked when they are stored. Older rows are skipped inside the
+  // store by the persisted baseline.
+  useEffect(() => {
+    if (messages.length === 0) return;
+    void observeStoredMessages(messages);
+  }, [messages]);
+
+  // D359: re-filter the visible lists when a local started marker fires so a
+  // released held reply appears immediately, before the engine clears the row.
+  useEffect(() => {
+    return subscribePlaybackStarted(() => {
+      setPlaybackTrackingRevision(prev => prev + 1);
+    });
+  }, []);
+
+  // Unheard-reply trigger (2-2c): before the user's next message of this
+  // interaction goes out, report tracked audible replies of hers that were
+  // never started and never reported. The signals are awaited before the send.
+  const reportUnheardBeforeSend = useCallback(async () => {
+    const interactionId = currentInteractionIdRef.current;
+    const service = EntitySessionService as any;
+    if (!interactionId || typeof service.sendPlaybackSignal !== 'function') return;
+    await reportUnheardRepliesBeforeSend({
+      messages: loadedMessagesRef.current,
+      ownEntityId,
+      interactionId,
+      sendSignal: (iid, entityId, signal, info) =>
+        service.sendPlaybackSignal(iid, entityId, signal, info),
+      onError: (error, message) =>
+        log.warn(`Failed to report unheard reply ${message.id}:`, error),
+    });
+  }, [ownEntityId]);
 
   // Track canonical interactionId — temp UUIDv7 is replaced by server's canonical
   // ID when INIT_ENTITY response arrives. This listener updates the ref so all
@@ -2064,6 +2191,8 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
             utterance.additional_effects = additionalEffects;
           }
 
+          // 2-2c: mark unheard replies before the voice note goes out.
+          await reportUnheardBeforeSend();
           // Send to ALL partner connections (participant-agnostic broadcast)
           await EntitySessionService.sendCombinedMessage(
             currentInteractionIdRef.current,
@@ -2087,7 +2216,7 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
         showToast(t('failedToSend', { message: error.message }));
       }
     },
-    [routeInteractionId, ownEntityId, participantKey, isSessionActive],
+    [routeInteractionId, ownEntityId, participantKey, isSessionActive, reportUnheardBeforeSend],
   );
 
   // ---------------------------------------------------------------------------
@@ -2282,6 +2411,7 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
 
                 await deleteConversationMessage(lastUserMessage.id);
 
+                await reportUnheardBeforeSend();
                 await EntitySessionService.sendTextMessage(
                   currentInteractionIdRef.current,
                   lastUserMessage.content,
@@ -2307,7 +2437,7 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
         ],
       );
     },
-    [messages, ownEntityId, currentInteractionIdRef, participantKey],
+    [messages, ownEntityId, currentInteractionIdRef, participantKey, reportUnheardBeforeSend],
   );
 
   // Edit message handler
@@ -2325,6 +2455,7 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
                 // Soft-delete the original so only the replacement appears
                 await deleteConversationMessage(messageId);
 
+                await reportUnheardBeforeSend();
                 await EntitySessionService.sendTextMessage(
                   currentInteractionIdRef.current,
                   newText,
@@ -2349,7 +2480,7 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
         ],
       );
     },
-    [ownEntityId, routeInteractionId, participantKey],
+    [ownEntityId, routeInteractionId, participantKey, reportUnheardBeforeSend],
   );
 
   const handleRetryTranscription = useCallback(
@@ -2416,6 +2547,8 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
           additionalEffects = resolved.effects;
         }
 
+        // 2-2c: mark unheard replies before the text goes out.
+        await reportUnheardBeforeSend();
         // Store the reply reference (reply_to_message_id) instead of embedding
         // a text quote — the UI renders a proper "Replying to" header.
         await EntitySessionService.sendTextMessage(
@@ -2453,6 +2586,7 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
       showToast,
       t,
       replyToMessage,
+      reportUnheardBeforeSend,
     ],
   );
 
@@ -2473,6 +2607,9 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
       if (chatEntityId) avatarStageActions.clearEntityRevealNote(chatEntityId);
 
       try {
+        // 2-2c: the user's next turn begins with the voice note; mark unheard
+        // replies before the recording enters the send flow.
+        await reportUnheardBeforeSend();
         // newAudioMessage stores the message locally and requests transcription.
         // Transcription completes server-side and fires 'transcription:completed'.
         await EntitySessionService.newAudioMessage(
@@ -2504,6 +2641,7 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
       isSessionActive,
       showToast,
       t,
+      reportUnheardBeforeSend,
     ],
   );
 
@@ -2538,6 +2676,9 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
       }
 
       const service = EntitySessionService as any;
+      // 2-2c: before the phrase (including the first phrase of a call) goes
+      // out, mark any unheard tracked reply and await the signals.
+      await reportUnheardBeforeSend();
       if (typeof service.sendAudioMessageWithTranscription === 'function') {
         await service.sendAudioMessageWithTranscription(
           interactionId,
@@ -2585,6 +2726,7 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
       chatEntityId,
       ownEntityId,
       participantKey,
+      reportUnheardBeforeSend,
     ],
   );
   const sendCallPhraseRef = useRef(sendCallPhrase);
@@ -2972,21 +3114,39 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
     navigation.navigate('AIProfile', { profileId: partnerProfileId });
   }, [partnerProfileId, navigation]);
 
-  // Index messages by id so reply headers can look up the quoted message.
+  // D359: hide held partner replies from every user-facing list. The helper
+  // also sees the local started marker, so a released reply appears as soon as
+  // its playback starts without waiting for the engine's cleared row.
+  const visibleMessages = useMemo(
+    () =>
+      filterVisibleConversationMessages(messages, {
+        ownEntityId,
+        heldMessageIds: autoHeldPlaybackMessageIds,
+      }),
+    // playbackTrackingRevision invalidates the memo when the started marker
+    // changes (the store is read synchronously by the helper).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [messages, ownEntityId, autoHeldPlaybackMessageIds, playbackTrackingRevision],
+  );
+
+  // Index visible messages by id so reply headers never quote a hidden reply.
   const messageById = useMemo(() => {
     const map = new Map<string, ConversationMessage>();
-    for (const m of messages) {
+    for (const m of visibleMessages) {
       map.set(m.id, m);
     }
     return map;
-  }, [messages]);
+  }, [visibleMessages]);
 
   // D-35: engine-authored messages plus the optimistic pending rows, rendered
   // immediately; pending rows are reconciled away once the engine read returns
   // their authoritative counterparts.
   const displayMessages = useMemo(
-    () => [...messages, ...pendingMessages.map(pendingToConversationMessage)],
-    [messages, pendingMessages],
+    () => [
+      ...visibleMessages,
+      ...pendingMessages.map(pendingToConversationMessage),
+    ],
+    [visibleMessages, pendingMessages],
   );
 
   // Calculate messages with divider AND compute the initial scroll target
@@ -3697,7 +3857,8 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
       }
 
       const isLastMessage =
-        messages.length > 0 && item.id === messages[messages.length - 1].id;
+        displayMessages.length > 0 &&
+        item.id === displayMessages[displayMessages.length - 1].id;
       const isTranscriptionFailed = failedTranscriptions.has(item.id);
       const repliedMessage =
         item.reply_to_message_id && messageById.has(item.reply_to_message_id)
@@ -3720,15 +3881,14 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
           onReact={handleReactToMessage}
           forceShowTranscription={
             avatarMode === 'fullscreen' &&
-            (activePlaybackMessageId === item.id ||
-              heldPlaybackMessageIds.has(item.id))
+            activePlaybackMessageId === item.id
           }
           theme={theme!}
         />
       );
     },
     [
-      messages,
+      displayMessages,
       messageById,
       partnerAvatar,
       theme,
@@ -3751,7 +3911,6 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
       handleBubbleImagePress,
       avatarMode,
       activePlaybackMessageId,
-      heldPlaybackMessageIds,
     ],
   );
 
@@ -4486,8 +4645,8 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
         hideForward
         canDelete={
           actionSheetMessage !== null &&
-          messages.length > 0 &&
-          messages[messages.length - 1].id === actionSheetMessage.id
+          displayMessages.length > 0 &&
+          displayMessages[displayMessages.length - 1].id === actionSheetMessage.id
         }
         onAction={handleMessageAction}
         onReact={(emoji) => {

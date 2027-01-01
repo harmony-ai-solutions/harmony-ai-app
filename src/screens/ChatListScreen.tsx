@@ -59,6 +59,7 @@ import { openCharacterChat } from '../services/CharacterChatService';
 import { getLockedEntityIds } from '../services/variant/entityAccess';
 import { ProfileAvatar } from '../components/profile/ProfileAvatar';
 import { createLogger } from '../utils/logger';
+import { isMessageHiddenFromUser } from '../services/messageVisibility';
 import { getShowEmotionState, setShowEmotionState } from '../utils/chatDisplayPrefs';
 import { copyAppDiagnosticsWithToast } from '../services/diagnostics/appDiagnostics';
 import {
@@ -491,7 +492,7 @@ export const ChatListScreen: React.FC = () => {
             // `GET /api/character-profiles/:id` is only needed when it is absent.
             const embeddedName = entity?.character_profile_name || null;
 
-            const [lastMsg, profile] = await Promise.all([
+            const [rowLastMsg, profile] = await Promise.all([
               // Pre-hydrated rows carry the last message — skip `/messages`.
               row.lastMessage !== undefined
                 ? Promise.resolve(row.lastMessage)
@@ -500,6 +501,19 @@ export const ChatListScreen: React.FC = () => {
                 ? getCharacterProfile(characterProfileId)
                 : Promise.resolve(null),
             ]);
+            // D359: a held reply never feeds the preview; fetch the previous
+            // visible message (the repository helper filters held rows too).
+            const lastMsg =
+              rowLastMsg &&
+              isMessageHiddenFromUser(rowLastMsg, { ownEntityId: activeEntityId })
+                ? await getLastInteractionMessage(activeEntityId, participantKey)
+                : rowLastMsg;
+            const hiddenLastUnread =
+              rowLastMsg &&
+              rowLastMsg.is_read === false &&
+              isMessageHiddenFromUser(rowLastMsg, { ownEntityId: activeEntityId })
+                ? 1
+                : 0;
             const profileName = embeddedName || profile?.name || null;
 
             // Determine who sent the last message
@@ -543,7 +557,11 @@ export const ChatListScreen: React.FC = () => {
               locked,
               unreadCount:
                 row.unreadCount !== undefined
-                  ? resolveDisplayUnreadCount(row.unreadCount, muted, locked)
+                  ? resolveDisplayUnreadCount(
+                      Math.max(0, row.unreadCount - hiddenLastUnread),
+                      muted,
+                      locked,
+                    )
                   : 0,
             } satisfies ChatListItem;
             noteMissingHydration(row, participantKey);
@@ -551,10 +569,21 @@ export const ChatListScreen: React.FC = () => {
           }
 
           // Group interactions: one entry per participant set per D-01.
-          const lastMsg =
+          const rowLastMsg =
             row.lastMessage !== undefined
               ? row.lastMessage
               : await getLastInteractionMessage(activeEntityId, participantKey);
+          const lastMsg =
+            rowLastMsg &&
+            isMessageHiddenFromUser(rowLastMsg, { ownEntityId: activeEntityId })
+              ? await getLastInteractionMessage(activeEntityId, participantKey)
+              : rowLastMsg;
+          const hiddenLastUnread =
+            rowLastMsg &&
+            rowLastMsg.is_read === false &&
+            isMessageHiddenFromUser(rowLastMsg, { ownEntityId: activeEntityId })
+              ? 1
+              : 0;
           const otherParticipantIds = participantIds.filter(id => id !== activeEntityId);
           const displayNames = await Promise.all(
             otherParticipantIds.map(async pid => {
@@ -597,7 +626,11 @@ export const ChatListScreen: React.FC = () => {
             locked: false,
             unreadCount:
               row.unreadCount !== undefined
-                ? resolveDisplayUnreadCount(row.unreadCount, false, false)
+                ? resolveDisplayUnreadCount(
+                    Math.max(0, row.unreadCount - hiddenLastUnread),
+                    false,
+                    false,
+                  )
                 : 0,
           } satisfies ChatListItem;
           noteMissingHydration(row, participantKey);
@@ -903,6 +936,13 @@ export const ChatListScreen: React.FC = () => {
         if (!existing) {
           // New conversation — not worth an incremental insert; debounce a
           // full reload instead.
+          scheduleChatListReload();
+          return;
+        }
+
+        // D359: a held reply is invisible — no preview, no unread bump (and
+        // reload so a newly held row drops any earlier visible preview/badge).
+        if (isMessageHiddenFromUser(message, { ownEntityId: session.ownEntityId })) {
           scheduleChatListReload();
           return;
         }

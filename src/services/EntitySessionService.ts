@@ -32,8 +32,14 @@ import {
 } from './avatar/avatarStageEvents';
 import {
   buildPlaybackInterruptedSignal,
+  type PlaybackInterruptionCause,
   type PlaybackInterruptionState,
 } from './playbackSignals';
+import {
+  markMessageTracked,
+  markPlaybackReported,
+  markPlaybackStarted,
+} from './playbackTrackingStore';
 import { getEntityAvatarState } from './avatar/avatarService';
 import type { AvatarStateSnapshot, StageEvent } from '@soulbitsai/avatar-stage';
 
@@ -1333,8 +1339,11 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
    * `TTS_PLAYBACK_STARTED` is the app's start signal; the engine-side receiver
    * is reported as a required engine change (no such event exists yet).
    * `TTS_PLAYBACK_INTERRUPTED` carries `{message_id, entity_id, played_ms,
-   * state}` with state `held` (never played, 0 ms) or `cut` (stopped at the
-   * player's position).
+   * state, participant_id, cause?}` with state `held` (never played, 0 ms),
+   * `cut` (stopped at the player's position) or `unheard` (never started
+   * before the user's next turn). `participant_id` is the app's own entity id
+   * for the user in this interaction (D358). `cause` is present on a cut only
+   * (`hangup`, `left`, `replaced`, `other`); held and unheard omit it.
    *
    * Sent on the SPEAKER entity's connection (where that entity's TTS module is
    * initialized), never on the user's own STT connection. Best-effort caller.
@@ -1348,6 +1357,8 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
       durationSeconds?: number | null;
       state?: PlaybackInterruptionState;
       playedMs?: number | null;
+      participantId?: string | null;
+      cause?: PlaybackInterruptionCause | null;
     } = {},
   ): Promise<void> {
     const session = this.sessions.get(interactionId);
@@ -1387,6 +1398,8 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
         speakerId,
         info.state ?? 'held',
         typeof info.playedMs === 'number' ? info.playedMs : 0,
+        info.participantId ?? session.ownEntityId,
+        info.cause ?? null,
       );
       if (!payload) {
         log.warn(
@@ -1402,6 +1415,11 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
       status: 'NEW',
       payload,
     });
+    if (messageId && signal === 'started') {
+      await markPlaybackStarted(messageId);
+    } else if (messageId && signal === 'interrupted') {
+      await markPlaybackReported(messageId);
+    }
     log.info(
       `Playback signal ${signal} for message ${messageId ?? '?'} sent on ${connectionId}`,
     );
@@ -3372,6 +3390,20 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
           const oldest = this.messageAudioFiles.keys().next().value;
           if (oldest !== undefined) this.messageAudioFiles.delete(oldest);
         }
+      }
+      // Utterance ingestion path (2-2c): a live incoming utterance from the
+      // partner arrived from this version on, so mark it tracked. Older rows
+      // (never seen live) are never tracked by the sync observer.
+      const incomingSenderId =
+        typeof event.payload?.entity_id === 'string' && event.payload.entity_id !== ''
+          ? event.payload.entity_id
+          : event.entity_id;
+      if (
+        incomingMessageId &&
+        incomingSenderId &&
+        incomingSenderId !== interactionSession.ownEntityId
+      ) {
+        await markMessageTracked(incomingMessageId, { force: true });
       }
 
       // Disabled entities cannot RECEIVE messages either — drop before they

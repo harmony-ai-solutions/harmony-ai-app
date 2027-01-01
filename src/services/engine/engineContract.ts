@@ -43,7 +43,7 @@
  * against.
  *
  * MUST equal `info.version` in the engine repo's
- * `docs/api/management/openapi.yaml` (today: `1.24.0`). When the engine changes
+ * `docs/api/management/openapi.yaml` (today: `1.25.0`). When the engine changes
  * the app-facing wire surface it bumps its openapi version and this constant is
  * bumped in the same coordinated change; the `engineContractConformance` canary
  * fails if only one side moves.
@@ -228,13 +228,19 @@
  *
  * 1.23.0 → 1.24.0 (realtime-stage 2-2b playback interruption record, 2027-01-01):
  * the canonical `ConversationMessageSync` projection gains two additive,
- * nullable fields that are always emitted: `playback_state` (`null`, `"cut"` or
- * `"held"`) and `played_ms` (integer milliseconds or `null`). The canonical and
+ * nullable fields that are always emitted: `playback_state` (`null`, `"cut"`
+ * or `"held"`) and `played_ms` (integer milliseconds or `null`). The canonical and
  * vendored `conversationMessage` fixtures carry the fields and move to
  * `contractVersion` 1.24.0. No REST path, endpoint manifest entry or shared
  * fixture key changed; additive/MINOR.
+ *
+ * 1.24.0 → 1.25.0 (realtime-stage 2-2c / 2-5, 2027-01-01): the playback
+ * interruption record's `playback_state` gains the third value `"unheard"` and
+ * the interrupted signals carry `participant_id` (D358). No REST path,
+ * endpoint manifest entry, fixture key or fixture shape changed; additive/MINOR.
+ * The canonical and vendored fixtures move to `contractVersion` 1.25.0.
  */
-export const ENGINE_CONTRACT_VERSION = '1.24.0';
+export const ENGINE_CONTRACT_VERSION = '1.25.0';
 
 /** Outcome of a contract-version comparison. */
 export interface ContractVersionCheck {

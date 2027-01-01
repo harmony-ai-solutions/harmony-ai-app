@@ -124,9 +124,11 @@ describe('engine contract — version gate', () => {
     // local VAD gate calls, so 1.22.0 artifacts are too old.
     expect(checkContractVersion('1.22.0').ok).toBe(false);
     // 1.24.0 adds the conversation-message playback interruption record
-    // (`playback_state`, `played_ms`), so 1.23.0 artifacts lack those fields.
+    // (`playback_state`, `played_ms`); 1.25.0 adds the `unheard` state and
+    // `participant_id` on the signals (D358).
     expect(checkContractVersion('1.23.0').ok).toBe(false);
-    expect(checkContractVersion('1.24.0').ok).toBe(true);
+    expect(checkContractVersion('1.24.0').ok).toBe(false);
+    expect(checkContractVersion('1.25.0').ok).toBe(true);
     expect(checkContractVersion('1.6.0').ok).toBe(false);
     expect(checkContractVersion('1.5.0').ok).toBe(false);
     expect(checkContractVersion('1.4.0').ok).toBe(false);

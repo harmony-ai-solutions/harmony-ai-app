@@ -387,7 +387,7 @@ describe('EntitySessionService — playback signals', () => {
     );
   });
 
-  it('sends TTS_PLAYBACK_INTERRUPTED with the exact held/cut payload on the speaker connection', async () => {
+  it('sends TTS_PLAYBACK_INTERRUPTED with the exact held/cut/unheard payload and participant_id on the speaker connection', async () => {
     const svc = EntitySessionService.getInstance();
     const session = {
       interactionId: 'ix-play-3',
@@ -419,6 +419,7 @@ describe('EntitySessionService — playback signals', () => {
           entity_id: 'char-entity',
           played_ms: 0,
           state: 'held',
+          participant_id: 'user-entity',
         },
       }),
     );
@@ -437,6 +438,47 @@ describe('EntitySessionService — playback signals', () => {
           entity_id: 'char-entity',
           played_ms: 1235,
           state: 'cut',
+          participant_id: 'user-entity',
+        },
+      }),
+    );
+
+    await svc.sendPlaybackSignal('ix-play-3', 'char-entity', 'interrupted', {
+      messageId: 'msg-cut-cause',
+      state: 'cut',
+      playedMs: 50,
+      cause: 'hangup',
+    });
+    expect(mockConnectionManager.sendEvent).toHaveBeenLastCalledWith(
+      'entity-char',
+      expect.objectContaining({
+        event_type: 'TTS_PLAYBACK_INTERRUPTED',
+        payload: {
+          message_id: 'msg-cut-cause',
+          entity_id: 'char-entity',
+          played_ms: 50,
+          state: 'cut',
+          participant_id: 'user-entity',
+          cause: 'hangup',
+        },
+      }),
+    );
+
+    await svc.sendPlaybackSignal('ix-play-3', 'char-entity', 'interrupted', {
+      messageId: 'msg-unheard',
+      state: 'unheard',
+      playedMs: 0,
+    });
+    expect(mockConnectionManager.sendEvent).toHaveBeenLastCalledWith(
+      'entity-char',
+      expect.objectContaining({
+        event_type: 'TTS_PLAYBACK_INTERRUPTED',
+        payload: {
+          message_id: 'msg-unheard',
+          entity_id: 'char-entity',
+          played_ms: 0,
+          state: 'unheard',
+          participant_id: 'user-entity',
         },
       }),
     );

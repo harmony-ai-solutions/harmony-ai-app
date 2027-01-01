@@ -57,8 +57,8 @@ function harness(overrides: Partial<CallModeAutoPlayerDeps> = {}) {
     resume: jest.fn(async () => {
       calls.push('resume');
     }),
-    stop: jest.fn(async () => {
-      calls.push('stop');
+    stop: jest.fn(async (cause?: string) => {
+      calls.push(cause ? `stop:${cause}` : 'stop');
     }),
     subscribePlayback: jest.fn((l: (event: AudioPlaybackEvent) => void) => {
       listener = l;
@@ -199,6 +199,7 @@ describe('CallModeAutoPlayer', () => {
     await flush();
 
     expect(h.deps.stop).toHaveBeenCalledTimes(1);
+    expect(h.deps.stop).toHaveBeenCalledWith('hangup');
     expect(h.deps.onPlaybackEnd).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'a' }),
       'stopped',
@@ -206,6 +207,19 @@ describe('CallModeAutoPlayer', () => {
     expect((h.deps.loadAudio as jest.Mock).mock.calls.map(c => c[0].id)).toEqual([
       'a',
     ]);
+  });
+
+  it('threads an explicit stop cause through the disable path', async () => {
+    const h = harness();
+    h.player.setEnabled(true);
+    h.player.enqueue(message('a'));
+    await flush();
+
+    h.player.setEnabled(false, 'left');
+    await flush();
+
+    expect(h.deps.stop).toHaveBeenCalledTimes(1);
+    expect(h.deps.stop).toHaveBeenCalledWith('left');
   });
 
   it('lets an external tap steal the player: drops the auto queue', async () => {
@@ -447,7 +461,7 @@ describe('CallModeAutoPlayer', () => {
     ]);
   });
 
-  it('leaves a held bubble tap to the normal player path and clears its hold', async () => {
+  it('does not release or hide a held reply on an unrelated playback event', async () => {
     const h = harness();
     h.player.setEnabled(true);
     h.player.setSpeechSuppressed(true);
@@ -469,8 +483,7 @@ describe('CallModeAutoPlayer', () => {
     });
     await flush();
 
-    expect(h.player.getHeldMessageIds()).toEqual([]);
-    expect(h.deps.onHeldMessageIdsChange).toHaveBeenLastCalledWith([]);
+    expect(h.player.getHeldMessageIds()).toEqual(['held']);
     expect(h.deps.onPlaybackSuperseded).not.toHaveBeenCalled();
     expect(h.deps.loadAudio).not.toHaveBeenCalled();
     expect(h.deps.resume).not.toHaveBeenCalled();

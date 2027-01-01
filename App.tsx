@@ -34,6 +34,7 @@ import { onBubbleOpen } from './src/services/ChatBubbleService';
 import ChatPreferencesService from './src/services/ChatPreferencesService';
 import CategoryPreferencesService from './src/services/CategoryPreferencesService';
 import { startLocalVadModelService } from './src/services/vad/localVadModelService';
+import { initializePlaybackTracking } from './src/services/playbackTrackingStore';
 import {
   getEngineConnection,
   onEngineConnectionChange,
@@ -104,6 +105,9 @@ function AppShell() {
     // engine connection. Features (the speech test panel's live test today,
     // call mode's open microphone later) read the cached status.
     startLocalVadModelService();
+    // Pin the local playback-tracking baseline at launch so only replies
+    // arriving from this version on are eligible for the unheard signal.
+    void initializePlaybackTracking();
   }, []);
 
   // One-time fold of the pre-sync category list (AsyncStorage names +

@@ -233,6 +233,7 @@ describe('AudioPlayer playback notifications', () => {
       messageId: 'm1',
       entityId: 'ent-1',
       drivesAvatar: true,
+      cause: 'other',
     });
     expect(player.getLoadedAudio()).toBeNull();
     expect(player.getCurrentMessageId()).toBeNull();
@@ -250,5 +251,173 @@ describe('AudioPlayer playback notifications', () => {
 
     await player.resume();
     expect(events.at(-1)).toMatchObject({ durationSeconds: 12 });
+  });
+
+  it('captures the player position before stop at mid-play and at zero', async () => {
+    const player = new AudioPlayer();
+    const events: AudioPlaybackEvent[] = [];
+    player.subscribePlayback(event => events.push(event));
+    await player.loadAudioForMessage('m1', WAV_BASE64, 'audio/wav', {
+      entityId: 'ent-1',
+      drivesAvatar: true,
+    });
+    await player.resume();
+
+    mockTrackPlayer.getProgress.mockResolvedValue({
+      position: 1.234,
+      duration: 12,
+      buffered: 0,
+    });
+    await player.stop();
+    expect(events.at(-1)).toMatchObject({
+      kind: 'state',
+      playing: false,
+      reason: 'stopped',
+      messageId: 'm1',
+      entityId: 'ent-1',
+      drivesAvatar: true,
+      positionSeconds: 1.234,
+    });
+
+    await player.loadAudioForMessage('m2', WAV_BASE64, 'audio/wav', {
+      entityId: 'ent-2',
+      drivesAvatar: true,
+    });
+    await player.resume();
+    mockTrackPlayer.getProgress.mockResolvedValue({
+      position: 0,
+      duration: 12,
+      buffered: 0,
+    });
+    await player.stop();
+    expect(events.at(-1)).toMatchObject({
+      reason: 'stopped',
+      messageId: 'm2',
+      positionSeconds: 0,
+    });
+  });
+
+  it('emits a stopped event for the previous reply when another bubble takes the player', async () => {
+    const player = new AudioPlayer();
+    const events: AudioPlaybackEvent[] = [];
+    player.subscribePlayback(event => events.push(event));
+
+    await player.loadAudioForMessage('reply-a', WAV_BASE64, 'audio/wav', {
+      entityId: 'ent-a',
+      drivesAvatar: true,
+    });
+    await player.resume();
+    mockTrackPlayer.getProgress.mockResolvedValue({
+      position: 2.5,
+      duration: 12,
+      buffered: 0,
+    });
+
+    await player.loadAudioForMessage('reply-b', WAV_BASE64, 'audio/wav', {
+      entityId: 'ent-b',
+      drivesAvatar: true,
+    });
+
+    const stoppedForA = events.find(
+      event =>
+        event.kind === 'state' &&
+        event.reason === 'stopped' &&
+        event.messageId === 'reply-a',
+    );
+    expect(stoppedForA).toMatchObject({
+      messageId: 'reply-a',
+      entityId: 'ent-a',
+      drivesAvatar: true,
+      positionSeconds: 2.5,
+      cause: 'replaced',
+    });
+    expect(player.getCurrentMessageId()).toBe('reply-b');
+  });
+
+  it('gives a native stopped event during stop the pending cause and emits one stopped', async () => {
+    const player = new AudioPlayer();
+    const events: AudioPlaybackEvent[] = [];
+    player.subscribePlayback(event => events.push(event));
+    await player.loadAudioForMessage('m1', WAV_BASE64, 'audio/wav', {
+      entityId: 'ent-1',
+      drivesAvatar: true,
+    });
+    await player.resume();
+    mockTrackPlayer.getProgress.mockResolvedValue({
+      position: 2.5,
+      duration: 12,
+      buffered: 0,
+    });
+    const handlers = playerHandlers();
+    let releaseStop!: () => void;
+    mockTrackPlayer.stop.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          releaseStop = resolve;
+        }),
+    );
+
+    const stopPromise = player.stop('hangup');
+    while (mockTrackPlayer.stop.mock.calls.length === 0) {
+      await Promise.resolve();
+    }
+    handlers.get('playback-state')!({ state: 'stopped' });
+    releaseStop();
+    await stopPromise;
+
+    const stoppedEvents = events.filter(
+      event => event.kind === 'state' && event.reason === 'stopped',
+    );
+    expect(stoppedEvents).toHaveLength(1);
+    expect(stoppedEvents[0]).toMatchObject({
+      messageId: 'm1',
+      entityId: 'ent-1',
+      drivesAvatar: true,
+      positionSeconds: 2.5,
+      cause: 'hangup',
+    });
+  });
+
+  it('tags stopSessionAudio with the requested cut cause', async () => {
+    const player = new AudioPlayer();
+    const events: AudioPlaybackEvent[] = [];
+    player.subscribePlayback(event => events.push(event));
+    await player.loadAudioForMessage('m1', WAV_BASE64, 'audio/wav', {
+      entityId: 'ent-1',
+      drivesAvatar: true,
+    });
+    await player.resume();
+
+    await player.stopSessionAudio('left');
+    expect(events.at(-1)).toMatchObject({
+      kind: 'state',
+      playing: false,
+      reason: 'stopped',
+      messageId: 'm1',
+      cause: 'left',
+    });
+  });
+
+  it('pause then stop keeps the paused position for the stopped event', async () => {
+    const player = new AudioPlayer();
+    const events: AudioPlaybackEvent[] = [];
+    player.subscribePlayback(event => events.push(event));
+    await player.loadAudioForMessage('m1', WAV_BASE64, 'audio/wav', {
+      entityId: 'ent-1',
+      drivesAvatar: true,
+    });
+    await player.resume();
+    await player.pause();
+    mockTrackPlayer.getProgress.mockResolvedValue({
+      position: 1.5,
+      duration: 12,
+      buffered: 0,
+    });
+    await player.stop();
+    expect(events.at(-1)).toMatchObject({
+      reason: 'stopped',
+      messageId: 'm1',
+      positionSeconds: 1.5,
+    });
   });
 });

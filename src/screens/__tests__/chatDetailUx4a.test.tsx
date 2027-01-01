@@ -24,6 +24,10 @@ import {
   setLocalVadModelPollIntervalForTests,
 } from '../../services/vad/localVadModelService';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import {
+  markPlaybackStarted,
+  resetPlaybackTrackingForTests,
+} from '../../services/playbackTrackingStore';
 import { avatarStageActions, resetAvatarStageStore } from '../../store/avatarStageStore';
 import {
   getReplyMode as readStoredReplyMode,
@@ -165,9 +169,12 @@ jest.mock('../../services/EntitySessionService', () => {
   svc.registerOpenConversation = jest.fn();
   svc.unregisterOpenConversation = jest.fn();
   svc.getPendingMessages = jest.fn().mockReturnValue([]);
+  svc.getPendingMessage = jest.fn().mockReturnValue(null);
   svc.reconcilePendingMessages = jest.fn();
   svc.clearPendingMessages = jest.fn();
   svc.patchPendingMessage = jest.fn();
+  svc.sendTextMessage = jest.fn().mockResolvedValue(undefined);
+  svc.newAudioMessage = jest.fn().mockResolvedValue(undefined);
   svc.sendAudioMessageWithTranscription = jest.fn().mockResolvedValue(undefined);
   svc.sendCombinedMessage = jest.fn().mockResolvedValue(undefined);
   svc.setCallModeActive = jest.fn();
@@ -186,14 +193,20 @@ jest.mock('../../services/engine/repositories/chatConversationSettings', () => (
 
 jest.mock('../../services/AudioPlayer', () => {
   const mockSubscribers = new Set();
-  const mockState = { messageId: null, entityId: null, drivesAvatar: false, durationSeconds: 0 };
+  const mockState = {
+    messageId: null,
+    entityId: null,
+    drivesAvatar: false,
+    durationSeconds: 0,
+    position: 0,
+  };
   const mockEmit = (payload: any) => {
     for (const listener of [...mockSubscribers]) (listener as any)(payload);
   };
   const mockPlayer = {
     __subscribers: mockSubscribers,
     __state: mockState,
-    __emitState: (messageId: any, playing: any, reason: any) =>
+    __emitState: (messageId: any, playing: any, reason: any, positionSeconds?: number) =>
       mockEmit({
         kind: 'state',
         playing,
@@ -203,9 +216,30 @@ jest.mock('../../services/AudioPlayer', () => {
         drivesAvatar: mockState.drivesAvatar,
         durationSeconds: mockState.durationSeconds,
         at: Date.now(),
+        ...(typeof positionSeconds === 'number' ? { positionSeconds } : {}),
       }),
     isMessageLoaded: jest.fn((id: any) => mockState.messageId === id),
     loadAudioForMessage: jest.fn(async (id: any, _base64: any, _mime: any, role: any) => {
+      const previous = {
+        messageId: mockState.messageId,
+        entityId: mockState.entityId,
+        drivesAvatar: mockState.drivesAvatar,
+        durationSeconds: mockState.durationSeconds,
+      };
+      if (previous.messageId && previous.messageId !== id) {
+        mockEmit({
+          kind: 'state',
+          playing: false,
+          reason: 'stopped',
+          messageId: previous.messageId,
+          entityId: previous.entityId,
+          drivesAvatar: previous.drivesAvatar,
+          durationSeconds: previous.durationSeconds,
+          positionSeconds: mockState.position,
+          cause: 'replaced',
+          at: Date.now(),
+        });
+      }
       mockState.messageId = id;
       mockState.entityId = role?.entityId ?? null;
       mockState.drivesAvatar = role?.drivesAvatar === true;
@@ -245,7 +279,7 @@ jest.mock('../../services/AudioPlayer', () => {
         at: Date.now(),
       });
     }),
-    stop: jest.fn(async () => {
+    stop: jest.fn(async (cause: any = 'other') => {
       mockEmit({
         kind: 'state',
         playing: false,
@@ -254,14 +288,17 @@ jest.mock('../../services/AudioPlayer', () => {
         entityId: mockState.entityId,
         drivesAvatar: mockState.drivesAvatar,
         durationSeconds: mockState.durationSeconds,
+        positionSeconds: mockState.position,
+        cause,
         at: Date.now(),
       });
       mockState.messageId = null;
       mockState.entityId = null;
       mockState.drivesAvatar = false;
       mockState.durationSeconds = 0;
+      mockState.position = 0;
     }),
-    stopSessionAudio: jest.fn(async () => {
+    stopSessionAudio: jest.fn(async (cause: any = 'other') => {
       if (!mockState.messageId) return;
       mockEmit({
         kind: 'state',
@@ -271,13 +308,22 @@ jest.mock('../../services/AudioPlayer', () => {
         entityId: mockState.entityId,
         drivesAvatar: mockState.drivesAvatar,
         durationSeconds: mockState.durationSeconds,
+        positionSeconds: mockState.position,
+        cause,
         at: Date.now(),
       });
       mockState.messageId = null;
       mockState.entityId = null;
       mockState.drivesAvatar = false;
       mockState.durationSeconds = 0;
+      mockState.position = 0;
     }),
+    getPosition: jest.fn(async () => mockState.position),
+    getProgress: jest.fn(async () => ({
+      position: mockState.position,
+      duration: mockState.durationSeconds,
+      buffered: 0,
+    })),
     subscribePlayback: jest.fn((listener: any) => {
       mockSubscribers.add(listener);
       return () => mockSubscribers.delete(listener);
@@ -419,7 +465,11 @@ jest.mock('../../components/chat/ChatBubble', () => ({
     const store = (globalThis as any).__chatBubbleProps || {};
     store[props.message.id] = props;
     (globalThis as any).__chatBubbleProps = store;
-    return null;
+    const React = require('react');
+    const { View } = require('react-native');
+    return React.createElement(View, {
+      testID: `chat-bubble-${props.message.id}`,
+    });
   },
   isPartnerMessage: (m: any, own: string) => m.sender_entity_id !== own,
   indicatesAudio: (m: any) =>
@@ -501,8 +551,10 @@ jest.mock('../../components/chat/NewMessagesDivider', () => {
   const { View } = require('react-native');
   return {
     __esModule: true,
-    NewMessagesDivider: () =>
-      React.createElement(View, { testID: 'new-messages-divider-mock' }),
+    NewMessagesDivider: (props: any) => {
+      (globalThis as any).__newMessagesDividerProps = props;
+      return React.createElement(View, { testID: 'new-messages-divider-mock' });
+    },
   };
 });
 
@@ -761,6 +813,7 @@ describe('ChatDetailScreen — call mode (instant + auto-play + signals)', () =>
 
   beforeEach(() => {
     jest.clearAllMocks();
+    resetPlaybackTrackingForTests();
     mockLifecycleHandlers.length = 0;
     mockActiveSessions.clear();
     mockStartSession.mockResolvedValue(undefined);
@@ -776,6 +829,7 @@ describe('ChatDetailScreen — call mode (instant + auto-play + signals)', () =>
     mockAudio.__state.entityId = null;
     mockAudio.__state.drivesAvatar = false;
     mockAudio.__state.durationSeconds = 0;
+    mockAudio.__state.position = 0;
     setStageMode('chat-only');
   });
 
@@ -1473,6 +1527,8 @@ describe('ChatDetailScreen — call mode open microphone (task 2-1)', () => {
     });
     await flush();
 
+    // The data does NOT say held yet (no sync yet): the auto-player's own
+    // held set must hide it at once (D359 emulator fix).
     getRecentConversationMessages.mockResolvedValue([audioMessage('held-1')]);
     await act(async () => {
       (EntitySessionService as any).emit('message:received', INTERACTION_ID, {
@@ -1484,7 +1540,7 @@ describe('ChatDetailScreen — call mode open microphone (task 2-1)', () => {
 
     expect(mockAudio.loadAudioForMessage).not.toHaveBeenCalled();
     expect(mockAudio.resume).not.toHaveBeenCalled();
-    expect((globalThis as any).__chatBubbleProps['held-1']?.forceShowTranscription).toBe(true);
+    expect(utils.queryByTestId('chat-bubble-held-1')).toBeNull();
     const interrupted = mockSendSignal.mock.calls.filter(
       call => call[2] === 'interrupted',
     );
@@ -1511,7 +1567,7 @@ describe('ChatDetailScreen — call mode open microphone (task 2-1)', () => {
     ).toHaveLength(0);
 
     // The character's later reply starts playing; the held reply gets no done
-    // and remains held/tappable with its audio still on the engine.
+    // and stays hidden for good (D359), even while its data still has no state.
     getRecentConversationMessages.mockResolvedValue([
       audioMessage('held-1'),
       audioMessage('later-1'),
@@ -1544,7 +1600,8 @@ describe('ChatDetailScreen — call mode open microphone (task 2-1)', () => {
       'started',
       expect.objectContaining({ messageId: 'later-1' }),
     );
-    expect((globalThis as any).__chatBubbleProps['held-1']?.forceShowTranscription).toBe(true);
+    expect(utils.queryByTestId('chat-bubble-held-1')).toBeNull();
+    expect(utils.queryByTestId('chat-bubble-later-1')).not.toBeNull();
 
     await act(async () => {
       mockAudio.__emitState('later-1', false, 'ended');
@@ -1644,7 +1701,12 @@ describe('ChatDetailScreen — call mode open microphone (task 2-1)', () => {
       ),
     ).toHaveLength(0);
 
-    // The other held reply is untouched: no done/started, still held and visible.
+    // The released reply is now rendered as a spoken line while the other
+    // held reply stays hidden.
+    expect(utils.queryByTestId('chat-bubble-held-play')).not.toBeNull();
+    expect(utils.queryByTestId('chat-bubble-held-other')).toBeNull();
+
+    // The other held reply is untouched: no done/started, still held and hidden.
     expect(
       mockSendSignal.mock.calls.filter(call => call[3]?.messageId === 'held-other'),
     ).toHaveLength(1); // only its hold-time interrupted signal
@@ -1654,7 +1716,6 @@ describe('ChatDetailScreen — call mode open microphone (task 2-1)', () => {
       'interrupted',
       { messageId: 'held-other', state: 'held', playedMs: 0 },
     );
-    expect((globalThis as any).__chatBubbleProps['held-other']?.forceShowTranscription).toBe(true);
 
     await act(async () => {
       mockAudio.__emitState('held-play', false, 'ended');
@@ -1672,9 +1733,8 @@ describe('ChatDetailScreen — call mode open microphone (task 2-1)', () => {
     await utils.unmount();
   });
 
-  it('plays a held bubble by tap and sends started and done as usual', async () => {
+  it('shows held replies one by one as a short transition releases them', async () => {
     const mockAudio = AudioPlayer as any;
-    const mockSendSignal = (EntitySessionService as any).sendPlaybackSignal as jest.Mock;
     (globalThis as any).__chatBubbleProps = {};
     mockAudio.__state.messageId = null;
     mockAudio.__state.entityId = null;
@@ -1695,55 +1755,146 @@ describe('ChatDetailScreen — call mode open microphone (task 2-1)', () => {
     });
     await flush();
 
-    getRecentConversationMessages.mockResolvedValue([audioMessage('held-tap')]);
+    getRecentConversationMessages.mockResolvedValue([
+      audioMessage('short-a'),
+      audioMessage('short-b'),
+    ]);
     await act(async () => {
       (EntitySessionService as any).emit('message:received', INTERACTION_ID, {
-        message_id: 'held-tap',
+        message_id: 'short-b',
       });
     });
     await flush();
     await flush();
 
-    await act(async () => {
-      opts.onVoiceActivity?.(false, 1600);
-    });
-    await flush();
-    await flush();
     expect(mockAudio.loadAudioForMessage).not.toHaveBeenCalled();
+    expect(utils.queryByTestId('chat-bubble-short-a')).toBeNull();
+    expect(utils.queryByTestId('chat-bubble-short-b')).toBeNull();
 
-    // Same AudioPlayer calls ChatBubble's play handler makes on a tap.
+    // 200 ms false transition (< 400 ms): release in order; only the one
+    // currently starting is shown, the queued next stays hidden until its turn.
     await act(async () => {
-      await mockAudio.loadAudioForMessage('held-tap', 'QUJDRA==', 'audio/wav', {
-        entityId: partnerEntityId,
-        drivesAvatar: true,
-      });
-      await mockAudio.resume();
+      opts.onVoiceActivity?.(false, 1200);
     });
     await flush();
-
-    expect(mockSendSignal).toHaveBeenCalledWith(
-      INTERACTION_ID,
-      partnerEntityId,
-      'started',
-      expect.objectContaining({ messageId: 'held-tap' }),
-    );
-
-    await act(async () => {
-      mockAudio.__emitState('held-tap', false, 'ended');
-    });
     await flush();
-    expect(mockSendSignal).toHaveBeenCalledWith(
-      INTERACTION_ID,
-      partnerEntityId,
-      'done',
-      expect.objectContaining({ messageId: 'held-tap' }),
-    );
-    expect(
-      mockSendSignal.mock.calls.filter(
-        call => call[2] === 'done' && call[3]?.messageId === 'held-tap',
-      ),
-    ).toHaveLength(1);
+
     expect(mockAudio.loadAudioForMessage).toHaveBeenCalledTimes(1);
+    expect(mockAudio.loadAudioForMessage.mock.calls[0][0]).toBe('short-a');
+    expect(utils.queryByTestId('chat-bubble-short-a')).not.toBeNull();
+    expect(utils.queryByTestId('chat-bubble-short-b')).toBeNull();
+
+    await act(async () => {
+      mockAudio.__emitState('short-a', false, 'ended');
+    });
+    await flush();
+    await flush();
+
+    expect(mockAudio.loadAudioForMessage).toHaveBeenCalledTimes(2);
+    expect(mockAudio.loadAudioForMessage.mock.calls[1][0]).toBe('short-b');
+    expect(utils.queryByTestId('chat-bubble-short-b')).not.toBeNull();
+    await utils.unmount();
+  });
+
+  it('hides a held reply again after a reload when the state is held in the data', async () => {
+    resetPlaybackTrackingForTests();
+    await markPlaybackStarted('held-reload');
+    (globalThis as any).__chatBubbleProps = {};
+    getRecentConversationMessages.mockResolvedValue([
+      { ...audioMessage('held-reload'), playback_state: 'held' as const },
+    ]);
+
+    const firstLaunch = await renderScreen();
+    await flush();
+    // The local started marker reveals it in the launch where it played.
+    expect((globalThis as any).__chatBubbleProps['held-reload']).toBeDefined();
+    await firstLaunch.unmount();
+
+    // App restart drops the launch marker; the held state in the data hides it.
+    resetPlaybackTrackingForTests();
+    (globalThis as any).__chatBubbleProps = {};
+    const reloaded = await renderScreen();
+    await flush();
+    expect((globalThis as any).__chatBubbleProps['held-reload']).toBeUndefined();
+    await reloaded.unmount();
+  });
+
+  it('hides a held reply in the chat and transcript, excludes it from unread, and renders it when data clears on reload', async () => {
+    resetPlaybackTrackingForTests();
+    (AsyncStorage.getItem as jest.Mock).mockResolvedValue(null);
+    (globalThis as any).__newMessagesDividerProps = undefined;
+    const own = {
+      ...audioMessage('own-before'),
+      sender_entity_id: ownEntityId,
+      entity_id: partnerEntityId,
+      is_read: true,
+    };
+    const held = {
+      ...audioMessage('held-hidden'),
+      playback_state: 'held' as const,
+      is_read: false,
+    };
+    const visible = { ...audioMessage('visible-unread'), is_read: false };
+    getRecentConversationMessages.mockResolvedValue([own, held, visible]);
+
+    const utils = await renderScreen();
+    await flush();
+
+    expect((globalThis as any).__chatBubbleProps['held-hidden']).toBeUndefined();
+    expect((globalThis as any).__chatBubbleProps['visible-unread']).toBeDefined();
+    // The unread divider counts only the visible unread reply.
+    expect((globalThis as any).__newMessagesDividerProps?.count).toBe(1);
+
+    await act(async () => {
+      setStageMode('fullscreen');
+    });
+    await flush();
+    await flush();
+    await act(async () => {
+      fireEvent.press(utils.getByTestId('call-hud-transcript-toggle'));
+    });
+    await flush();
+    expect(utils.getByTestId('call-transcript-close')).toBeTruthy();
+    expect((globalThis as any).__chatBubbleProps['held-hidden']).toBeUndefined();
+    expect((globalThis as any).__chatBubbleProps['visible-unread']).toBeDefined();
+    await utils.unmount();
+
+    // Reload with the engine row cleared: the reply now comes from the data.
+    (globalThis as any).__chatBubbleProps = {};
+    (globalThis as any).__newMessagesDividerProps = undefined;
+    getRecentConversationMessages.mockResolvedValue([
+      { ...audioMessage('cleared-reply'), playback_state: null },
+    ]);
+    const reloaded = await renderScreen();
+    await flush();
+    expect((globalThis as any).__chatBubbleProps['cleared-reply']).toBeDefined();
+    await reloaded.unmount();
+  });
+
+  it('keeps a held reply hidden after leaving call mode and re-entering', async () => {
+    resetPlaybackTrackingForTests();
+    (AsyncStorage.getItem as jest.Mock).mockResolvedValue(null);
+    getRecentConversationMessages.mockResolvedValue([
+      { ...audioMessage('held-stays'), playback_state: 'held' as const },
+    ]);
+
+    const utils = await renderScreen();
+    await act(async () => {
+      setStageMode('fullscreen');
+    });
+    await flush();
+    await flush();
+    expect((globalThis as any).__chatBubbleProps['held-stays']).toBeUndefined();
+
+    await act(async () => {
+      setStageMode('chat-only');
+    });
+    await flush();
+    await act(async () => {
+      setStageMode('fullscreen');
+    });
+    await flush();
+    expect((globalThis as any).__chatBubbleProps['held-stays']).toBeUndefined();
     await utils.unmount();
   });
 
@@ -1795,6 +1946,51 @@ describe('ChatDetailScreen — call mode open microphone (task 2-1)', () => {
     await utils.unmount();
   });
 
+  it('reports unheard replies before the first call phrase goes out', async () => {
+    resetPlaybackTrackingForTests();
+    (AsyncStorage.getItem as jest.Mock).mockResolvedValue(null);
+    const reply = {
+      ...audioMessage('call-reply-1'),
+      created_at: new Date(Date.now() + 60_000),
+      updated_at: new Date(Date.now() + 60_000),
+      audio_data: null,
+    };
+    getRecentConversationMessages.mockResolvedValue([reply]);
+    const order: string[] = [];
+    const sendSignal = (EntitySessionService as any).sendPlaybackSignal as jest.Mock;
+    sendSignal.mockImplementation(async (...args: any[]) => {
+      order.push(`signal:${args[3]?.state}`);
+    });
+    mockSendVoice.mockImplementation(async () => {
+      order.push('voice');
+    });
+
+    const utils = await renderScreen();
+    await act(async () => {
+      setStageMode('fullscreen');
+    });
+    await flush();
+    await flush();
+
+    const options = streamOptions[0];
+    await act(async () => {
+      pcmListeners[0](new Uint8Array(16000).fill(1));
+      options.onVoiceActivity?.(true, 1000);
+      options.onVoiceActivity?.(false, 1600);
+      options.onTranscript?.({ text: 'hello call', messageId: 'call-1' });
+    });
+    await flush();
+
+    expect(order).toEqual(['signal:unheard', 'voice']);
+    expect(sendSignal).toHaveBeenCalledWith(
+      INTERACTION_ID,
+      partnerEntityId,
+      'interrupted',
+      { messageId: 'call-reply-1', state: 'unheard', playedMs: 0 },
+    );
+    await utils.unmount();
+  });
+
   it('a failed local model download shows the retry and starts nothing', async () => {
     mockGetEntityModuleMapping.mockResolvedValue({
       entity_id: partnerEntityId,
@@ -1827,6 +2023,450 @@ describe('ChatDetailScreen — call mode open microphone (task 2-1)', () => {
     expect(mockStartStream).not.toHaveBeenCalled();
     expect(mockStartRecorder).not.toHaveBeenCalled();
     expect((globalThis as any).__callHudProps.micActive).toBe(false);
+    await utils.unmount();
+  });
+});
+
+describe('ChatDetailScreen — cut on stop (task 2-5)', () => {
+  const mockAudio = AudioPlayer as any;
+  const mockSendSignal = (EntitySessionService as any).sendPlaybackSignal as jest.Mock;
+
+  function setStageMode(mode: 'chat-only' | 'fullscreen') {
+    avatarStageActions.setAvatarsOff(false);
+    avatarStageActions.setEntityAvatarState(partnerEntityId, {
+      entity_id: partnerEntityId,
+      available_appearances: [{}],
+      active_appearance: {},
+      current_expression: null,
+      expression_set_ref: {},
+    });
+    avatarStageActions.setMode(partnerEntityId, mode);
+  }
+
+  async function startPartnerPlayback(
+    messageId: string,
+    positionSeconds: number,
+  ) {
+    mockAudio.__state.messageId = messageId;
+    mockAudio.__state.entityId = partnerEntityId;
+    mockAudio.__state.drivesAvatar = true;
+    mockAudio.__state.durationSeconds = 2;
+    mockAudio.__state.position = positionSeconds;
+    await act(async () => {
+      mockAudio.__emitState(messageId, true, 'playing');
+    });
+    await flush();
+  }
+
+  async function startAutoPlayedPartnerReply(
+    messageId: string,
+    positionSeconds: number,
+  ) {
+    getRecentConversationMessages.mockResolvedValue([audioMessage(messageId)]);
+    await act(async () => {
+      (EntitySessionService as any).emit('message:received', INTERACTION_ID, {
+        message_id: messageId,
+      });
+    });
+    await flush();
+    await flush();
+    expect(mockAudio.loadAudioForMessage).toHaveBeenCalledWith(
+      messageId,
+      expect.anything(),
+      'audio/wav',
+      { entityId: partnerEntityId, drivesAvatar: true },
+    );
+    mockAudio.__state.position = positionSeconds;
+  }
+
+  function cutCalls() {
+    return mockSendSignal.mock.calls.filter(
+      call => call[2] === 'interrupted' && call[3]?.state === 'cut',
+    );
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    resetPlaybackTrackingForTests();
+    (globalThis as any).__chatBubbleProps = {};
+    getRecentConversationMessages.mockReset();
+    getRecentConversationMessages.mockResolvedValue([]);
+    mockSendSignal.mockReset().mockResolvedValue(undefined);
+    mockAudio.__subscribers.clear();
+    mockAudio.__state.messageId = null;
+    mockAudio.__state.entityId = null;
+    mockAudio.__state.drivesAvatar = false;
+    mockAudio.__state.durationSeconds = 0;
+    mockAudio.__state.position = 0;
+    setStageMode('chat-only');
+  });
+
+  it('sends one hang-up cut when call-mode auto-play owns the playing reply', async () => {
+    const utils = await renderScreen();
+    await act(async () => {
+      setStageMode('fullscreen');
+    });
+    await flush();
+    await flush();
+    await startAutoPlayedPartnerReply('cut-hangup', 1.234);
+
+    await act(async () => {
+      fireEvent.press(utils.getByTestId('call-hud-exit'));
+    });
+    await flush();
+
+    expect(cutCalls()).toHaveLength(1);
+    expect(cutCalls()[0]).toEqual([
+      INTERACTION_ID,
+      partnerEntityId,
+      'interrupted',
+      { messageId: 'cut-hangup', state: 'cut', playedMs: 1234, cause: 'hangup' },
+    ]);
+    expect(mockAudio.stopSessionAudio).toHaveBeenCalledWith('hangup');
+    await utils.unmount();
+  });
+
+  it('sends one hang-up cut when leaving call mode programmatically during auto-play', async () => {
+    const utils = await renderScreen();
+    await act(async () => {
+      setStageMode('fullscreen');
+    });
+    await flush();
+    await flush();
+    await startAutoPlayedPartnerReply('cut-leave-mode', 0.75);
+
+    await act(async () => {
+      setStageMode('chat-only');
+    });
+    await flush();
+
+    expect(cutCalls()).toHaveLength(1);
+    expect(cutCalls()[0][3]).toEqual({
+      messageId: 'cut-leave-mode',
+      state: 'cut',
+      playedMs: 750,
+      cause: 'hangup',
+    });
+    expect(mockAudio.stopSessionAudio).toHaveBeenCalledWith('hangup');
+    await utils.unmount();
+  });
+
+  it('sends cut when leaving the chat screen while a voice message plays', async () => {
+    const utils = await renderScreen();
+    await startPartnerPlayback('cut-leave-chat', 1.5);
+
+    await act(async () => {
+      utils.unmount();
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(cutCalls()).toHaveLength(1);
+    expect(cutCalls()[0][3]).toEqual({
+      messageId: 'cut-leave-chat',
+      state: 'cut',
+      playedMs: 1500,
+      cause: 'left',
+    });
+  });
+
+  it('sends cut for the previous reply when another of her bubbles takes the player', async () => {
+    const utils = await renderScreen();
+    await startPartnerPlayback('cut-previous', 1.75);
+
+    await act(async () => {
+      await mockAudio.loadAudioForMessage('cut-next', 'QUJDRA==', 'audio/wav', {
+        entityId: partnerEntityId,
+        drivesAvatar: true,
+      });
+    });
+    await flush();
+
+    expect(cutCalls()).toHaveLength(1);
+    expect(cutCalls()[0][3]).toEqual({
+      messageId: 'cut-previous',
+      state: 'cut',
+      playedMs: 1750,
+      cause: 'replaced',
+    });
+    await utils.unmount();
+  });
+
+  it('sends cut on a stop control/path and treats a stop at zero as 0 ms', async () => {
+    const utils = await renderScreen();
+    await startPartnerPlayback('cut-zero', 0);
+
+    await act(async () => {
+      await mockAudio.stop();
+    });
+    await flush();
+
+    expect(cutCalls()).toHaveLength(1);
+    expect(cutCalls()[0][3]).toEqual({
+      messageId: 'cut-zero',
+      state: 'cut',
+      playedMs: 0,
+      cause: 'other',
+    });
+    await utils.unmount();
+  });
+
+  it('sends no cut on a natural end', async () => {
+    const utils = await renderScreen();
+    await startPartnerPlayback('cut-natural', 1.5);
+
+    await act(async () => {
+      mockAudio.__emitState('cut-natural', false, 'ended');
+    });
+    await flush();
+
+    expect(cutCalls()).toHaveLength(0);
+    expect(mockSendSignal).toHaveBeenCalledWith(
+      INTERACTION_ID,
+      partnerEntityId,
+      'done',
+      expect.objectContaining({ messageId: 'cut-natural' }),
+    );
+    await utils.unmount();
+  });
+
+  it('sends no cut on a pause or a pause followed by resume', async () => {
+    const utils = await renderScreen();
+    await startPartnerPlayback('cut-pause', 1.2);
+
+    await act(async () => {
+      mockAudio.__emitState('cut-pause', false, 'paused');
+    });
+    await flush();
+    expect(cutCalls()).toHaveLength(0);
+
+    await act(async () => {
+      mockAudio.__emitState('cut-pause', true, 'playing');
+    });
+    await flush();
+    expect(cutCalls()).toHaveLength(0);
+
+    await act(async () => {
+      mockAudio.__emitState('cut-pause', false, 'ended');
+    });
+    await flush();
+    expect(cutCalls()).toHaveLength(0);
+    await utils.unmount();
+  });
+
+  it('sends cut at the position on a pause followed by a stop', async () => {
+    const utils = await renderScreen();
+    await startPartnerPlayback('cut-pause-stop', 1.5);
+
+    await act(async () => {
+      mockAudio.__emitState('cut-pause-stop', false, 'paused');
+    });
+    await flush();
+    expect(cutCalls()).toHaveLength(0);
+
+    mockAudio.__state.position = 1.5;
+    await act(async () => {
+      await mockAudio.stop();
+    });
+    await flush();
+
+    expect(cutCalls()).toHaveLength(1);
+    expect(cutCalls()[0][3]).toEqual({
+      messageId: 'cut-pause-stop',
+      state: 'cut',
+      playedMs: 1500,
+      cause: 'other',
+    });
+    await utils.unmount();
+  });
+});
+
+describe('ChatDetailScreen — unheard trigger (task 2-2c)', () => {
+  const mockAudio = AudioPlayer as any;
+  const mockSendSignal = (EntitySessionService as any).sendPlaybackSignal as jest.Mock;
+  const mockSendText = (EntitySessionService as any).sendTextMessage as jest.Mock;
+  const mockNewAudio = (EntitySessionService as any).newAudioMessage as jest.Mock;
+  const mockSendCombined = (EntitySessionService as any).sendCombinedMessage as jest.Mock;
+
+  function freshAudioMessage(id: string) {
+    return {
+      ...audioMessage(id),
+      audio_data: null,
+      created_at: new Date(Date.now() + 60_000),
+      updated_at: new Date(Date.now() + 60_000),
+    };
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    resetPlaybackTrackingForTests();
+    (globalThis as any).__chatBubbleProps = {};
+    getRecentConversationMessages.mockReset();
+    getRecentConversationMessages.mockResolvedValue([]);
+    mockSendSignal.mockReset().mockResolvedValue(undefined);
+    mockSendText.mockReset().mockResolvedValue(undefined);
+    mockNewAudio.mockReset().mockResolvedValue(undefined);
+    mockSendCombined.mockReset().mockResolvedValue(undefined);
+    (EntitySessionService as any).getPendingMessages.mockReturnValue([]);
+    (EntitySessionService as any).getPendingMessage.mockReturnValue(null);
+    (EntitySessionService as any).getInteractionSession.mockReturnValue(null);
+    mockAudio.__subscribers.clear();
+    mockAudio.__state.messageId = null;
+    mockAudio.__state.entityId = null;
+    mockAudio.__state.drivesAvatar = false;
+    mockAudio.__state.durationSeconds = 0;
+    mockAudio.__state.position = 0;
+    avatarStageActions.setAvatarsOff(false);
+    avatarStageActions.setMode(partnerEntityId, 'chat-only');
+  });
+
+  it('sends unheard and awaits it before the text send goes out', async () => {
+    getRecentConversationMessages.mockResolvedValue([freshAudioMessage('unheard-text')]);
+    const order: string[] = [];
+    let releaseSignal!: () => void;
+    mockSendSignal.mockImplementation((...args: any[]) => {
+      order.push(`signal:${args[3]?.state}:${args[3]?.messageId}`);
+      return new Promise<void>(resolve => {
+        releaseSignal = resolve;
+      });
+    });
+    mockSendText.mockImplementation(async () => {
+      order.push('message');
+    });
+
+    const utils = await renderScreen();
+    const input = utils.getByTestId('chat-input-mock');
+    let sendPromise: Promise<void>;
+    await act(async () => {
+      sendPromise = input.props.onSendText('hello');
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(order).toEqual(['signal:unheard:unheard-text']);
+    expect(mockSendSignal).toHaveBeenCalledWith(
+      INTERACTION_ID,
+      partnerEntityId,
+      'interrupted',
+      { messageId: 'unheard-text', state: 'unheard', playedMs: 0 },
+    );
+    expect(mockSendText).not.toHaveBeenCalled();
+
+    releaseSignal();
+    await act(async () => {
+      await sendPromise!;
+    });
+    await flush();
+
+    expect(order).toEqual([
+      'signal:unheard:unheard-text',
+      'message',
+    ]);
+
+    // Reported locally: the next turn does not send it again.
+    mockSendSignal.mockClear();
+    mockSendText.mockImplementation(async () => undefined);
+    await act(async () => {
+      await input.props.onSendText('again');
+    });
+    await flush();
+    expect(mockSendSignal).not.toHaveBeenCalledWith(
+      INTERACTION_ID,
+      partnerEntityId,
+      'interrupted',
+      expect.objectContaining({ messageId: 'unheard-text' }),
+    );
+    await utils.unmount();
+  });
+
+  it('sends unheard before the voice note confirmation send goes out', async () => {
+    getRecentConversationMessages.mockResolvedValue([freshAudioMessage('unheard-voice')]);
+    const pending = {
+      id: 'pending-voice',
+      interactionId: INTERACTION_ID,
+      entity_id: ownEntityId,
+      sender_entity_id: ownEntityId,
+      content: 'voice text',
+      message_type: 'audio',
+      audio_data: 'QUJDRA==',
+      audio_mime_type: 'audio/wav',
+      audio_duration: 1,
+      image_data: null,
+      image_mime_type: null,
+      reply_to_message_id: null,
+      created_at: new Date(),
+    };
+    (EntitySessionService as any).getPendingMessages.mockReturnValue([pending]);
+    (EntitySessionService as any).getPendingMessage.mockImplementation((id: string) =>
+      id === pending.id ? pending : null,
+    );
+    (EntitySessionService as any).getInteractionSession.mockReturnValue({
+      interactionId: INTERACTION_ID,
+      ownEntityId,
+      participantIds: [ownEntityId, partnerEntityId],
+      replyMode: 'realistic',
+      connections: new Map(),
+    });
+    const order: string[] = [];
+    mockSendSignal.mockImplementation(async (...args: any[]) => {
+      order.push(`signal:${args[3]?.state}:${args[3]?.messageId}`);
+    });
+    mockSendCombined.mockImplementation(async () => {
+      order.push('voice');
+    });
+
+    const utils = await renderScreen();
+    const pendingProps = (globalThis as any).__chatBubbleProps['pending-voice'];
+    expect(pendingProps).toBeTruthy();
+
+    await act(async () => {
+      await pendingProps.onSendMessage('pending-voice', 'voice text');
+    });
+    await flush();
+
+    expect(order).toEqual(['signal:unheard:unheard-voice', 'voice']);
+    expect(mockSendSignal).toHaveBeenCalledWith(
+      INTERACTION_ID,
+      partnerEntityId,
+      'interrupted',
+      { messageId: 'unheard-voice', state: 'unheard', playedMs: 0 },
+    );
+    await utils.unmount();
+  });
+
+  it('sends unheard before a voice note enters the transcription flow', async () => {
+    getRecentConversationMessages.mockResolvedValue([freshAudioMessage('unheard-audio')]);
+    const order: string[] = [];
+    mockSendSignal.mockImplementation(async (...args: any[]) => {
+      order.push(`signal:${args[3]?.state}:${args[3]?.messageId}`);
+    });
+    mockNewAudio.mockImplementation(async () => {
+      order.push('audio');
+    });
+    const utils = await renderScreen();
+    const input = utils.getByTestId('chat-input-mock');
+    await act(async () => {
+      await input.props.onSendAudio('QUJDRA==', 'audio/wav', 1);
+    });
+    await flush();
+    expect(order).toEqual(['signal:unheard:unheard-audio', 'audio']);
+    await utils.unmount();
+  });
+
+  it('never reports older rows and skips already reported rows', async () => {
+    getRecentConversationMessages.mockResolvedValue([
+      { ...audioMessage('old-reply'), audio_data: null },
+      { ...freshAudioMessage('held-reply'), playback_state: 'held' },
+    ]);
+    const utils = await renderScreen();
+    const input = utils.getByTestId('chat-input-mock');
+    await act(async () => {
+      await input.props.onSendText('hello');
+    });
+    await flush();
+    expect(
+      mockSendSignal.mock.calls.filter(call => call[2] === 'interrupted'),
+    ).toHaveLength(0);
     await utils.unmount();
   });
 });

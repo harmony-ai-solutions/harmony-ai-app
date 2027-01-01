@@ -22,6 +22,10 @@ import * as providersRepo from '../providers';
 import * as modulesRepo from '../modules';
 import * as userEntitiesRepo from '../userEntities';
 import * as ragRepo from '../ragCollections';
+import {
+  rememberHeldPlaybackIds,
+  resetPlaybackTrackingForTests,
+} from '../../../playbackTrackingStore';
 
 const CONN = {
   wsPort: 1,
@@ -105,6 +109,51 @@ describe('interactions adapter', () => {
     expect(last?.id).toBe('m2');
   });
 
+  it('skips a held newest message and returns the previous visible reply', async () => {
+    const server = createMockManagementServer([
+      {
+        method: 'GET',
+        path: /messages/,
+        json: {
+          messages: [
+            {
+              id: 'visible',
+              entity_id: 'e1',
+              sender_entity_id: 'e2',
+              content: 'visible',
+              message_type: 'combined',
+              emotional_state_bits: 0,
+              is_recon_followup: false,
+              is_edited: false,
+              created_at: '2026-10-11T10:00:00Z',
+              updated_at: '2026-10-11T10:00:00Z',
+              deleted_at: null,
+            },
+            {
+              id: 'held',
+              entity_id: 'e1',
+              sender_entity_id: 'e2',
+              content: 'held',
+              message_type: 'combined',
+              playback_state: 'held',
+              emotional_state_bits: 0,
+              is_recon_followup: false,
+              is_edited: false,
+              created_at: '2026-10-11T10:05:00Z',
+              updated_at: '2026-10-11T10:05:00Z',
+              deleted_at: null,
+            },
+          ],
+          has_more: false,
+          next_cursor: null,
+        },
+      },
+    ]);
+    install(server);
+    const last = await interactionsRepo.getLastInteractionMessage('e1', 'e1+e2');
+    expect(last?.id).toBe('visible');
+  });
+
   it('write paths throw EngineApiUnsupportedError', async () => {
     await expect(
       interactionsRepo.createInteraction({} as never),
@@ -113,6 +162,25 @@ describe('interactions adapter', () => {
 });
 
 describe('global inbox adapter (task 02-1)', () => {
+  const messageDto = (over: Record<string, unknown> = {}) => ({
+    id: 'm1',
+    entity_id: 'user',
+    sender_entity_id: 'e2',
+    interaction_id: 'i1',
+    content: 'text',
+    message_type: 'combined',
+    audio_mime_type: 'audio/wav',
+    emotional_state_bits: 0,
+    is_recon_followup: false,
+    is_edited: false,
+    is_pinned: false,
+    is_read: false,
+    playback_state: null,
+    created_at: '2026-10-11T10:00:00Z',
+    updated_at: '2026-10-11T10:00:00Z',
+    deleted_at: null,
+    ...over,
+  });
   const globalRow = (over: Record<string, unknown> = {}) => ({
     ...chatListRow(),
     entity_id: 'e2',
@@ -203,6 +271,221 @@ describe('global inbox adapter (task 02-1)', () => {
 
     expect(page.hasMore).toBe(true);
     expect(page.nextOffset).toBe(20);
+  });
+
+  it('hides a held last message from the preview and unread count, using the previous visible reply', async () => {
+    const server = createMockManagementServer([
+      {
+        method: 'GET',
+        path: '/api/entities/chat-list',
+        json: {
+          conversations: [
+            globalRow({
+              unread_count: 2,
+              last_message: messageDto({
+                id: 'held-last',
+                playback_state: 'held',
+                content: 'held text',
+                is_read: false,
+                created_at: '2026-10-11T10:05:00Z',
+              }),
+              last_message_at: '2026-10-11T10:05:00Z',
+            }),
+          ],
+          has_more: false,
+          next_offset: null,
+        },
+      },
+      {
+        method: 'GET',
+        path: /messages/,
+        json: {
+          messages: [
+            messageDto({
+              id: 'visible-prev',
+              content: 'visible text',
+              is_read: false,
+              created_at: '2026-10-11T10:00:00Z',
+            }),
+            messageDto({
+              id: 'held-last',
+              playback_state: 'held',
+              content: 'held text',
+              is_read: false,
+              created_at: '2026-10-11T10:05:00Z',
+            }),
+          ],
+          has_more: false,
+          next_cursor: null,
+        },
+      },
+    ]);
+    install(server);
+
+    const page = await interactionsRepo.getGlobalInboxPage('user', {
+      limit: 20,
+      offset: 0,
+    });
+
+    expect(page.rows[0].lastMessage?.id).toBe('visible-prev');
+    expect(page.rows[0].lastMessage?.content).toBe('visible text');
+    expect(page.rows[0].unreadCount).toBe(1);
+    expect(page.rows[0].lastMessageAt).toBe('2026-10-11T10:00:00.000Z');
+
+    const call = server.lastCall('GET', /messages/)!;
+    expect(call.query.limit).toBe('50');
+  });
+
+  it('excludes an older superseded held reply from the unread count under a visible latest reply', async () => {
+    const server = createMockManagementServer([
+      {
+        method: 'GET',
+        path: '/api/entities/chat-list',
+        json: {
+          conversations: [
+            globalRow({
+              unread_count: 2,
+              last_message: messageDto({
+                id: 'later-visible',
+                content: 'later reply',
+                is_read: false,
+                created_at: '2026-10-11T10:05:00Z',
+              }),
+              last_message_at: '2026-10-11T10:05:00Z',
+            }),
+          ],
+          has_more: false,
+          next_offset: null,
+        },
+      },
+      {
+        method: 'GET',
+        path: /messages/,
+        json: {
+          messages: [
+            messageDto({
+              id: 'superseded-held',
+              playback_state: 'held',
+              content: 'hidden old reply',
+              is_read: false,
+              created_at: '2026-10-11T10:00:00Z',
+            }),
+            messageDto({
+              id: 'later-visible',
+              content: 'later reply',
+              is_read: false,
+              created_at: '2026-10-11T10:05:00Z',
+            }),
+          ],
+          has_more: false,
+          next_cursor: null,
+        },
+      },
+    ]);
+    install(server);
+
+    const page = await interactionsRepo.getGlobalInboxPage('user', {
+      limit: 20,
+      offset: 0,
+    });
+
+    expect(page.rows[0].lastMessage?.id).toBe('later-visible');
+    expect(page.rows[0].unreadCount).toBe(1);
+  });
+
+  it('hides a call-mode held reply from preview and unread before its state syncs', async () => {
+    resetPlaybackTrackingForTests();
+    rememberHeldPlaybackIds(['held-early']);
+    const server = createMockManagementServer([
+      {
+        method: 'GET',
+        path: '/api/entities/chat-list',
+        json: {
+          conversations: [
+            globalRow({
+              unread_count: 1,
+              last_message: messageDto({
+                id: 'held-early',
+                playback_state: null,
+                content: 'held before sync',
+                is_read: false,
+                created_at: '2026-10-11T10:05:00Z',
+              }),
+              last_message_at: '2026-10-11T10:05:00Z',
+            }),
+          ],
+          has_more: false,
+          next_offset: null,
+        },
+      },
+      {
+        method: 'GET',
+        path: /messages/,
+        json: {
+          messages: [
+            messageDto({
+              id: 'visible-before',
+              content: 'visible before',
+              is_read: true,
+              created_at: '2026-10-11T10:00:00Z',
+            }),
+            messageDto({
+              id: 'held-early',
+              playback_state: null,
+              content: 'held before sync',
+              is_read: false,
+              created_at: '2026-10-11T10:05:00Z',
+            }),
+          ],
+          has_more: false,
+          next_cursor: null,
+        },
+      },
+    ]);
+    install(server);
+
+    const page = await interactionsRepo.getGlobalInboxPage('user', {
+      limit: 20,
+      offset: 0,
+    });
+    expect(page.rows[0].lastMessage?.id).toBe('visible-before');
+    expect(page.rows[0].unreadCount).toBe(0);
+    resetPlaybackTrackingForTests();
+  });
+
+  it('drops a held-only preview and its unread when the messages read fails', async () => {
+    const server = createMockManagementServer([
+      {
+        method: 'GET',
+        path: '/api/entities/chat-list',
+        json: {
+          conversations: [
+            globalRow({
+              unread_count: 1,
+              last_message: messageDto({
+                id: 'held-only',
+                playback_state: 'held',
+                content: 'secret',
+                is_read: false,
+              }),
+              last_message_at: '2026-10-11T10:05:00Z',
+            }),
+          ],
+          has_more: false,
+          next_offset: null,
+        },
+      },
+    ]);
+    install(server);
+
+    const page = await interactionsRepo.getGlobalInboxPage('user', {
+      limit: 20,
+      offset: 0,
+    });
+
+    expect(page.rows[0].lastMessage).toBeNull();
+    expect(page.rows[0].lastMessageAt).toBeNull();
+    expect(page.rows[0].unreadCount).toBe(0);
   });
 
   it('forwards offset for later pages and omits include_archived when not asked', async () => {

@@ -58,6 +58,7 @@ import type {
 import { parseBuffer } from 'music-metadata';
 import { Buffer } from 'buffer';
 import RNFS from 'react-native-fs';
+import type { PlaybackInterruptionCause } from './playbackSignals';
 import { createLogger } from '../utils/logger';
 import {
   audioExtensionFor,
@@ -107,6 +108,10 @@ export interface AudioPlaybackEvent {
   durationSeconds: number;
   /** Host-clock ms. */
   at: number;
+  /** Player position (seconds) at a stop, when captured before teardown. */
+  positionSeconds?: number;
+  /** Why a stopped track was stopped (cut cause); absent when not applicable. */
+  cause?: PlaybackInterruptionCause;
   /** Present on `kind: 'loaded'` only. */
   base64?: string | null;
   mimeType?: string;
@@ -162,6 +167,19 @@ export class AudioPlayer {
   private playbackSubscribers = new Set<(event: AudioPlaybackEvent) => void>();
   /** RNTP event listeners are attached once, after `setupPlayer`. */
   private playerEventsAttached = false;
+  /** Coalesces overlapping stop() calls into one stopped event. */
+  private stopInFlight: Promise<void> | null = null;
+  /**
+   * Cause and position of a stop() in progress. A native RNTP Stopped/None
+   * state can arrive while `TrackPlayer.stop()`/`reset()` await, before the
+   * explicit stopped emit; it then carries this cause/position instead of
+   * winning as a causeless stop. Only one stopped event is emitted per stop.
+   */
+  private pendingStop: {
+    cause: PlaybackInterruptionCause;
+    positionSeconds: number;
+    emitted: boolean;
+  } | null = null;
 
   /**
    * Subscribe to playback notifications (avatar lip sync binds here, once).
@@ -259,18 +277,110 @@ export class AudioPlayer {
     }
   }
 
-  /** Emit a transport state event for the currently loaded track. */
-  private emitState(playing: boolean, reason: AudioPlaybackReason): void {
-    this.emitPlayback({
-      kind: 'state',
-      playing,
-      reason,
+  private captureTrackSnapshot(): {
+    messageId: string | null;
+    entityId: string | null;
+    drivesAvatar: boolean;
+    durationSeconds: number;
+  } {
+    return {
       messageId: this.currentMessageId,
       entityId: this.entityId,
       drivesAvatar: this.drivesAvatar,
       durationSeconds: this.durationSeconds,
+    };
+  }
+
+  private emitStateFor(
+    track: {
+      messageId: string | null;
+      entityId: string | null;
+      drivesAvatar: boolean;
+      durationSeconds: number;
+    },
+    playing: boolean,
+    reason: AudioPlaybackReason,
+    positionSeconds?: number,
+    cause?: PlaybackInterruptionCause,
+  ): void {
+    this.emitPlayback({
+      kind: 'state',
+      playing,
+      reason,
+      messageId: track.messageId,
+      entityId: track.entityId,
+      drivesAvatar: track.drivesAvatar,
+      durationSeconds: track.durationSeconds,
       at: Date.now(),
+      ...(typeof positionSeconds === 'number' && Number.isFinite(positionSeconds)
+        ? { positionSeconds }
+        : {}),
+      ...(cause ? { cause } : {}),
     });
+  }
+
+  /** Emit a transport state event for the currently loaded track. */
+  private emitState(
+    playing: boolean,
+    reason: AudioPlaybackReason,
+    positionSeconds?: number,
+    cause?: PlaybackInterruptionCause,
+  ): void {
+    if (!playing && reason === 'stopped' && this.pendingStop) {
+      if (this.pendingStop.emitted) return;
+      this.pendingStop.emitted = true;
+      const position =
+        typeof positionSeconds === 'number' && Number.isFinite(positionSeconds)
+          ? positionSeconds
+          : this.pendingStop.positionSeconds;
+      const effectiveCause = cause ?? this.pendingStop.cause;
+      this.emitStateFor(
+        this.captureTrackSnapshot(),
+        playing,
+        reason,
+        position,
+        effectiveCause,
+      );
+      return;
+    }
+    this.emitStateFor(this.captureTrackSnapshot(), playing, reason, positionSeconds, cause);
+  }
+
+  /** Player position (seconds), or 0 when unavailable. */
+  private async readPositionSecondsSafe(): Promise<number> {
+    const player = TrackPlayer as unknown as {
+      getProgress?: () => Promise<{ position?: number }>;
+    };
+    if (typeof player.getProgress !== 'function') return 0;
+    try {
+      const progress = await player.getProgress();
+      const position = progress?.position;
+      return typeof position === 'number' && Number.isFinite(position)
+        ? Math.max(0, position)
+        : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  /**
+   * Announce the previous track as stopped before a new track takes the
+   * player. The event carries the previous track's identity and its position
+   * so the cut signal (2-5) reports the right message.
+   */
+  private async emitReplacedTrackStopped(
+    previous: {
+      messageId: string | null;
+      entityId: string | null;
+      drivesAvatar: boolean;
+      durationSeconds: number;
+    } | null,
+    nextMessageId: string | null,
+  ): Promise<void> {
+    if (!previous || !previous.messageId) return;
+    if (previous.messageId === nextMessageId) return;
+    const positionSeconds = await this.readPositionSecondsSafe();
+    this.emitStateFor(previous, false, 'stopped', positionSeconds, 'replaced');
   }
 
   /** Emit the `loaded` notification (bytes + role) after a track is queued. */
@@ -371,6 +481,7 @@ export class AudioPlayer {
     messageId?: string,
     role?: AudioPlaybackRole,
   ): Promise<void> {
+    const previous = this.captureTrackSnapshot();
     // Ownership follows the LAST requested track. Assigned BEFORE any await:
     // a session teardown landing between `initialize()`/the file write and the
     // old post-await assignment could otherwise observe the PREVIOUS owner and
@@ -397,6 +508,8 @@ export class AudioPlayer {
         mimeType,
         messageId ?? 'preview',
       );
+
+      await this.emitReplacedTrackStopped(previous, messageId ?? null);
 
       const track: Track = {
         id: `audio_${Date.now()}`,
@@ -433,6 +546,7 @@ export class AudioPlayer {
     mimeType: string = 'audio/wav',
     role?: AudioPlaybackRole,
   ): Promise<void> {
+    const previous = this.captureTrackSnapshot();
     // Ownership FIRST, before any await — see {@link playAudio}.
     this.currentMessageId = messageId;
     // The chat path is the only one that can drive an avatar: `drivesAvatar`
@@ -448,6 +562,8 @@ export class AudioPlayer {
     }
 
     const path = await this.materializeTrackFile(base64Audio, mimeType, messageId);
+
+    await this.emitReplacedTrackStopped(previous, messageId);
 
     const track: Track = {
       id: `audio_${Date.now()}`,
@@ -607,16 +723,35 @@ export class AudioPlayer {
    * own the player; session teardown must use {@link stopSessionAudio} so a
    * config-screen preview is never killed by a chat teardown.
    */
-  async stop(): Promise<void> {
-    await TrackPlayer.stop();
-    await TrackPlayer.reset();
-    this.emitState(false, 'stopped');
-    // Clear the current message ID when stopping
-    this.currentMessageId = null;
-    this.entityId = null;
-    this.drivesAvatar = false;
-    this.loadedBase64 = null;
-    this.durationSeconds = 0;
+  async stop(cause: PlaybackInterruptionCause = 'other'): Promise<void> {
+    if (this.stopInFlight) return this.stopInFlight;
+    const run = (async () => {
+      // Capture the player's position BEFORE stopping/resetting the queue:
+      // RNTP reports zero once the queue is cleared, while the cut signal
+      // needs how far the reply got (2-5; zero is a valid position).
+      const positionSeconds = await this.readPositionSecondsSafe();
+      const pending = { cause, positionSeconds, emitted: false };
+      this.pendingStop = pending;
+      try {
+        await TrackPlayer.stop();
+        await TrackPlayer.reset();
+        this.emitState(false, 'stopped', positionSeconds, cause);
+        // Clear the current message ID when stopping
+        this.currentMessageId = null;
+        this.entityId = null;
+        this.drivesAvatar = false;
+        this.loadedBase64 = null;
+        this.durationSeconds = 0;
+      } finally {
+        if (this.pendingStop === pending) this.pendingStop = null;
+      }
+    })();
+    this.stopInFlight = run;
+    try {
+      await run;
+    } finally {
+      if (this.stopInFlight === run) this.stopInFlight = null;
+    }
   }
 
   /**
@@ -634,10 +769,12 @@ export class AudioPlayer {
    * audio): this removes the recurring 'player_not_initialized' WARN the old
    * unconditional call produced on every chat exit.
    */
-  async stopSessionAudio(): Promise<void> {
+  async stopSessionAudio(
+    cause: PlaybackInterruptionCause = 'other',
+  ): Promise<void> {
     if (!this.isInitialized) return;
     if (this.currentMessageId === null) return;
-    await this.stop();
+    await this.stop(cause);
   }
 
   /**

@@ -9,6 +9,7 @@
  */
 
 import type { AudioPlaybackEvent } from './AudioPlayer';
+import type { PlaybackInterruptionCause } from './playbackSignals';
 
 export interface AutoPlayMessage {
   id: string;
@@ -34,7 +35,7 @@ export interface CallModeAutoPlayerDeps {
   isMessageLoaded: (messageId: string) => boolean;
   loadAudio: (message: AutoPlayMessage, base64Audio: string) => Promise<void>;
   resume: () => Promise<void>;
-  stop: () => Promise<void>;
+  stop: (cause?: PlaybackInterruptionCause) => Promise<void>;
   subscribePlayback: (listener: (event: AudioPlaybackEvent) => void) => () => void;
   onActiveMessageChange: (messageId: string | null) => void;
   onPlaybackStart?: (message: AutoPlayMessage) => void;
@@ -42,12 +43,16 @@ export interface CallModeAutoPlayerDeps {
   /**
    * Retained for compatibility; held replies are no longer dismissed with a
    * `done` signal when another reply plays. Their audio stays on the engine
-   * until the user taps them or `TTS_PLAY_HELD` plays them.
+   * until `TTS_PLAY_HELD` plays them (D359: they are hidden from the user).
    */
   onPlaybackSuperseded?: (message: AutoPlayMessage) => void;
   /** Called once per message at the moment it is held (interrupted state held). */
   onMessageHeld?: (message: AutoPlayMessage) => void;
-  /** Current held reply ids (for visible transcript text while held). */
+  /**
+   * Current held reply ids, in arrival order. Visibility-only (D359): the
+   * screen hides these before the held state reaches it through sync; there is
+   * no tap path.
+   */
   onHeldMessageIdsChange?: (messageIds: string[]) => void;
   onError?: (error: unknown, message?: AutoPlayMessage) => void;
 }
@@ -71,8 +76,14 @@ export class CallModeAutoPlayer {
     this.unsubscribe = deps.subscribePlayback(event => this.handlePlaybackEvent(event));
   }
 
-  /** Toggle call mode. Disabling drops the queue and stops an auto-play track. */
-  setEnabled(enabled: boolean): void {
+  /**
+   * Toggle call mode. Disabling drops the queue and stops an auto-play track
+   * with `stopCause` as the first stop event (ending call mode is a hang-up).
+   */
+  setEnabled(
+    enabled: boolean,
+    stopCause: PlaybackInterruptionCause = 'hangup',
+  ): void {
     if (this.disposed || this.enabled === enabled) return;
     this.enabled = enabled;
     this.epoch += 1;
@@ -89,10 +100,18 @@ export class CallModeAutoPlayer {
       this.deps.onActiveMessageChange(null);
       if (current) {
         // Only stop when auto-play owns the loaded track; a manual tap that
-        // began while disabled is left alone.
-        void Promise.resolve()
-          .then(() => this.deps.stop())
-          .catch(error => this.deps.onError?.(error, current));
+        // began while disabled is left alone. Invoke the stop synchronously so
+        // this disabled path owns the first stopped event and its cause.
+        try {
+          const result = this.deps.stop(stopCause);
+          if (result && typeof (result as Promise<void>).catch === 'function') {
+            (result as Promise<void>).catch(error =>
+              this.deps.onError?.(error, current),
+            );
+          }
+        } catch (error) {
+          this.deps.onError?.(error, current);
+        }
         if (started) this.deps.onPlaybackEnd?.(current, 'stopped');
       }
       return;
@@ -274,15 +293,12 @@ export class CallModeAutoPlayer {
     this.notifyHeldChange();
   }
 
-  private removeHeldSilently(messageId: string): void {
-    const index = this.held.findIndex(message => message.id === messageId);
-    if (index < 0) return;
-    this.held.splice(index, 1);
-    this.notifyHeldChange();
-  }
-
   private notifyHeldChange(): void {
-    this.deps.onHeldMessageIdsChange?.(this.held.map(message => message.id));
+    try {
+      this.deps.onHeldMessageIdsChange?.(this.held.map(message => message.id));
+    } catch (error) {
+      this.deps.onError?.(error);
+    }
   }
 
   private releaseActive(): void {
@@ -293,21 +309,6 @@ export class CallModeAutoPlayer {
 
   private handlePlaybackEvent(event: AudioPlaybackEvent): void {
     if (this.disposed || !this.enabled) return;
-
-    // A held bubble played by a tap (or another path) leaves the hold without
-    // a supersession done; its own started/done are reported by the player.
-    if (
-      event.messageId &&
-      (event.kind === 'loaded' ||
-        (event.kind === 'state' &&
-          (event.playing ||
-            event.reason === 'ended' ||
-            event.reason === 'stopped' ||
-            event.reason === 'error')))
-    ) {
-      this.removeHeldSilently(event.messageId);
-    }
-
     if (!this.active) return;
 
     if (event.kind === 'loaded') {
