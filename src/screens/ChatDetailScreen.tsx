@@ -88,6 +88,8 @@ import { ensureCallMicPermission } from '../services/callModeMicPermission';
 import {
   enterCallAudioSession,
   leaveCallAudioSession,
+  reassertCallAudioRoute,
+  subscribeCallAudioInterrupted,
 } from '../services/callAudioSession';
 import { resolveEntityVadProvider } from '../services/voiceInput/entityVadProvider';
 import {
@@ -1023,6 +1025,77 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
     if (active) setIsRecording(false);
     return () => {
       (EntitySessionService as any).setCallModeActive?.(avatarEntityId, false);
+    };
+  }, [avatarMode, avatarEntityId]);
+
+  // External audio interruptions (realtime-stage 2-6): subscribe before
+  // entering the native session so an immediate focus loss is not missed.
+  // On began: cut the playing reply at its position with cause `interruption`
+  // through the 2-5 path, pause the open microphone without ending the stream,
+  // and hold replies (the auto-player stays in its suppressed state). On
+  // ended: resume the microphone, re-assert the route, leave held replies held
+  // (nothing plays by itself), and send CALL_INTERRUPTED once on the speaker's
+  // connection with the elapsed interruption duration and cause.
+  useEffect(() => {
+    if (avatarMode !== 'fullscreen') return undefined;
+    let subscribed = true;
+    let interruptedAt: number | null = null;
+    const unsubscribe = subscribeCallAudioInterrupted(event => {
+      if (!subscribed) return;
+      if (event.phase === 'began') {
+        if (interruptedAt !== null) return;
+        interruptedAt = Date.now();
+        // Stop any next queued reply from draining after the cut; held replies
+        // stay in the held set (no short-transition release, no disable).
+        autoPlayerRef.current?.suspendForInterruption();
+        if (typeof AudioPlayer.stopSessionAudio === 'function') {
+          void Promise.resolve(AudioPlayer.stopSessionAudio('interruption')).catch(error =>
+            log.warn('Call-mode interruption audio stop failed:', error),
+          );
+        }
+        const controller = callMicControllerRef.current;
+        if (controller) {
+          void controller.pauseForInterruption().catch(error =>
+            log.warn('Call-mode microphone pause failed:', error),
+          );
+        }
+        return;
+      }
+
+      if (interruptedAt === null) return;
+      const durationMs = Math.max(0, Date.now() - interruptedAt);
+      interruptedAt = null;
+      const controller = callMicControllerRef.current;
+      if (controller) {
+        void controller.resumeFromInterruption().catch(error =>
+          log.warn('Call-mode microphone resume failed:', error),
+        );
+      }
+      void reassertCallAudioRoute().catch(error =>
+        log.warn('Call-mode route re-assert failed:', error),
+      );
+      // Nothing plays by itself: lift the interruption suspension without
+      // releasing held replies or draining the auto-play queue.
+      autoPlayerRef.current?.resumeAfterInterruption();
+      const interactionId = currentInteractionIdRef.current;
+      const speakerId = chatEntityIdRef.current || avatarEntityId || '';
+      const service = EntitySessionService as any;
+      if (
+        interactionId &&
+        speakerId &&
+        typeof service.sendCallInterrupted === 'function'
+      ) {
+        void Promise.resolve(
+          service.sendCallInterrupted(interactionId, speakerId, {
+            durationMs,
+            cause: event.cause,
+          }),
+        ).catch(error => log.warn('Failed to send CALL_INTERRUPTED:', error));
+      }
+    });
+    return () => {
+      subscribed = false;
+      unsubscribe();
     };
   }, [avatarMode, avatarEntityId]);
 

@@ -10,8 +10,8 @@
  * player's current position (2-5). Natural ends and pauses never report cut;
  * a pause followed by a stop does (the track is still active until stop).
  * A cut also carries an optional `cause` (`hangup` / `left` / `replaced` /
- * `other`) so the engine can word its cut marker; held and unheard stay
- * unchanged and never carry a cause.
+ * `interruption` / `other`) so the engine can word its cut marker; held and
+ * unheard stay unchanged and never carry a cause.
  */
 
 import type { AudioPlaybackEvent } from './AudioPlayer';
@@ -20,12 +20,18 @@ export type PlaybackSignal = 'started' | 'done';
 
 export type PlaybackInterruptionState = 'held' | 'cut' | 'unheard';
 
-export type PlaybackInterruptionCause = 'hangup' | 'left' | 'replaced' | 'other';
+export type PlaybackInterruptionCause =
+  | 'hangup'
+  | 'left'
+  | 'replaced'
+  | 'interruption'
+  | 'other';
 
 const PLAYBACK_INTERRUPTION_CAUSES: ReadonlySet<string> = new Set([
   'hangup',
   'left',
   'replaced',
+  'interruption',
   'other',
 ]);
 

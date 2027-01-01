@@ -342,6 +342,37 @@ describe('CallModeOpenMic', () => {
     });
   });
 
+  it('pauses and resumes the microphone for an external interruption without ending the stream', async () => {
+    const h = makeHarness();
+    await h.controller.start();
+    const opts = h.streamOptions!;
+    const chunk = makePcmChunk(100);
+    h.emitPcm(chunk);
+    expect(h.handle.feedAudio).toHaveBeenCalledTimes(1);
+
+    await h.controller.pauseForInterruption();
+    expect(h.controller.isPausedForInterruption()).toBe(true);
+    expect(h.stopRecorder).toHaveBeenCalledTimes(1);
+    expect(h.handle.stop).not.toHaveBeenCalled();
+    expect(h.stageEvents.map(e => e.type)).toEqual(['STT_START_LISTEN']);
+
+    h.emitPcm(chunk);
+    opts.onVoiceActivity?.(true, 1000);
+    expect(h.handle.feedAudio).toHaveBeenCalledTimes(1);
+
+    await h.controller.resumeFromInterruption();
+    expect(h.controller.isPausedForInterruption()).toBe(false);
+    expect(h.startRecorder).toHaveBeenCalledTimes(2);
+    expect(h.handle.stop).not.toHaveBeenCalled();
+
+    h.emitPcm(chunk);
+    expect(h.handle.feedAudio).toHaveBeenCalledTimes(2);
+
+    await h.controller.stop();
+    expect(h.stopRecorder).toHaveBeenCalledTimes(2);
+    expect(h.handle.stop).toHaveBeenCalledTimes(1);
+  });
+
   it('stops a stream that resolves after stop was requested', async () => {
     let resolveStream!: (handle: any) => void;
     const handle = {

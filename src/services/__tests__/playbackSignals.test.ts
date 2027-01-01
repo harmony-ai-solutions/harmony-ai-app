@@ -247,6 +247,23 @@ describe('playback signals', () => {
       participant_id: 'user-entity',
       cause: 'left',
     });
+    expect(
+      buildPlaybackInterruptedSignal(
+        'm1',
+        'char-entity',
+        'cut',
+        100,
+        'user-entity',
+        'interruption',
+      ),
+    ).toEqual({
+      message_id: 'm1',
+      entity_id: 'char-entity',
+      played_ms: 100,
+      state: 'cut',
+      participant_id: 'user-entity',
+      cause: 'interruption',
+    });
   });
 
   it('passes the cut cause through the reporter from event or getCutCause', async () => {

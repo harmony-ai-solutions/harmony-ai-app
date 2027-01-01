@@ -8,7 +8,7 @@
  * suspended/closed (no stuck typing bubble).
  */
 import React from 'react';
-import { NativeModules } from 'react-native';
+import { DeviceEventEmitter, NativeModules } from 'react-native';
 import { act, fireEvent, render } from '@testing-library/react-native';
 import { ChatDetailScreen } from '../ChatDetailScreen';
 import EntitySessionService from '../../services/EntitySessionService';
@@ -164,6 +164,7 @@ jest.mock('../../services/EntitySessionService', () => {
   svc.getInteractionSession = jest.fn().mockReturnValue(null);
   svc.setReplyMode = jest.fn().mockResolvedValue(undefined);
   svc.sendPlaybackSignal = jest.fn().mockResolvedValue(undefined);
+  svc.sendCallInterrupted = jest.fn().mockResolvedValue(undefined);
   svc.isTranscriptionFailed = jest.fn().mockReturnValue(false);
   svc.isIngestionSessionError = jest.fn().mockReturnValue(false);
   svc.registerOpenConversation = jest.fn();
@@ -1211,6 +1212,121 @@ describe('ChatDetailScreen — call mode open microphone (task 2-1)', () => {
 
     expect(leave).toHaveBeenCalledTimes(1);
     expect(mockSetAndroidSource).toHaveBeenLastCalledWith(6);
+    await utils.unmount();
+  });
+
+  it('handles an external audio interruption: cuts with interruption, pauses/resumes mic, sends CALL_INTERRUPTED once', async () => {
+    let now = 1_000_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const enter = jest.fn().mockResolvedValue({ route: 'speaker', aecAvailable: true });
+    const leave = jest.fn().mockResolvedValue({ left: true });
+    (NativeModules as Record<string, unknown>).CallAudio = {
+      enterCallMode: enter,
+      leaveCallMode: leave,
+      addListener: jest.fn(),
+      removeListeners: jest.fn(),
+    };
+    const mockAudio = AudioPlayer as any;
+    const mockSendSignal = (EntitySessionService as any).sendPlaybackSignal as jest.Mock;
+    const mockSendCallInterrupted = (EntitySessionService as any).sendCallInterrupted as jest.Mock;
+    mockSendSignal.mockReset().mockResolvedValue(undefined);
+    mockSendCallInterrupted.mockReset().mockResolvedValue(undefined);
+    mockAudio.__state.messageId = null;
+    mockAudio.__state.entityId = null;
+    mockAudio.__state.drivesAvatar = false;
+    mockAudio.__state.durationSeconds = 0;
+    mockAudio.__state.position = 0;
+
+    const utils = await renderScreen();
+    await act(async () => {
+      setStageMode('fullscreen');
+    });
+    await flush();
+    await flush();
+    expect(mockStartStream).toHaveBeenCalledTimes(1);
+    expect(mockStartRecorder).toHaveBeenCalledTimes(1);
+
+    getRecentConversationMessages.mockResolvedValue([audioMessage('int-reply')]);
+    await act(async () => {
+      (EntitySessionService as any).emit('message:received', INTERACTION_ID, {
+        message_id: 'int-reply',
+      });
+    });
+    await flush();
+    await flush();
+    expect(mockAudio.loadAudioForMessage).toHaveBeenCalledTimes(1);
+    expect(mockAudio.resume).toHaveBeenCalledTimes(1);
+    mockAudio.__state.position = 1.25;
+    expect(mockSendSignal).toHaveBeenCalledWith(
+      INTERACTION_ID,
+      partnerEntityId,
+      'started',
+      expect.objectContaining({ messageId: 'int-reply' }),
+    );
+
+    // Interruption begins while she is speaking.
+    now += 4200;
+    await act(async () => {
+      DeviceEventEmitter.emit('callAudioInterrupted', {
+        phase: 'began',
+        cause: 'phone_call',
+        willResume: true,
+      });
+    });
+    await flush();
+
+    const cutCalls = mockSendSignal.mock.calls.filter(
+      call => call[2] === 'interrupted' && call[3]?.state === 'cut',
+    );
+    expect(cutCalls).toHaveLength(1);
+    expect(cutCalls[0][3]).toEqual({
+      messageId: 'int-reply',
+      state: 'cut',
+      playedMs: 1250,
+      cause: 'interruption',
+    });
+    expect(mockAudio.stopSessionAudio).toHaveBeenCalledWith('interruption');
+    expect(mockStopRecorder).toHaveBeenCalledTimes(1);
+    expect(streamHandles[0].stop).not.toHaveBeenCalled();
+    expect(mockAudio.loadAudioForMessage).toHaveBeenCalledTimes(1);
+    expect(mockAudio.resume).toHaveBeenCalledTimes(1);
+
+    // Interruption ends after 3 s: mic resumes, route re-asserted, nothing
+    // plays by itself, CALL_INTERRUPTED sent once with the duration.
+    now += 3000;
+    await act(async () => {
+      DeviceEventEmitter.emit('callAudioInterrupted', {
+        phase: 'ended',
+        cause: 'phone_call',
+        willResume: true,
+      });
+    });
+    await flush();
+
+    expect(mockStartRecorder).toHaveBeenCalledTimes(2);
+    expect(streamHandles[0].stop).not.toHaveBeenCalled();
+    expect(enter).toHaveBeenCalledTimes(2);
+    expect(mockSendCallInterrupted).toHaveBeenCalledTimes(1);
+    expect(mockSendCallInterrupted).toHaveBeenCalledWith(
+      INTERACTION_ID,
+      partnerEntityId,
+      { durationMs: 3000, cause: 'phone_call' },
+    );
+    expect(mockAudio.loadAudioForMessage).toHaveBeenCalledTimes(1);
+    expect(mockAudio.resume).toHaveBeenCalledTimes(1);
+
+    // A duplicate ended notice changes nothing.
+    await act(async () => {
+      DeviceEventEmitter.emit('callAudioInterrupted', {
+        phase: 'ended',
+        cause: 'phone_call',
+        willResume: true,
+      });
+    });
+    await flush();
+    expect(mockSendCallInterrupted).toHaveBeenCalledTimes(1);
+
+    nowSpy.mockRestore();
     await utils.unmount();
   });
 

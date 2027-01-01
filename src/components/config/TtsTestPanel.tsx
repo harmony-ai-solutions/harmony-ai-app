@@ -569,6 +569,9 @@ export const TtsTestPanel: React.FC<TtsTestPanelProps> = ({
         // A pause the USER asked for cannot land here, because
         // `handleTogglePlayback` moves `phase` to 'paused' itself.
         if (isPlaybackPaused(state)) {
+          // 2-6: AudioPlayer owns transient focus pauses and resumes itself on
+          // the gain notice; keep the row alive while focus is still lost.
+          if (AudioPlayer.isFocusInterrupted?.()) return;
           if (!autoResumeAttemptedRef.current) {
             autoResumeAttemptedRef.current = true;
             log.info('Playback paused externally — auto-resuming once');

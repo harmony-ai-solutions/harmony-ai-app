@@ -494,6 +494,42 @@ describe('EntitySessionService — setReplyMode live copy', () => {
     resetSingleton();
   });
 
+  it('sends CALL_INTERRUPTED once with duration_ms and cause on the speaker connection', async () => {
+    const svc = EntitySessionService.getInstance();
+    const session = {
+      interactionId: 'ix-call-int-1',
+      interaction: null,
+      participantIds: ['char-entity', 'user-entity'],
+      ownEntityId: 'user-entity',
+      connections: new Map([
+        ['char-entity', { connectionId: 'entity-char', status: 'active' as const }],
+        ['user-entity', { connectionId: 'entity-user', status: 'active' as const }],
+      ]),
+      pendingTranscriptions: new Map(),
+      replyMode: 'instant',
+      initRetryCount: 0,
+    };
+    (svc as any).sessions.set(session.interactionId, session);
+
+    await svc.sendCallInterrupted('ix-call-int-1', 'char-entity', {
+      durationMs: 11999.6,
+      cause: 'phone_call',
+    });
+
+    expect(mockConnectionManager.sendEvent).toHaveBeenCalledTimes(1);
+    expect(mockConnectionManager.sendEvent).toHaveBeenCalledWith(
+      'entity-char',
+      expect.objectContaining({
+        event_type: 'CALL_INTERRUPTED',
+        status: 'NEW',
+        payload: {
+          duration_ms: 12000,
+          cause: 'phone_call',
+        },
+      }),
+    );
+  });
+
   it('updates session.replyMode, broadcasts SET_REPLY_MODE, and keeps the mode on reconnect', async () => {
     const svc = EntitySessionService.getInstance();
     const session = {

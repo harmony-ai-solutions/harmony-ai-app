@@ -150,6 +150,24 @@ export class CallModeAutoPlayer {
     return this.suppressed;
   }
 
+  /**
+   * External audio interruption began (2-6): stop draining new playback while
+   * the interrupted reply is cut. Held replies stay held untouched.
+   */
+  suspendForInterruption(): void {
+    if (this.disposed) return;
+    this.suppressed = true;
+  }
+
+  /**
+   * External audio interruption ended (2-6): lift the interruption suspension
+   * without releasing held replies and without starting anything by itself.
+   */
+  resumeAfterInterruption(): void {
+    if (this.disposed) return;
+    this.suppressed = false;
+  }
+
   /** Current held reply ids, in arrival order. */
   getHeldMessageIds(): string[] {
     return this.held.map(message => message.id);

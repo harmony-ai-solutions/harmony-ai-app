@@ -440,6 +440,12 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({
               setIsPlaying(false);
               return;
             }
+            // 2-6: AudioPlayer now owns focus interruptions. A transient loss
+            // pauses the track and the gain resumes it; keep polling while the
+            // focus is still lost instead of trying to play over it.
+            if (AudioPlayer.isFocusInterrupted?.()) {
+              return;
+            }
             if (!autoResumeAttemptedRef.current) {
               autoResumeAttemptedRef.current = true;
               log.info('Playback paused externally — auto-resuming once');

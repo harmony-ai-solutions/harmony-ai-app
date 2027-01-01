@@ -283,6 +283,33 @@ describe('CallModeAutoPlayer', () => {
     expect(h.deps.onPlaybackSuperseded).not.toHaveBeenCalled();
   });
 
+  it('suspends for an external interruption without releasing held replies and resumes without playing anything by itself', async () => {
+    const h = harness();
+    h.player.setEnabled(true);
+    h.player.setSpeechSuppressed(true);
+    h.player.enqueue(message('held'));
+    await flush();
+    expect(h.player.getHeldMessageIds()).toEqual(['held']);
+
+    h.player.suspendForInterruption();
+    h.player.resumeAfterInterruption();
+    await flush();
+
+    expect(h.deps.fetchAudio).not.toHaveBeenCalled();
+    expect(h.deps.loadAudio).not.toHaveBeenCalled();
+    expect(h.deps.resume).not.toHaveBeenCalled();
+    expect(h.player.getHeldMessageIds()).toEqual(['held']);
+    expect(h.player.isSpeechSuppressed()).toBe(false);
+
+    // A later reply can play normally; the held reply stays held.
+    h.player.enqueue(message('later'));
+    await flush();
+    expect((h.deps.loadAudio as jest.Mock).mock.calls.map(call => call[0].id)).toEqual([
+      'later',
+    ]);
+    expect(h.player.getHeldMessageIds()).toEqual(['held']);
+  });
+
   it('sends no done for held replies when a later reply starts playing', async () => {
     const h = harness();
     h.player.setEnabled(true);

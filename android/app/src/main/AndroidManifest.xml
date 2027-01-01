@@ -6,6 +6,10 @@
     <!-- Call-mode audio session/route (realtime-stage 2-1b): setMode,
          setCommunicationDevice/setSpeakerphoneOn/SCO. -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- Optional call-state read (realtime-stage 2-6) so a focus loss caused by
+         a phone call can be reported as phone_call instead of another_app. The
+         module checks the runtime grant and falls back to another_app/other. -->
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
     <!-- API 31+ runtime permission asked only when a Bluetooth headset route
          is available; older releases use the normal BLUETOOTH permission. -->
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />

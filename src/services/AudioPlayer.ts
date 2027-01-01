@@ -43,6 +43,7 @@
  *  - The cache keeps the 8 newest files (one per message id, plus `preview`),
  *    so a long chat cannot grow it without bound.
  */
+import { Platform } from 'react-native';
 import TrackPlayer, {
   State,
   Capability,
@@ -59,6 +60,13 @@ import { parseBuffer } from 'music-metadata';
 import { Buffer } from 'buffer';
 import RNFS from 'react-native-fs';
 import type { PlaybackInterruptionCause } from './playbackSignals';
+import {
+  beginCallAudioPlayback,
+  endCallAudioPlayback,
+  isCallAudioSessionActive,
+  subscribeCallAudioInterrupted,
+  type CallAudioInterruptedEvent,
+} from './callAudioSession';
 import { createLogger } from '../utils/logger';
 import {
   audioExtensionFor,
@@ -180,6 +188,12 @@ export class AudioPlayer {
     positionSeconds: number;
     emitted: boolean;
   } | null = null;
+  /** Native focus-interruption subscription (2-6), attached after setupPlayer. */
+  private focusSubscription: (() => void) | null = null;
+  /** True while the native CallAudio module holds focus for our playback. */
+  private playbackFocusHeld = false;
+  /** True while a transient external focus loss has paused this playback. */
+  private focusInterrupted = false;
 
   /**
    * Subscribe to playback notifications (avatar lip sync binds here, once).
@@ -205,6 +219,24 @@ export class AudioPlayer {
       entityId: this.entityId,
       drivesAvatar: this.drivesAvatar,
     };
+  }
+
+  /** True while an external transient focus loss has this player parked. */
+  isFocusInterrupted(): boolean {
+    return this.focusInterrupted;
+  }
+
+  /** Test/teardown seam: release the native focus listener and subscriptions. */
+  dispose(): void {
+    try {
+      this.focusSubscription?.();
+    } catch {
+      // ignore
+    }
+    this.focusSubscription = null;
+    this.playbackFocusHeld = false;
+    this.focusInterrupted = false;
+    this.playbackSubscribers.clear();
   }
 
   /**
@@ -233,8 +265,91 @@ export class AudioPlayer {
       }
     };
     safeAttach(PLAYER_EVENT.STATE, payload => this.handlePlayerState(payload?.state));
-    safeAttach(PLAYER_EVENT.ERROR, () => this.emitState(false, 'error'));
-    safeAttach(PLAYER_EVENT.QUEUE_ENDED, () => this.emitState(false, 'ended'));
+    safeAttach(PLAYER_EVENT.ERROR, () => {
+      this.focusInterrupted = false;
+      void this.releasePlaybackFocus();
+      this.emitState(false, 'error');
+    });
+    safeAttach(PLAYER_EVENT.QUEUE_ENDED, () => {
+      this.focusInterrupted = false;
+      void this.releasePlaybackFocus();
+      this.emitState(false, 'ended');
+    });
+  }
+
+  /** Subscribe once to the native focus-owner notices (realtime-stage 2-6). */
+  private attachFocusInterruptionListener(): void {
+    if (this.focusSubscription) return;
+    this.focusSubscription = subscribeCallAudioInterrupted(event => {
+      this.handleFocusInterruption(event);
+    });
+  }
+
+  /**
+   * Native CallAudio focus-owner notice (2-6). Call mode is handled by the
+   * call UI (cut + hold + CALL_INTERRUPTED); outside call mode this player
+   * maps a transient loss to pause/gain-resume and a permanent loss to stop.
+   */
+  private handleFocusInterruption(event: CallAudioInterruptedEvent): void {
+    if (isCallAudioSessionActive()) return;
+    if (event.phase === 'began') {
+      if (!this.playbackFocusHeld) return;
+      if (event.willResume) {
+        this.focusInterrupted = true;
+        void this.pauseForFocusInterruption();
+      } else {
+        this.focusInterrupted = false;
+        void this.stop('interruption');
+      }
+      return;
+    }
+    if (!this.playbackFocusHeld) {
+      this.focusInterrupted = false;
+      return;
+    }
+    const shouldResume = this.focusInterrupted && event.willResume;
+    this.focusInterrupted = false;
+    if (shouldResume) {
+      void this.resumeForFocusGain();
+    } else if (!event.willResume) {
+      void this.stop('interruption');
+    }
+  }
+
+  private async pauseForFocusInterruption(): Promise<void> {
+    try {
+      await TrackPlayer.pause();
+      this.emitState(false, 'paused');
+    } catch (error) {
+      log.warn('Focus-loss pause failed:', error);
+    }
+  }
+
+  private async resumeForFocusGain(): Promise<void> {
+    if (!this.playbackFocusHeld) return;
+    try {
+      await TrackPlayer.play();
+      this.emitState(true, 'playing');
+    } catch (error) {
+      log.warn('Focus-gain resume failed:', error);
+    }
+  }
+
+  private async acquirePlaybackFocus(): Promise<void> {
+    if (this.playbackFocusHeld) return;
+    this.playbackFocusHeld = true;
+    this.focusInterrupted = false;
+    await beginCallAudioPlayback();
+  }
+
+  private async releasePlaybackFocus(): Promise<void> {
+    if (!this.playbackFocusHeld) {
+      this.focusInterrupted = false;
+      return;
+    }
+    this.playbackFocusHeld = false;
+    this.focusInterrupted = false;
+    await endCallAudioPlayback();
   }
 
   /** Translate one RNTP playback state into the lip-sync window vocabulary. */
@@ -250,13 +365,19 @@ export class AudioPlayer {
         this.emitState(false, 'paused');
         break;
       case State.Ended:
+        this.focusInterrupted = false;
+        void this.releasePlaybackFocus();
         this.emitState(false, 'ended');
         break;
       case State.Stopped:
       case State.None:
+        this.focusInterrupted = false;
+        void this.releasePlaybackFocus();
         this.emitState(false, 'stopped');
         break;
       case State.Error:
+        this.focusInterrupted = false;
+        void this.releasePlaybackFocus();
         this.emitState(false, 'error');
         break;
       default:
@@ -434,7 +555,11 @@ export class AudioPlayer {
 
     try {
       await TrackPlayer.setupPlayer({
-        autoHandleInterruptions: true,
+        // 2-6: on Android CallAudioModule owns audio focus for every playback
+        // (call mode AND chat/preview); the patched player never requests or
+        // handles focus itself. iOS keeps RNTP's existing interruption path
+        // (the iOS CallAudio observer is call-mode only).
+        autoHandleInterruptions: Platform.OS !== 'android',
         // Shared iOS session shape for call mode (realtime-stage 2-1b, D330):
         // playAndRecord + speaker default + Bluetooth HFP (no A2DP, no
         // voiceChat). Set once here because TrackPlayer has no runtime
@@ -461,6 +586,7 @@ export class AudioPlayer {
 
       this.isInitialized = true;
       this.attachPlayerEvents();
+      this.attachFocusInterruptionListener();
       log.info('Audio player initialized successfully');
     } catch (error) {
       log.error('Failed to initialize audio player:', error);
@@ -522,7 +648,13 @@ export class AudioPlayer {
 
       await TrackPlayer.reset();
       await TrackPlayer.add(track);
-      await TrackPlayer.play();
+      await this.acquirePlaybackFocus();
+      try {
+        await TrackPlayer.play();
+      } catch (playError) {
+        await this.releasePlaybackFocus();
+        throw playError;
+      }
       this.emitLoaded();
       this.emitState(true, 'playing');
 
@@ -708,13 +840,23 @@ export class AudioPlayer {
   async pause(): Promise<void> {
     await TrackPlayer.pause();
     this.emitState(false, 'paused');
+    await this.releasePlaybackFocus();
   }
 
   /**
-   * Resume playback
+   * Resume playback. While a transient external focus loss holds the module's
+   * focus the native gain notice resumes the track; a tap-resume during that
+   * window is ignored instead of playing over the interruption.
    */
   async resume(): Promise<void> {
-    await TrackPlayer.play();
+    if (this.focusInterrupted) return;
+    await this.acquirePlaybackFocus();
+    try {
+      await TrackPlayer.play();
+    } catch (error) {
+      await this.releasePlaybackFocus();
+      throw error;
+    }
     this.emitState(true, 'playing');
   }
 
@@ -735,6 +877,8 @@ export class AudioPlayer {
       try {
         await TrackPlayer.stop();
         await TrackPlayer.reset();
+        this.focusInterrupted = false;
+        await this.releasePlaybackFocus();
         this.emitState(false, 'stopped', positionSeconds, cause);
         // Clear the current message ID when stopping
         this.currentMessageId = null;

@@ -179,6 +179,8 @@ describe('AudioPlayer.playAudio / loadAudioForMessage — file-based playback', 
 
     expect(mockTrackPlayer.setupPlayer).toHaveBeenCalledWith(
       expect.objectContaining({
+        // iOS keeps RNTP's interruption path; Android focus ownership is
+        // covered in AudioPlayer.focusOwnership.test.ts.
         autoHandleInterruptions: true,
         iosCategory: 'playAndRecord',
         iosCategoryMode: 'default',

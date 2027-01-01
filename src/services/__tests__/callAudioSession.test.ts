@@ -6,7 +6,7 @@
  * missing-bridge no-op.
  */
 
-import { NativeModules } from 'react-native';
+import { DeviceEventEmitter, NativeModules } from 'react-native';
 
 const mockSetAndroidAudioSource = jest.fn();
 
@@ -37,9 +37,15 @@ jest.mock('../../utils/logger', () => {
 });
 
 import {
+  CALL_AUDIO_INTERRUPTED_EVENT,
+  beginCallAudioPlayback,
+  endCallAudioPlayback,
   enterCallAudioSession,
   leaveCallAudioSession,
+  normalizeCallAudioInterruptedEvent,
+  reassertCallAudioRoute,
   resetCallAudioSessionForTests,
+  subscribeCallAudioInterrupted,
 } from '../callAudioSession';
 import { PERMISSIONS, PermissionResult } from '../../utils/permissions';
 
@@ -49,7 +55,14 @@ const RATIONALE = {
   buttonPositive: 'Allow',
 };
 
-type Bridge = { enterCallMode: jest.Mock; leaveCallMode: jest.Mock };
+type Bridge = {
+  enterCallMode: jest.Mock;
+  leaveCallMode: jest.Mock;
+  beginPlayback: jest.Mock;
+  endPlayback: jest.Mock;
+  addListener: jest.Mock;
+  removeListeners: jest.Mock;
+};
 
 function setBridge(bridge: Bridge | undefined) {
   if (bridge) {
@@ -70,6 +83,10 @@ describe('callAudioSession', () => {
     bridge = {
       enterCallMode: jest.fn().mockResolvedValue({ route: 'speaker', aecAvailable: false }),
       leaveCallMode: jest.fn().mockResolvedValue({ left: true }),
+      beginPlayback: jest.fn().mockResolvedValue(null),
+      endPlayback: jest.fn().mockResolvedValue(null),
+      addListener: jest.fn(),
+      removeListeners: jest.fn(),
     };
     setBridge(bridge);
   });
@@ -156,5 +173,83 @@ describe('callAudioSession', () => {
     await expect(enterCallAudioSession()).resolves.toBeNull();
     await expect(leaveCallAudioSession()).resolves.toBeUndefined();
     expect(mockSetAndroidAudioSource.mock.calls.map(call => call[0])).toEqual([7, 6]);
+  });
+
+  it('maps every native interruption cause and phase onto the JS event', () => {
+    for (const cause of ['phone_call', 'another_app', 'route_change', 'other']) {
+      expect(
+        normalizeCallAudioInterruptedEvent({
+          phase: 'began',
+          cause,
+          willResume: true,
+        }),
+      ).toEqual({ phase: 'began', cause, willResume: true });
+      expect(
+        normalizeCallAudioInterruptedEvent({
+          phase: 'ended',
+          cause,
+          willResume: false,
+        }),
+      ).toEqual({ phase: 'ended', cause, willResume: false });
+    }
+    expect(
+      normalizeCallAudioInterruptedEvent({ phase: 'began', cause: 'weird' }),
+    ).toEqual({ phase: 'began', cause: 'other', willResume: false });
+    expect(normalizeCallAudioInterruptedEvent({ phase: 'sideways' })).toBeNull();
+    expect(normalizeCallAudioInterruptedEvent(null)).toBeNull();
+  });
+
+  it('subscribes to callAudioInterrupted events and maps their native payloads', async () => {
+    const listener = jest.fn();
+    const unsubscribe = subscribeCallAudioInterrupted(listener);
+
+    DeviceEventEmitter.emit(CALL_AUDIO_INTERRUPTED_EVENT, {
+      phase: 'began',
+      cause: 'another_app',
+      willResume: false,
+    });
+    DeviceEventEmitter.emit(CALL_AUDIO_INTERRUPTED_EVENT, {
+      phase: 'ended',
+      cause: 'route_change',
+      willResume: true,
+    });
+
+    expect(listener.mock.calls.map(call => call[0])).toEqual([
+      { phase: 'began', cause: 'another_app', willResume: false },
+      { phase: 'ended', cause: 'route_change', willResume: true },
+    ]);
+
+    unsubscribe();
+    DeviceEventEmitter.emit(CALL_AUDIO_INTERRUPTED_EVENT, {
+      phase: 'began',
+      cause: 'phone_call',
+      willResume: false,
+    });
+    expect(listener).toHaveBeenCalledTimes(2);
+    expect(bridge.addListener).toHaveBeenCalledWith(CALL_AUDIO_INTERRUPTED_EVENT);
+  });
+
+  it('tells the native focus owner when playback begins and ends', async () => {
+    await beginCallAudioPlayback();
+    await endCallAudioPlayback();
+    expect(bridge.beginPlayback).toHaveBeenCalledTimes(1);
+    expect(bridge.endPlayback).toHaveBeenCalledTimes(1);
+
+    setBridge(undefined);
+    await expect(beginCallAudioPlayback()).resolves.toBeUndefined();
+    await expect(endCallAudioPlayback()).resolves.toBeUndefined();
+  });
+
+  it('re-asserts the native route only while call mode is active', async () => {
+    expect(await reassertCallAudioRoute()).toBeNull();
+    await enterCallAudioSession();
+    expect(bridge.enterCallMode).toHaveBeenCalledTimes(1);
+
+    await reassertCallAudioRoute();
+    expect(bridge.enterCallMode).toHaveBeenCalledTimes(2);
+
+    await leaveCallAudioSession();
+    await reassertCallAudioRoute();
+    expect(bridge.enterCallMode).toHaveBeenCalledTimes(2);
   });
 });

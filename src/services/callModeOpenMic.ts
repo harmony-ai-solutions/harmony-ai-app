@@ -131,6 +131,9 @@ export class CallModeOpenMic {
   private sourceKind: 'mic' | 'dev' | null = null;
   private stageListening = false;
   private speechSuppressed = false;
+  /** External interruption (2-6): stream stays open, microphone source pauses. */
+  private interrupted = false;
+  private recorderRunning = false;
 
   private voiceStartedAt: number | null = null;
   private activePhraseChunks: Uint8Array[] = [];
@@ -161,6 +164,61 @@ export class CallModeOpenMic {
     return { ...this.stats };
   }
 
+  /** True while the open microphone is paused for an external interruption. */
+  isPausedForInterruption(): boolean {
+    return this.interrupted;
+  }
+
+  /**
+   * Pause the microphone for an external interruption without ending the
+   * stream: keeps the stream handle open and stops the recorder source (or
+   * gates the dev feed) until `resumeFromInterruption`.
+   */
+  async pauseForInterruption(): Promise<void> {
+    if (this.interrupted) return;
+    if (this.state !== 'live' && this.state !== 'starting') return;
+    this.interrupted = true;
+    const wasSpeaking = this.voiceStartedAt !== null;
+    this.voiceStartedAt = null;
+    this.activePhraseChunks = [];
+    this.recentChunks = [];
+    this.recentBytes = 0;
+    // The interruption handler owns auto-player suppression during the pause;
+    // clear the local tracker without calling back (held replies stay held,
+    // and the tracker must not mask the next real speech start on resume).
+    this.speechSuppressed = false;
+    if (wasSpeaking) this.dispatchStage('STT_SPEECH_STOPPED');
+    if (this.sourceKind === 'mic' && this.recorderRunning) {
+      this.recorderRunning = false;
+      try {
+        await this.deps.stopRecorder();
+      } catch (error) {
+        log.warn('Recorder pause failed:', error);
+      }
+    }
+  }
+
+  /** Resume the microphone after the external interruption ends. */
+  async resumeFromInterruption(): Promise<void> {
+    if (!this.interrupted) return;
+    this.interrupted = false;
+    if (this.state !== 'live' && this.state !== 'starting') return;
+    if (this.sourceKind === 'mic' && !this.recorderRunning) {
+      await this.deps.startRecorder();
+      if (this.interrupted) {
+        // Interrupted again while restarting: keep the recorder paused.
+        this.recorderRunning = false;
+        try {
+          await this.deps.stopRecorder();
+        } catch (error) {
+          log.warn('Recorder re-pause failed:', error);
+        }
+        return;
+      }
+      this.recorderRunning = true;
+    }
+  }
+
   /** Subscribe callback used by tests/callers to await queued phrase sends. */
   flushSends(): Promise<void> {
     return this.sendChain;
@@ -170,6 +228,7 @@ export class CallModeOpenMic {
     if (this.state === 'starting' || this.state === 'live') return;
     const generation = ++this.generation;
     this.resetStreamState();
+    this.interrupted = false;
     this.setState('starting');
 
     let handle: AudioStreamHandle;
@@ -229,7 +288,9 @@ export class CallModeOpenMic {
         this.cleanupSource = unsubscribe;
         try {
           await this.deps.startRecorder();
+          this.recorderRunning = true;
         } catch (error) {
+          this.recorderRunning = false;
           try {
             unsubscribe();
           } catch {
@@ -257,7 +318,8 @@ export class CallModeOpenMic {
     if (generation !== this.generation) {
       this.cleanupSource?.();
       this.cleanupSource = null;
-      if (this.sourceKind === 'mic') {
+      if (this.sourceKind === 'mic' && this.recorderRunning) {
+        this.recorderRunning = false;
         try {
           await this.deps.stopRecorder();
         } catch {
@@ -276,6 +338,14 @@ export class CallModeOpenMic {
 
     this.setState('live');
     this.dispatchStage('STT_START_LISTEN');
+    if (this.interrupted && this.sourceKind === 'mic' && this.recorderRunning) {
+      this.recorderRunning = false;
+      try {
+        await this.deps.stopRecorder();
+      } catch (error) {
+        log.warn('Recorder pause after start failed:', error);
+      }
+    }
   }
 
   async stop(): Promise<void> {
@@ -298,7 +368,8 @@ export class CallModeOpenMic {
       }
     }
 
-    if (this.sourceKind === 'mic') {
+    if (this.sourceKind === 'mic' && this.recorderRunning) {
+      this.recorderRunning = false;
       try {
         await this.deps.stopRecorder();
       } catch (error) {
@@ -333,6 +404,8 @@ export class CallModeOpenMic {
     this.completedPhrases = [];
     this.seenTranscriptIds.clear();
     this.speechSuppressed = false;
+    this.interrupted = false;
+    this.recorderRunning = false;
   }
 
   private updateSpeechSuppression(
@@ -392,6 +465,7 @@ export class CallModeOpenMic {
   }
 
   private handlePcm(pcm: Uint8Array): void {
+    if (this.interrupted) return;
     if (!pcm || pcm.byteLength === 0) return;
     this.pushRecent(pcm);
     if (this.voiceStartedAt !== null) {
@@ -412,6 +486,7 @@ export class CallModeOpenMic {
   }
 
   private handleVoiceActivity(speaking: boolean, timestampMs: number): void {
+    if (this.interrupted) return;
     if (speaking) {
       if (this.voiceStartedAt !== null) return;
       this.voiceStartedAt = timestampMs;

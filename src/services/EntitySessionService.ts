@@ -35,6 +35,7 @@ import {
   type PlaybackInterruptionCause,
   type PlaybackInterruptionState,
 } from './playbackSignals';
+import type { CallInterruptionCause } from './callAudioSession';
 import {
   markMessageTracked,
   markPlaybackReported,
@@ -1422,6 +1423,59 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
     }
     log.info(
       `Playback signal ${signal} for message ${messageId ?? '?'} sent on ${connectionId}`,
+    );
+  }
+
+  /**
+   * Tell the engine that an external audio interruption of the call ended
+   * (realtime-stage 2-6). Sent once on the speaker entity's connection, the
+   * same connection selection as the playback signals, as
+   * `CALL_INTERRUPTED {duration_ms, cause}`.
+   */
+  async sendCallInterrupted(
+    interactionId: string,
+    entityId: string,
+    info: {
+      durationMs?: number | null;
+      cause?: CallInterruptionCause | null;
+    } = {},
+  ): Promise<void> {
+    const session = this.sessions.get(interactionId);
+    if (!session) {
+      log.warn(`No active session for interaction ${interactionId}, cannot send CALL_INTERRUPTED`);
+      return;
+    }
+    const speakerId =
+      entityId || session.participantIds.find(id => id !== session.ownEntityId) || '';
+    const connection = speakerId ? session.connections.get(speakerId) : undefined;
+    const connectionId = connection?.connectionId ?? this.getPartnerConnectionIds(session)[0];
+    if (!connectionId) {
+      log.warn(`No connection for CALL_INTERRUPTED in interaction ${interactionId}`);
+      return;
+    }
+    const rawDuration = info.durationMs;
+    const durationMs =
+      typeof rawDuration === 'number' && Number.isFinite(rawDuration)
+        ? Math.max(0, Math.round(rawDuration))
+        : 0;
+    const cause: CallInterruptionCause =
+      info.cause === 'phone_call' ||
+      info.cause === 'another_app' ||
+      info.cause === 'route_change' ||
+      info.cause === 'other'
+        ? info.cause
+        : 'other';
+    await this.connectionManager.sendEvent(connectionId, {
+      event_id: this.generateEventId(),
+      event_type: 'CALL_INTERRUPTED',
+      status: 'NEW',
+      payload: {
+        duration_ms: durationMs,
+        cause,
+      },
+    });
+    log.info(
+      `CALL_INTERRUPTED sent on ${connectionId} (duration_ms=${durationMs}, cause=${cause})`,
     );
   }
 
