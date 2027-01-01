@@ -3,6 +3,7 @@
   "version": "0.0.1",
   "private": true,
   "scripts": {
+    "postinstall": "node scripts/patch-native-audio.cjs",
     "oauth:dev": "node scripts/oauth-secrets.cjs dev",
     "oauth:prod": "node scripts/oauth-secrets.cjs prod",
     "check:engine-contract": "node scripts/check-engine-contract-build.cjs",

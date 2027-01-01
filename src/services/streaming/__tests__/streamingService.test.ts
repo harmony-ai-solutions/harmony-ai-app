@@ -14,7 +14,7 @@
  * The connection/session layer is MOCKED; no live engine is touched.
  */
 
-import { startAudioStream } from '../streamingService';
+import { startAudioStream, STOP_TRANSCRIPT_GRACE_MS } from '../streamingService';
 
 jest.mock('../../voiceInput/moduleTestSessionService', () => ({
   __esModule: true,
@@ -243,19 +243,270 @@ describe('startAudioStream — result fan-out + teardown', () => {
     expect(onTranscript).toHaveBeenNthCalledWith(2, { text: 'second', messageId: 'm2' });
   });
 
-  it('stop() sends STT_STOP_LISTEN and guarantees teardown (disconnect)', async () => {
-    const handle = await startAudioStream({ ...DEFAULT_OPTS });
+  it('stop() sends STT_STOP_LISTEN and guarantees teardown (disconnect) after the grace', async () => {
+    jest.useFakeTimers();
+    try {
+      const handle = await startAudioStream({ ...DEFAULT_OPTS });
 
-    await handle.stop();
+      const stopPromise = handle.stop();
+      await flush();
+      expect(sends.find((s) => s.event_type === 'STT_STOP_LISTEN')).toBeTruthy();
+      expect(disconnects).not.toHaveBeenCalled();
 
-    expect(sends.find((s) => s.event_type === 'STT_STOP_LISTEN')).toBeTruthy();
-    expect(disconnects).toHaveBeenCalledTimes(1);
+      jest.advanceTimersByTime(STOP_TRANSCRIPT_GRACE_MS);
+      await stopPromise;
+      expect(disconnects).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('stop() is idempotent — a second stop does not re-disconnect', async () => {
-    const handle = await startAudioStream({ ...DEFAULT_OPTS });
-    await handle.stop();
-    await handle.stop();
-    expect(disconnects).toHaveBeenCalledTimes(1);
+    jest.useFakeTimers();
+    try {
+      const handle = await startAudioStream({ ...DEFAULT_OPTS });
+      const stopPromise = handle.stop();
+      await flush();
+      jest.advanceTimersByTime(STOP_TRANSCRIPT_GRACE_MS);
+      await stopPromise;
+      await handle.stop();
+      expect(disconnects).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('settles a pending fetch on stop with available bytes padded to bytes_count before disconnect', async () => {
+    jest.useFakeTimers();
+    try {
+      const order: string[] = [];
+      const session = makeSession();
+      session.sendEvent.mockImplementation(async (ev: any) => {
+        order.push(`send:${ev.event_type}`);
+        sends.push(ev);
+      });
+      session.disconnect.mockImplementation(async () => {
+        order.push('disconnect');
+      });
+      mockOpenTestSession.mockResolvedValue(session);
+
+      const handle = await startAudioStream({ ...DEFAULT_OPTS });
+      handle.feedAudio(new Uint8Array([1, 2]));
+
+      capturedHandler!({
+        event_type: 'STT_FETCH_MICROPHONE',
+        status: 'SUCCESS',
+        payload: { start_byte: 0, bytes_count: 4 },
+      });
+      await flush();
+      expect(sends.find((s) => s.event_type === 'STT_FETCH_MICROPHONE_RESULT')).toBeUndefined();
+
+      const stopPromise = handle.stop();
+      await flush();
+
+      const result = sends.find((s) => s.event_type === 'STT_FETCH_MICROPHONE_RESULT');
+      expect(result).toBeTruthy();
+      expect(result.payload).toEqual({
+        audio_bytes: Buffer.from([1, 2, 0, 0]).toString('base64'),
+        channels: 1,
+        bit_depth: 16,
+        sample_rate: 16000,
+      });
+      expect(disconnects).not.toHaveBeenCalled();
+
+      jest.advanceTimersByTime(STOP_TRANSCRIPT_GRACE_MS);
+      await stopPromise;
+      expect(order).toEqual([
+        'send:STT_START_LISTEN',
+        'send:STT_STOP_LISTEN',
+        'send:STT_FETCH_MICROPHONE_RESULT',
+        'disconnect',
+      ]);
+      expect(sends.filter((s) => s.event_type === 'STT_FETCH_MICROPHONE_RESULT')).toHaveLength(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('settles a pending fetch on stop with a full silence chunk when nothing is available', async () => {
+    jest.useFakeTimers();
+    try {
+      const order: string[] = [];
+      const session = makeSession();
+      session.sendEvent.mockImplementation(async (ev: any) => {
+        order.push(`send:${ev.event_type}`);
+        sends.push(ev);
+      });
+      session.disconnect.mockImplementation(async () => {
+        order.push('disconnect');
+      });
+      mockOpenTestSession.mockResolvedValue(session);
+
+      const handle = await startAudioStream({ ...DEFAULT_OPTS });
+      capturedHandler!({
+        event_type: 'STT_FETCH_MICROPHONE',
+        status: 'SUCCESS',
+        payload: { start_byte: 100, bytes_count: 4 },
+      });
+      await flush();
+
+      const stopPromise = handle.stop();
+      await flush();
+
+      const result = sends.find((s) => s.event_type === 'STT_FETCH_MICROPHONE_RESULT');
+      expect(result).toBeTruthy();
+      expect(result.payload.audio_bytes).toBe(Buffer.from([0, 0, 0, 0]).toString('base64'));
+      expect(order.indexOf('send:STT_STOP_LISTEN')).toBeLessThan(
+        order.indexOf('send:STT_FETCH_MICROPHONE_RESULT'),
+      );
+
+      jest.advanceTimersByTime(STOP_TRANSCRIPT_GRACE_MS);
+      await stopPromise;
+      expect(order.indexOf('send:STT_FETCH_MICROPHONE_RESULT')).toBeLessThan(
+        order.indexOf('disconnect'),
+      );
+      expect(disconnects).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('does not answer an empty slice when a waiting fetch range was already dropped', async () => {
+    jest.useFakeTimers();
+    try {
+      const handle = await startAudioStream({
+        ...DEFAULT_OPTS,
+        bufferDurationSeconds: 4 / (16000 * 2),
+      });
+      // Max buffer 4 bytes: appending 8 drops the oldest 4 (absolute 0..3).
+      handle.feedAudio(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]));
+      capturedHandler!({
+        event_type: 'STT_FETCH_MICROPHONE',
+        status: 'SUCCESS',
+        payload: { start_byte: 0, bytes_count: 4 },
+      });
+      await flush();
+
+      expect(sends.find((s) => s.event_type === 'STT_FETCH_MICROPHONE_RESULT')).toBeUndefined();
+      const stopPromise = handle.stop();
+      await flush();
+      jest.advanceTimersByTime(STOP_TRANSCRIPT_GRACE_MS);
+      await stopPromise;
+      expect(sends.filter((s) => s.event_type === 'STT_FETCH_MICROPHONE_RESULT')).toHaveLength(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('answers a fetch that arrives after the settle step during the grace', async () => {
+    jest.useFakeTimers();
+    try {
+      const order: string[] = [];
+      const session = makeSession();
+      session.sendEvent.mockImplementation(async (ev: any) => {
+        order.push(`send:${ev.event_type}`);
+        sends.push(ev);
+      });
+      session.disconnect.mockImplementation(async () => {
+        order.push('disconnect');
+      });
+      mockOpenTestSession.mockResolvedValue(session);
+
+      const handle = await startAudioStream({ ...DEFAULT_OPTS });
+      handle.feedAudio(new Uint8Array([1, 2]));
+
+      const stopPromise = handle.stop();
+      await flush();
+      // The grace is open and there were no pending fetches to settle.
+      expect(disconnects).not.toHaveBeenCalled();
+
+      capturedHandler!({
+        event_type: 'STT_FETCH_MICROPHONE',
+        status: 'SUCCESS',
+        payload: { start_byte: 0, bytes_count: 4 },
+      });
+      await flush();
+
+      const result = sends.find((s) => s.event_type === 'STT_FETCH_MICROPHONE_RESULT');
+      expect(result).toBeTruthy();
+      expect(result.payload.audio_bytes).toBe(
+        Buffer.from([1, 2, 0, 0]).toString('base64'),
+      );
+      expect(disconnects).not.toHaveBeenCalled();
+
+      jest.advanceTimersByTime(STOP_TRANSCRIPT_GRACE_MS);
+      await stopPromise;
+      expect(order.indexOf('send:STT_STOP_LISTEN')).toBeLessThan(
+        order.indexOf('send:STT_FETCH_MICROPHONE_RESULT'),
+      );
+      expect(order.indexOf('send:STT_FETCH_MICROPHONE_RESULT')).toBeLessThan(
+        order.indexOf('disconnect'),
+      );
+      expect(sends.filter((s) => s.event_type === 'STT_FETCH_MICROPHONE_RESULT')).toHaveLength(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('forwards a transcript during the grace and ends 150 ms after the first transcript', async () => {
+    jest.useFakeTimers();
+    try {
+      const order: string[] = [];
+      const onTranscript = jest.fn(() => {
+        order.push('transcript');
+      });
+      const session = makeSession();
+      session.sendEvent.mockImplementation(async (ev: any) => {
+        sends.push(ev);
+      });
+      session.disconnect.mockImplementation(async () => {
+        order.push('disconnect');
+      });
+      mockOpenTestSession.mockResolvedValue(session);
+
+      const handle = await startAudioStream({ ...DEFAULT_OPTS, onTranscript });
+      const stopPromise = handle.stop();
+      await flush();
+
+      capturedHandler!({
+        event_type: 'STT_OUTPUT_TEXT',
+        status: 'NEW',
+        payload: { message_id: 'final-1', content: 'last words' },
+      });
+      expect(onTranscript).toHaveBeenCalledWith({ text: 'last words', messageId: 'final-1' });
+      expect(disconnects).not.toHaveBeenCalled();
+
+      jest.advanceTimersByTime(149);
+      await flush();
+      expect(disconnects).not.toHaveBeenCalled();
+
+      jest.advanceTimersByTime(1);
+      await stopPromise;
+      expect(disconnects).toHaveBeenCalledTimes(1);
+      expect(order).toEqual(['transcript', 'disconnect']);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('waits the full 3 s grace when no transcript arrives before disconnecting', async () => {
+    jest.useFakeTimers();
+    try {
+      const onTranscript = jest.fn();
+      const handle = await startAudioStream({ ...DEFAULT_OPTS, onTranscript });
+      const stopPromise = handle.stop();
+      await flush();
+
+      jest.advanceTimersByTime(STOP_TRANSCRIPT_GRACE_MS - 1);
+      await flush();
+      expect(disconnects).not.toHaveBeenCalled();
+
+      jest.advanceTimersByTime(1);
+      await stopPromise;
+      expect(disconnects).toHaveBeenCalledTimes(1);
+      expect(onTranscript).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

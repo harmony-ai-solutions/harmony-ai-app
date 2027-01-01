@@ -14,6 +14,7 @@ import ai.soulbits.chat.updates.ApkInstallPackage
 import ai.soulbits.chat.notifications.NotificationsPackage
 import ai.soulbits.chat.keepawake.KeepScreenOnPackage
 import ai.soulbits.chat.stageconsole.StageConsolePackage
+import ai.soulbits.chat.audio.CallAudioPackage
 
 class MainApplication : Application(), ReactApplication {
 
@@ -38,6 +39,8 @@ class MainApplication : Application(), ReactApplication {
           add(KeepScreenOnPackage())
           // Avatar stage WebView console → logcat (`StageConsole` tag, dev only).
           add(StageConsolePackage())
+          // Call-mode audio session + route (realtime-stage 2-1b).
+          add(CallAudioPackage())
         },
       // Explicitly gate dev support on OUR variant's BuildConfig. The RN 0.86
       // overload defaults this to ReactBuildConfig.DEBUG (the react-android

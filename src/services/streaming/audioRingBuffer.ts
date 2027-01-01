@@ -126,6 +126,22 @@ export class AudioRingBuffer {
     return this.store.slice(actualStart, actualEnd);
   }
 
+  /**
+   * Non-waiting read for the absolute `[startByte, startByte+bytesCount)` range:
+   * returns at most `bytesCount` currently buffered bytes (possibly empty).
+   * Unlike `fetchSlice` it never waits for read-ahead, so stop() can settle a
+   * pending fetch with the audio available right now.
+   */
+  readAvailable(startByte: number, bytesCount: number): Uint8Array {
+    if (bytesCount <= 0) return new Uint8Array(0);
+    const endByte = startByte + bytesCount;
+    const { actualStart, actualEnd } = this.getFetchIndices(startByte, endByte);
+    const sliceStart = Math.max(0, actualStart);
+    const sliceEnd = Math.min(this.store.length, actualEnd, sliceStart + bytesCount);
+    if (sliceEnd <= sliceStart) return new Uint8Array(0);
+    return this.store.slice(sliceStart, sliceEnd);
+  }
+
   private sleep(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }

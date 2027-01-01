@@ -18,9 +18,9 @@
  *     `{message_id, type, content}` — the single transcript event in return mode
  *     (engine `onTranscriptionFinished` → RESULT_MODE_RETURN). Consumed exactly
  *     this way.
- *  5. client → engine  `STT_STOP_LISTEN` `{}` ends the stream after the
- *     outstanding chunk; this service then drains in-flight responders and
- *     guarantees teardown (disconnect).
+ *  5. client → engine  `STT_STOP_LISTEN` `{}` ends the stream; this service then
+ *     answers every pending fetch immediately with the buffered range padded
+ *     with silence, and guarantees teardown (disconnect).
  *
  * ## Reusable, video-extensible
  *
@@ -49,8 +49,17 @@ const DEFAULT_FORMAT: AudioFormat = { channels: 1, bitDepth: 16, sampleRate: 160
 /** Ring-buffer capacity in seconds (VNGE `buffer_clip_duration`). */
 const DEFAULT_BUFFER_SECONDS = 10;
 
-/** Bounded grace (ms) to drain in-flight fetch responders on stop. */
-const STOP_DRAIN_MS = 3000;
+/** Grace after stop to keep the session open for the engine's final transcript. */
+export const STOP_TRANSCRIPT_GRACE_MS = 3000;
+
+/** Extra grace after the first transcript before teardown. */
+const STOP_TRANSCRIPT_GRACE_TAIL_MS = 150;
+
+interface PendingFetch {
+  startByte: number;
+  bytesCount: number;
+  settled: boolean;
+}
 
 export class AudioStreamingService {
   /**
@@ -81,9 +90,56 @@ export class AudioStreamingService {
     const session = await openTestSession(options.entityId, { deviceType });
     onStateChange('listening');
 
-    const inFlight: Promise<void>[] = [];
+    const pendingFetches = new Set<PendingFetch>();
+    const graceTasks = new Set<Promise<void>>();
     let stopped = false;
+    let stopping = false;
+    let transcriptSeenDuringStop = false;
+    let graceFinished = false;
+    let graceResolve: (() => void) | null = null;
+    let graceMaxTimer: ReturnType<typeof setTimeout> | null = null;
+    let graceTailTimer: ReturnType<typeof setTimeout> | null = null;
     const abortController = new AbortController();
+
+    const finishGrace = () => {
+      if (graceFinished) return;
+      graceFinished = true;
+      if (graceMaxTimer) {
+        clearTimeout(graceMaxTimer);
+        graceMaxTimer = null;
+      }
+      if (graceTailTimer) {
+        clearTimeout(graceTailTimer);
+        graceTailTimer = null;
+      }
+      const resolve = graceResolve;
+      graceResolve = null;
+      resolve?.();
+    };
+
+    const noteTranscriptDuringGrace = () => {
+      if (!stopping || transcriptSeenDuringStop || graceFinished) return;
+      transcriptSeenDuringStop = true;
+      if (graceMaxTimer) {
+        clearTimeout(graceMaxTimer);
+        graceMaxTimer = null;
+      }
+      if (!graceTailTimer) {
+        graceTailTimer = setTimeout(finishGrace, STOP_TRANSCRIPT_GRACE_TAIL_MS);
+      }
+    };
+
+    const waitForTranscriptGrace = () => {
+      if (graceFinished) return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        graceResolve = resolve;
+        if (!transcriptSeenDuringStop) {
+          graceMaxTimer = setTimeout(finishGrace, STOP_TRANSCRIPT_GRACE_MS);
+        } else if (!graceTailTimer) {
+          graceTailTimer = setTimeout(finishGrace, STOP_TRANSCRIPT_GRACE_TAIL_MS);
+        }
+      });
+    };
 
     const unsubscribe = session.subscribeEvents((event) => {
       if (event.event_type === 'STT_FETCH_MICROPHONE') {
@@ -91,12 +147,38 @@ export class AudioStreamingService {
         const startByte = Number(payload.start_byte);
         const bytesCount = Number(payload.bytes_count);
         if (Number.isFinite(startByte) && Number.isFinite(bytesCount) && bytesCount > 0) {
+          if (stopping) {
+            // A fetch arriving during/after stop (the engine's fetch loop and
+            // stop handler run concurrently) is settled immediately during the
+            // transcript grace instead of waiting for read-ahead.
+            const task = this.answerFetchFromBuffer(
+              session,
+              ringBuffer,
+              format,
+              startByte,
+              bytesCount,
+            );
+            graceTasks.add(task);
+            void task.finally(() => graceTasks.delete(task));
+            return;
+          }
           // Fire-and-forget: a slow mic makes this promise WAIT (read-ahead) while
-          // the event loop keeps processing other events. The signal lets stop()
-          // cancel a pending read-ahead so no timer outlives the stream.
-          inFlight.push(
-            this.respondToFetch(session, ringBuffer, format, startByte, bytesCount, abortController.signal),
-          );
+          // the event loop keeps processing other events. If stop() begins first,
+          // it settles this pending range itself after STT_STOP_LISTEN.
+          const pending: PendingFetch = { startByte, bytesCount, settled: false };
+          pendingFetches.add(pending);
+          void this.respondToFetch(
+            session,
+            ringBuffer,
+            format,
+            startByte,
+            bytesCount,
+            abortController.signal,
+            pending,
+            () => stopping,
+          ).finally(() => {
+            if (pending.settled) pendingFetches.delete(pending);
+          });
         }
       } else if (event.event_type === 'STT_OUTPUT_TEXT') {
         const payload = (event.payload ?? {}) as { message_id?: unknown; content?: unknown };
@@ -110,6 +192,7 @@ export class AudioStreamingService {
           log.error('onTranscript handler threw:', err);
           options.onError?.(err instanceof Error ? err : new Error(String(err)));
         }
+        noteTranscriptDuringGrace();
       } else if (
         event.event_type === 'STT_SPEECH_STARTED' ||
         event.event_type === 'STT_SPEECH_STOPPED'
@@ -156,19 +239,26 @@ export class AudioStreamingService {
       stop: async () => {
         if (stopped) return;
         stopped = true;
+        stopping = true;
         try {
           await session.sendEvent({ event_type: 'STT_STOP_LISTEN', status: 'NEW', payload: {} });
-          // Drain in-flight fetch responders within a bounded grace period — the
-          // engine exits its loop only after the outstanding chunk is delivered.
-          await Promise.race([
-            Promise.allSettled(inFlight),
-            new Promise<void>((resolve) => setTimeout(resolve, STOP_DRAIN_MS)),
-          ]);
-          // Cancel any still-pending read-ahead responder so no timer survives.
-          abortController.abort();
         } catch (err) {
           log.warn('Failed to send STT_STOP_LISTEN:', err);
+        }
+        try {
+          // Settle every pending fetch immediately with whatever the buffer
+          // holds (padded to bytes_count with silence) so the engine's stop
+          // completes without waiting for its three-second fetch timeout.
+          await this.settlePendingFetches(session, ringBuffer, format, pendingFetches);
+          // Keep the subscription/session open for the engine's final
+          // transcript: up to 3 s from now, or 150 ms after the first one.
+          await waitForTranscriptGrace();
         } finally {
+          while (graceTasks.size > 0) {
+            await Promise.allSettled(Array.from(graceTasks));
+          }
+          // Cancel any still-waiting read-ahead now that its fetch is answered.
+          abortController.abort();
           onStateChange('ended');
           unsubscribe();
           await session.disconnect();
@@ -184,26 +274,102 @@ export class AudioStreamingService {
     format: AudioFormat,
     startByte: number,
     bytesCount: number,
-    signal?: AbortSignal,
+    signal: AbortSignal | undefined,
+    pending: PendingFetch,
+    isStopping: () => boolean,
   ): Promise<void> {
+    let chunk: Uint8Array;
     try {
-      const chunk = await ringBuffer.fetchSlice(startByte, bytesCount, signal);
-      // A range that was already dropped is irrecoverable — don't answer empty.
-      if (chunk.length === 0) return;
-      const audioBytes = Buffer.from(chunk).toString('base64');
-      await session.sendEvent({
-        event_type: 'STT_FETCH_MICROPHONE_RESULT',
-        status: 'NEW',
-        payload: {
-          audio_bytes: audioBytes,
-          channels: format.channels,
-          bit_depth: format.bitDepth,
-          sample_rate: format.sampleRate,
-        },
-      });
+      chunk = await ringBuffer.fetchSlice(startByte, bytesCount, signal);
+    } catch (err) {
+      if (pending.settled || signal?.aborted || isStopping()) return;
+      pending.settled = true;
+      log.error('Failed to answer STT_FETCH_MICROPHONE:', err);
+      return;
+    }
+
+    if (pending.settled) return;
+    // stop() settles pending fetches itself, after STT_STOP_LISTEN.
+    if (isStopping()) return;
+    // A range that was already dropped is irrecoverable — don't answer empty
+    // in the waiting path (stop() is the one place a silence reply is sent).
+    if (chunk.length === 0) {
+      pending.settled = true;
+      return;
+    }
+
+    pending.settled = true;
+    try {
+      await this.sendFetchResult(session, format, chunk);
     } catch (err) {
       log.error('Failed to answer STT_FETCH_MICROPHONE:', err);
     }
+  }
+
+  /** Settle pending fetches on stop with available bytes padded with silence. */
+  private async settlePendingFetches(
+    session: ModuleTestSession,
+    ringBuffer: AudioRingBuffer,
+    format: AudioFormat,
+    pendingFetches: Set<PendingFetch>,
+  ): Promise<void> {
+    for (const pending of Array.from(pendingFetches)) {
+      if (pending.settled) {
+        pendingFetches.delete(pending);
+        continue;
+      }
+      pending.settled = true;
+      pendingFetches.delete(pending);
+      await this.answerFetchFromBuffer(
+        session,
+        ringBuffer,
+        format,
+        pending.startByte,
+        pending.bytesCount,
+      );
+    }
+  }
+
+  /** Immediately answer a fetch during stop with available bytes + silence. */
+  private async answerFetchFromBuffer(
+    session: ModuleTestSession,
+    ringBuffer: AudioRingBuffer,
+    format: AudioFormat,
+    startByte: number,
+    bytesCount: number,
+  ): Promise<void> {
+    const available = ringBuffer.readAvailable(startByte, bytesCount);
+    const chunk = this.padWithSilence(available, bytesCount);
+    try {
+      await this.sendFetchResult(session, format, chunk);
+    } catch (err) {
+      log.error('Failed to answer STT_FETCH_MICROPHONE on stop:', err);
+    }
+  }
+
+  private padWithSilence(chunk: Uint8Array, bytesCount: number): Uint8Array {
+    if (chunk.length === bytesCount) return chunk;
+    const padded = new Uint8Array(bytesCount);
+    padded.set(chunk.subarray(0, Math.min(chunk.length, bytesCount)), 0);
+    return padded;
+  }
+
+  private async sendFetchResult(
+    session: ModuleTestSession,
+    format: AudioFormat,
+    chunk: Uint8Array,
+  ): Promise<void> {
+    const audioBytes = Buffer.from(chunk).toString('base64');
+    await session.sendEvent({
+      event_type: 'STT_FETCH_MICROPHONE_RESULT',
+      status: 'NEW',
+      payload: {
+        audio_bytes: audioBytes,
+        channels: format.channels,
+        bit_depth: format.bitDepth,
+        sample_rate: format.sampleRate,
+      },
+    });
   }
 }
 

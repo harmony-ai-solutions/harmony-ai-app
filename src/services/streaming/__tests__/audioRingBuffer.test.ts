@@ -43,6 +43,14 @@ describe('AudioRingBuffer — append + slice correctness', () => {
     const slice = await rb.fetchSlice(0, 2);
     expect(Array.from(slice)).toEqual([]);
   });
+
+  it('reads only currently available bytes without waiting for read-ahead', () => {
+    const rb = makeBuffer();
+    rb.append(new Uint8Array([1, 2, 3]));
+    expect(Array.from(rb.readAvailable(0, 2))).toEqual([1, 2]);
+    expect(Array.from(rb.readAvailable(2, 4))).toEqual([3]);
+    expect(Array.from(rb.readAvailable(10, 2))).toEqual([]);
+  });
 });
 
 describe('AudioRingBuffer — read-ahead wait (non-blocking)', () => {

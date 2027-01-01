@@ -85,6 +85,10 @@ import { CallModeAutoPlayer } from '../services/callModeAutoPlay';
 import { CallModeOpenMic, type CallPhrase } from '../services/callModeOpenMic';
 import { loadDevCallMicFeed } from '../services/devCallMicFeed';
 import { ensureCallMicPermission } from '../services/callModeMicPermission';
+import {
+  enterCallAudioSession,
+  leaveCallAudioSession,
+} from '../services/callAudioSession';
 import { resolveEntityVadProvider } from '../services/voiceInput/entityVadProvider';
 import {
   downloadLocalVadModel,
@@ -960,6 +964,28 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
       (EntitySessionService as any).setCallModeActive?.(avatarEntityId, false);
     };
   }, [avatarMode, avatarEntityId]);
+
+  // Call-mode audio session (realtime-stage 2-1b): enter on fullscreen and
+  // leave on exit/unmount. Android sets MODE_IN_COMMUNICATION + pins the
+  // communication device and switches the recorder source to
+  // VOICE_COMMUNICATION; iOS re-asserts playAndRecord/defaultToSpeaker/
+  // allowBluetooth. Leaving restores the saved mode/source and clears route.
+  useEffect(() => {
+    if (avatarMode !== 'fullscreen') return undefined;
+    const bluetoothRationale = {
+      title: tRef.current('callBluetoothPermissionTitle'),
+      message: tRef.current('callBluetoothPermissionMessage'),
+      buttonPositive: tRef.current('callBluetoothPermissionAllow'),
+    };
+    void enterCallAudioSession({ bluetoothRationale }).catch(error =>
+      log.warn('Call-mode audio session enter failed:', error),
+    );
+    return () => {
+      void leaveCallAudioSession().catch(error =>
+        log.warn('Call-mode audio session leave failed:', error),
+      );
+    };
+  }, [avatarMode]);
 
   // Queue only NEW partner audible messages that arrive while call mode is open.
   // On entering call mode (or while the initial window is still loading) the

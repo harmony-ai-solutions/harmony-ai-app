@@ -16,10 +16,46 @@ export interface RecordingResult {
   duration: number; // seconds
 }
 
+/** Android MediaRecorder.AudioSource values used by the recorder. */
+export const ANDROID_AUDIO_SOURCE_VOICE_RECOGNITION = 6;
+export const ANDROID_AUDIO_SOURCE_VOICE_COMMUNICATION = 7;
+
 export class AudioRecorder {
   private isRecording: boolean = false;
   private isInitialized: boolean = false;
   private startTime: number = 0;
+  /** Android source the recorder should use next (voice notes = 6, call mode = 7). */
+  private androidAudioSource: number = ANDROID_AUDIO_SOURCE_VOICE_RECOGNITION;
+  /** Android source the live native AudioRecord was constructed with, if any. */
+  private initializedAudioSource: number | null = null;
+
+  /**
+   * Follow call mode on Android only: call-mode capture uses
+   * VOICE_COMMUNICATION, then the source returns to VOICE_RECOGNITION so the
+   * voice-note path is unchanged after a call. On iOS this is a no-op.
+   *
+   * The native AudioRecord is constructed inside init(), so a source change
+   * marks the recorder for one re-init on the next start (or, if a recording
+   * is still running, after it stops). The capture path itself is untouched.
+   */
+  setAndroidAudioSource(source: number): void {
+    if (Platform.OS !== 'android') return;
+    const next =
+      source === ANDROID_AUDIO_SOURCE_VOICE_COMMUNICATION
+        ? ANDROID_AUDIO_SOURCE_VOICE_COMMUNICATION
+        : ANDROID_AUDIO_SOURCE_VOICE_RECOGNITION;
+    if (this.androidAudioSource === next) return;
+    this.androidAudioSource = next;
+    if (this.isRecording) return;
+    // If we already have a native instance built for this source, reuse it;
+    // otherwise the next start must re-init with the new source.
+    this.isInitialized = this.initializedAudioSource === next;
+  }
+
+  /** Current Android audio source selection (diagnostics/tests). */
+  getAndroidAudioSource(): number {
+    return this.androidAudioSource;
+  }
 
   /**
    * Check if audio recording permission is granted
@@ -60,21 +96,25 @@ export class AudioRecorder {
       throw new Error('RECORD_AUDIO permission is required to record audio');
     }
 
+    const audioSource =
+      Platform.OS === 'android' ? this.androidAudioSource : undefined;
     const options = {
       sampleRate: 16000,
       channels: 1,
       bitsPerSample: 16,
-      audioSource: Platform.OS === 'android' ? 6 : undefined, // Voice recognition (Android)
+      audioSource,
       wavFile: 'temp_recording.wav'
     };
 
     try {
       AudioRecord.init(options);
       this.isInitialized = true;
-      log.info('Audio recorder initialized');
+      this.initializedAudioSource = audioSource ?? null;
+      log.info(`Audio recorder initialized (source=${audioSource ?? 'default'})`);
     } catch (initError: any) {
       // Reset state so a subsequent attempt will retry init
       this.isInitialized = false;
+      this.initializedAudioSource = null;
       log.error('AudioRecord.init() failed:', initError);
       throw new Error(`Failed to initialize audio recorder: ${initError?.message || initError}`);
     }
@@ -111,6 +151,7 @@ export class AudioRecorder {
       // (every call hit the "Already recording" guard).
       this.isRecording = false;
       this.isInitialized = false; // Force re-init on next attempt
+      this.initializedAudioSource = null;
       log.error('AudioRecord.start() failed:', startError);
       throw new Error(`Failed to start recording: ${startError?.message || startError}`);
     }
@@ -128,11 +169,23 @@ export class AudioRecorder {
       const audioFile = await AudioRecord.stop();
       this.isRecording = false;
 
+      // If the source changed while this recording was in progress (call mode
+      // entered/left mid-recording), the native instance is stale for the next
+      // start and must be re-initialized with the desired source.
+      if (
+        Platform.OS === 'android' &&
+        this.initializedAudioSource !== this.androidAudioSource
+      ) {
+        this.isInitialized = false;
+        this.initializedAudioSource = null;
+      }
+
       const duration = (Date.now() - this.startTime) / 1000;
 
       if (!audioFile) {
         log.warn('AudioRecord.stop() returned empty path');
         this.isInitialized = false; // Force re-init on next attempt
+        this.initializedAudioSource = null;
         throw new Error('No audio file produced');
       }
 
@@ -162,6 +215,7 @@ export class AudioRecorder {
       // Ensure clean state even on failure
       this.isRecording = false;
       this.isInitialized = false; // Force re-init on next attempt
+      this.initializedAudioSource = null;
       log.error('stopRecording failed:', error);
       throw error;
     }

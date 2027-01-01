@@ -174,6 +174,19 @@ describe('AudioPlayer.playAudio / loadAudioForMessage — file-based playback', 
     player = new AudioPlayer();
   });
 
+  it('configures the shared iOS playAndRecord call session shape at setup', async () => {
+    await player.initialize();
+
+    expect(mockTrackPlayer.setupPlayer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        autoHandleInterruptions: true,
+        iosCategory: 'playAndRecord',
+        iosCategoryMode: 'default',
+        iosCategoryOptions: ['defaultToSpeaker', 'allowBluetooth'],
+      }),
+    );
+  });
+
   it('writes WAV bytes under a .wav name and hands TrackPlayer a file:// URL', async () => {
     const fixture = makeWavFixture({ durationSeconds: 1 });
 

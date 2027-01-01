@@ -12,6 +12,7 @@ export enum PermissionResult {
 export const PERMISSIONS = {
   RECORD_AUDIO: 'android.permission.RECORD_AUDIO' as const,
   CAMERA: 'android.permission.CAMERA' as const,
+  BLUETOOTH_CONNECT: 'android.permission.BLUETOOTH_CONNECT' as const,
 } as const;
 
 /** Android permission rationale copy (shown by PermissionsAndroid when applicable). */

@@ -263,6 +263,50 @@ describe('CallModeOpenMic', () => {
     expect(h.handle.stop).toHaveBeenCalledTimes(1);
   });
 
+  it('sends a final phrase whose transcript arrives while handle.stop() is in its grace', async () => {
+    const h = makeHarness();
+    let resolveHandleStop!: () => void;
+    h.handle.stop.mockImplementation(
+      () =>
+        new Promise<void>(resolve => {
+          resolveHandleStop = resolve;
+        }),
+    );
+
+    await h.controller.start();
+    const opts = h.streamOptions!;
+    h.emitPcm(makePcmChunk(500));
+    opts.onVoiceActivity?.(true, 1000);
+
+    const stopPromise = h.controller.stop();
+    await flushMicrotasks();
+    expect(h.handle.stop).toHaveBeenCalledTimes(1);
+
+    // Engine's stop grace closes the open phrase and delivers its transcript
+    // while CallModeOpenMic still awaits handle.stop().
+    opts.onVoiceActivity?.(false, 1600);
+    opts.onTranscript?.({ text: 'final words', messageId: 'final-1' });
+    await flushMicrotasks();
+
+    expect(h.sendPhrase).toHaveBeenCalledTimes(1);
+    const phrase = h.sendPhrase.mock.calls[0][0] as CallPhrase;
+    expect(phrase.text).toBe('final words');
+    expect(phrase.messageId).toBe('final-1');
+    expect(phrase.phraseDurationMs).toBe(600);
+    expect(phrase.mimeType).toBe('audio/wav');
+    const parsed = parseWavPcmBase64(phrase.audioBase64);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.pcm.byteLength).toBeGreaterThan(0);
+
+    resolveHandleStop();
+    await stopPromise;
+    await h.controller.flushSends();
+    expect(h.controller.getStats()).toEqual({
+      phrasesSent: 1,
+      shortPhrasesDropped: 0,
+    });
+  });
+
   it('stops a stream that resolves after stop was requested', async () => {
     let resolveStream!: (handle: any) => void;
     const handle = {

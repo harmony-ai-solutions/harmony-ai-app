@@ -8,6 +8,7 @@
  * suspended/closed (no stuck typing bubble).
  */
 import React from 'react';
+import { NativeModules } from 'react-native';
 import { act, fireEvent, render } from '@testing-library/react-native';
 import { ChatDetailScreen } from '../ChatDetailScreen';
 import EntitySessionService from '../../services/EntitySessionService';
@@ -16,6 +17,7 @@ import AudioRecorder from '../../services/AudioRecorder';
 import { startAudioStream } from '../../services/streaming/streamingService';
 import { loadDevCallMicFeed } from '../../services/devCallMicFeed';
 import { resetCallMicPrefsForTests } from '../../services/callModeMicPrefs';
+import { resetCallAudioSessionForTests } from '../../services/callAudioSession';
 import {
   resetLocalVadModelServiceForTests,
   setLocalVadModelClientForTests,
@@ -308,6 +310,8 @@ jest.mock('../../services/streaming/streamingService', () => ({
 
 jest.mock('../../services/AudioRecorder', () => ({
   __esModule: true,
+  ANDROID_AUDIO_SOURCE_VOICE_RECOGNITION: 6,
+  ANDROID_AUDIO_SOURCE_VOICE_COMMUNICATION: 7,
   default: {
     startRecording: jest.fn(async () => undefined),
     stopRecording: jest.fn(async () => ({
@@ -317,6 +321,7 @@ jest.mock('../../services/AudioRecorder', () => ({
     })),
     subscribeLivePcm: jest.fn(() => () => undefined),
     getRecordingStatus: jest.fn(() => false),
+    setAndroidAudioSource: jest.fn(),
   },
 }));
 
@@ -1076,12 +1081,17 @@ describe('ChatDetailScreen — call mode open microphone (task 2-1)', () => {
     mockGetEntityModuleMapping.mockResolvedValue(null);
     mockGetSTTConfig.mockReset();
     mockGetSTTConfig.mockResolvedValue(null);
+
+    resetCallAudioSessionForTests();
+    delete (NativeModules as Record<string, unknown>).CallAudio;
   });
 
   afterEach(() => {
     resetAvatarStageStore();
     resetCallMicPrefsForTests();
     resetLocalVadModelServiceForTests();
+    resetCallAudioSessionForTests();
+    delete (NativeModules as Record<string, unknown>).CallAudio;
   });
 
   it('opens the stream with the phone device type while call mode is open and stops it on close', async () => {
@@ -1116,6 +1126,37 @@ describe('ChatDetailScreen — call mode open microphone (task 2-1)', () => {
     expect(streamHandles[0].stop).toHaveBeenCalledTimes(1);
     expect(mockStopRecorder).toHaveBeenCalledTimes(1);
     expect(mockSetCallModeActive).toHaveBeenCalledWith(partnerEntityId, false);
+    await utils.unmount();
+  });
+
+  it('enters the call audio session on entering call mode and restores it on exit', async () => {
+    const mockSetAndroidSource = (AudioRecorder as any).setAndroidAudioSource as jest.Mock;
+    const enter = jest.fn().mockResolvedValue({ route: 'speaker', aecAvailable: true });
+    const leave = jest.fn().mockResolvedValue({ left: true });
+    (NativeModules as Record<string, unknown>).CallAudio = {
+      enterCallMode: enter,
+      leaveCallMode: leave,
+    };
+
+    const utils = await renderScreen();
+    expect(enter).not.toHaveBeenCalled();
+
+    await act(async () => {
+      setStageMode('fullscreen');
+    });
+    await flush();
+    await flush();
+
+    expect(enter).toHaveBeenCalledTimes(1);
+    expect(mockSetAndroidSource).toHaveBeenCalledWith(7);
+
+    await act(async () => {
+      setStageMode('chat-only');
+    });
+    await flush();
+
+    expect(leave).toHaveBeenCalledTimes(1);
+    expect(mockSetAndroidSource).toHaveBeenLastCalledWith(6);
     await utils.unmount();
   });
 

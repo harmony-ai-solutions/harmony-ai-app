@@ -49,6 +49,11 @@ import TrackPlayer, {
   Track,
   PlaybackState,
 } from 'react-native-track-player';
+import type {
+  IOSCategory,
+  IOSCategoryMode,
+  IOSCategoryOptions,
+} from 'react-native-track-player';
 
 import { parseBuffer } from 'music-metadata';
 import { Buffer } from 'buffer';
@@ -320,6 +325,19 @@ export class AudioPlayer {
     try {
       await TrackPlayer.setupPlayer({
         autoHandleInterruptions: true,
+        // Shared iOS session shape for call mode (realtime-stage 2-1b, D330):
+        // playAndRecord + speaker default + Bluetooth HFP (no A2DP, no
+        // voiceChat). Set once here because TrackPlayer has no runtime
+        // category setter and re-asserts this shape on every play/pause.
+        // Type-only enum casts keep partial jest mocks (which do not export
+        // the RNTP enums) working at runtime; the values are RNTP's exact
+        // IOSCategory/IOSCategoryMode/IOSCategoryOptions string values.
+        iosCategory: 'playAndRecord' as unknown as IOSCategory,
+        iosCategoryMode: 'default' as unknown as IOSCategoryMode,
+        iosCategoryOptions: [
+          'defaultToSpeaker',
+          'allowBluetooth',
+        ] as unknown as IOSCategoryOptions[],
       });
 
       await TrackPlayer.updateOptions({
