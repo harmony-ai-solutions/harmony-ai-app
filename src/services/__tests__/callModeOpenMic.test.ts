@@ -263,6 +263,41 @@ describe('CallModeOpenMic', () => {
     expect(h.handle.stop).toHaveBeenCalledTimes(1);
   });
 
+  it('signals speech suppression on voice activity with short-transition info', async () => {
+    const onSpeechSuppressionChange = jest.fn();
+    const h = makeHarness({ onSpeechSuppressionChange });
+    await h.controller.start();
+    const opts = h.streamOptions!;
+
+    opts.onVoiceActivity?.(true, 1000);
+    opts.onVoiceActivity?.(false, 1600);
+    opts.onVoiceActivity?.(true, 2000);
+    opts.onVoiceActivity?.(false, 2100);
+
+    expect(onSpeechSuppressionChange.mock.calls).toEqual([
+      [true, undefined],
+      [false, { durationMs: 600, shortTransition: false }],
+      [true, undefined],
+      [false, { durationMs: 100, shortTransition: true }],
+    ]);
+  });
+
+  it('does not emit a late suppression release while stopping', async () => {
+    const onSpeechSuppressionChange = jest.fn();
+    const h = makeHarness({ onSpeechSuppressionChange });
+    await h.controller.start();
+    const opts = h.streamOptions!;
+
+    opts.onVoiceActivity?.(true, 1000);
+    expect(onSpeechSuppressionChange).toHaveBeenCalledTimes(1);
+
+    const stopPromise = h.controller.stop();
+    opts.onVoiceActivity?.(false, 1600);
+    await stopPromise;
+
+    expect(onSpeechSuppressionChange).toHaveBeenCalledTimes(1);
+  });
+
   it('sends a final phrase whose transcript arrives while handle.stop() is in its grace', async () => {
     const h = makeHarness();
     let resolveHandleStop!: () => void;

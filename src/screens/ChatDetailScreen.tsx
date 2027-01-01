@@ -648,6 +648,11 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
   );
   const [callTranscriptOpen, setCallTranscriptOpen] = useState(false);
   const [activePlaybackMessageId, setActivePlaybackMessageId] = useState<string | null>(null);
+  const [heldPlaybackMessageIds, setHeldPlaybackMessageIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const avatarModeRef = useRef(avatarMode);
+  avatarModeRef.current = avatarMode;
   const callModeActiveRef = useRef(false);
   const callModeRestoreGenRef = useRef(0);
   const autoPlayerRef = useRef<CallModeAutoPlayer | null>(null);
@@ -901,6 +906,25 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
       onActiveMessageChange: messageId => {
         if (screenMountedRef.current) setActivePlaybackMessageId(messageId);
       },
+      onHeldMessageIdsChange: messageIds => {
+        if (screenMountedRef.current) {
+          setHeldPlaybackMessageIds(new Set(messageIds));
+        }
+      },
+      onMessageHeld: message => {
+        const interactionId = currentInteractionIdRef.current;
+        const speakerId = message.sender_entity_id || chatEntityId || '';
+        if (!interactionId || !speakerId) return;
+        const service = EntitySessionService as any;
+        if (typeof service.sendPlaybackSignal !== 'function') return;
+        void Promise.resolve(
+          service.sendPlaybackSignal(interactionId, speakerId, 'interrupted', {
+            messageId: message.id,
+            state: 'held',
+            playedMs: 0,
+          }),
+        ).catch(error => log.warn('Failed to send held playback signal:', error));
+      },
       onError: (error, message) =>
         log.warn(
           `Call-mode auto-play failed${message ? ` for ${message.id}` : ''}:`,
@@ -946,6 +970,7 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
       callModeAutoPlayArmedRef.current = false;
       autoPlaySeenIdsRef.current = new Set();
       setActivePlaybackMessageId(null);
+      setHeldPlaybackMessageIds(new Set());
       player?.setEnabled(false);
     } else {
       player?.setEnabled(true);
@@ -1765,6 +1790,16 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
       }
     };
 
+    const handlePlayHeld = (
+      receivedInteractionId: string,
+      messageId: string,
+      _entityId: string,
+    ) => {
+      if (receivedInteractionId !== currentInteractionIdRef.current) return;
+      if (!messageId || avatarModeRef.current !== 'fullscreen') return;
+      autoPlayerRef.current?.playHeld(messageId);
+    };
+
     // UX-4-A: the session was suspended/closed (app background teardown,
     // deliberate stop) — a "typing…" bubble left over from before must not
     // stick on screen.
@@ -1777,6 +1812,7 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
 
     EntitySessionService.on('message:received', handleNewMessage);
     EntitySessionService.on('message:edited', handleIncomingMessageEdit);
+    EntitySessionService.on('playback:play-held', handlePlayHeld);
     EntitySessionService.on('typing:indicator', handleTyping);
     EntitySessionService.on('recording:indicator', handleRecording);
     EntitySessionService.on(
@@ -1789,6 +1825,7 @@ export const ChatDetailScreen: React.FC<Props> = ({ route, navigation }) => {
     return () => {
       EntitySessionService.off('message:received', handleNewMessage);
       EntitySessionService.off('message:edited', handleIncomingMessageEdit);
+      EntitySessionService.off('playback:play-held', handlePlayHeld);
       EntitySessionService.off('typing:indicator', handleTyping);
       EntitySessionService.off('recording:indicator', handleRecording);
       EntitySessionService.off(
@@ -3682,7 +3719,9 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
           onLongPress={handleLongPressMessage}
           onReact={handleReactToMessage}
           forceShowTranscription={
-            avatarMode === 'fullscreen' && activePlaybackMessageId === item.id
+            avatarMode === 'fullscreen' &&
+            (activePlaybackMessageId === item.id ||
+              heldPlaybackMessageIds.has(item.id))
           }
           theme={theme!}
         />
@@ -3712,6 +3751,7 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
       handleBubbleImagePress,
       avatarMode,
       activePlaybackMessageId,
+      heldPlaybackMessageIds,
     ],
   );
 
@@ -3759,6 +3799,11 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
     callMicControllerRef.current = null;
     if (screenMountedRef.current) setCallMicActive(false);
     if (!controller) return;
+    // Muting while the detector says the user speaks: lift suppression
+    // immediately (leaving call mode instead disables/clears the auto-player).
+    if (screenMountedRef.current && avatarModeRef.current === 'fullscreen') {
+      autoPlayerRef.current?.setSpeechSuppressed(false, { shortTransition: true });
+    }
     try {
       await controller.stop();
     } catch (error) {
@@ -3890,6 +3935,11 @@ const isOwn = !isPartnerMessage(item, ownEntityId);
             if (avatarEntityId) {
               avatarStageActions.dispatchStageEvent(avatarEntityId, event);
             }
+          },
+          onSpeechSuppressionChange: (suppressed, info) => {
+            if (token !== callMicGenerationRef.current) return;
+            if (!screenMountedRef.current || avatarModeRef.current !== 'fullscreen') return;
+            autoPlayerRef.current?.setSpeechSuppressed(suppressed, info);
           },
           onStateChange: state => {
             if (!cancelled && token === callMicGenerationRef.current) {

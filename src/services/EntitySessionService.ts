@@ -30,6 +30,10 @@ import {
   parseAvatarEngineEvent,
   poseProbeStagePayload,
 } from './avatar/avatarStageEvents';
+import {
+  buildPlaybackInterruptedSignal,
+  type PlaybackInterruptionState,
+} from './playbackSignals';
 import { getEntityAvatarState } from './avatar/avatarService';
 import type { AvatarStateSnapshot, StageEvent } from '@soulbitsai/avatar-stage';
 
@@ -382,6 +386,8 @@ interface EntitySessionEvents {
   'recording:indicator': (interactionId: string, entityId: string, isRecording: boolean) => void;
   'transcription:completed': (interactionId: string, messageId: string, text: string) => void;
   'transcription:failed': (interactionId: string, messageId: string) => void;
+  /** Engine `TTS_PLAY_HELD`: play the named held reply in full. */
+  'playback:play-held': (interactionId: string, messageId: string, entityId: string) => void;
 }
 
 // ============================================================================
@@ -1318,13 +1324,17 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
   }
 
   /**
-   * Tell the engine that a partner utterance's playback started or finished.
+   * Tell the engine that a partner utterance's playback started, finished, or
+   * was interrupted.
    *
    * `TTS_PLAYBACK_DONE` is the plugin protocol's end signal; its payload is the
    * utterance's `audio_file` path (empty string when the engine returned binary
    * audio, where the engine today has no file to clean and ignores it).
    * `TTS_PLAYBACK_STARTED` is the app's start signal; the engine-side receiver
    * is reported as a required engine change (no such event exists yet).
+   * `TTS_PLAYBACK_INTERRUPTED` carries `{message_id, entity_id, played_ms,
+   * state}` with state `held` (never played, 0 ms) or `cut` (stopped at the
+   * player's position).
    *
    * Sent on the SPEAKER entity's connection (where that entity's TTS module is
    * initialized), never on the user's own STT connection. Best-effort caller.
@@ -1332,8 +1342,13 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
   async sendPlaybackSignal(
     interactionId: string,
     entityId: string,
-    signal: 'started' | 'done',
-    info: { messageId?: string | null; durationSeconds?: number | null } = {},
+    signal: 'started' | 'done' | 'interrupted',
+    info: {
+      messageId?: string | null;
+      durationSeconds?: number | null;
+      state?: PlaybackInterruptionState;
+      playedMs?: number | null;
+    } = {},
   ): Promise<void> {
     const session = this.sessions.get(interactionId);
     if (!session) {
@@ -1350,16 +1365,36 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
 
     const messageId = info.messageId ?? null;
     const audioFile = messageId ? this.messageAudioFiles.get(messageId) ?? '' : '';
-    const eventType = signal === 'started' ? 'TTS_PLAYBACK_STARTED' : 'TTS_PLAYBACK_DONE';
-    const payload =
-      signal === 'done'
-        ? audioFile
-        : {
-            message_id: messageId,
-            entity_id: speakerId,
-            duration_seconds:
-              typeof info.durationSeconds === 'number' ? info.durationSeconds : null,
-          };
+    const eventType =
+      signal === 'started'
+        ? 'TTS_PLAYBACK_STARTED'
+        : signal === 'interrupted'
+          ? 'TTS_PLAYBACK_INTERRUPTED'
+          : 'TTS_PLAYBACK_DONE';
+    let payload: unknown;
+    if (signal === 'done') {
+      payload = audioFile;
+    } else if (signal === 'started') {
+      payload = {
+        message_id: messageId,
+        entity_id: speakerId,
+        duration_seconds:
+          typeof info.durationSeconds === 'number' ? info.durationSeconds : null,
+      };
+    } else {
+      payload = buildPlaybackInterruptedSignal(
+        messageId,
+        speakerId,
+        info.state ?? 'held',
+        typeof info.playedMs === 'number' ? info.playedMs : 0,
+      );
+      if (!payload) {
+        log.warn(
+          `Cannot send interrupted playback signal without message_id/entity for interaction ${interactionId}`,
+        );
+        return;
+      }
+    }
 
     await this.connectionManager.sendEvent(connectionId, {
       event_id: this.generateEventId(),
@@ -2686,6 +2721,25 @@ export class EntitySessionService extends EventEmitter<EntitySessionEvents> {
         await this.handleIncomingMessageEdit(interactionSession, interactionId, event);
         await this.handleAvatarEngineEvent(entityId, event, connectionId);
         break;
+
+      case 'TTS_PLAY_HELD': {
+        // Backchannel gate: the engine names a held reply to play in full.
+        if (event.status && event.status !== 'NEW') break;
+        const messageId =
+          typeof event.payload?.message_id === 'string' ? event.payload.message_id : '';
+        if (!messageId) {
+          log.warn(
+            `Received TTS_PLAY_HELD without message_id in interaction ${interactionId}, event_id: ${event.event_id}`,
+          );
+          break;
+        }
+        const heldEntityId =
+          typeof event.payload?.entity_id === 'string' && event.payload.entity_id !== ''
+            ? event.payload.entity_id
+            : entityId;
+        this.emit('playback:play-held', interactionId, messageId, heldEntityId);
+        break;
+      }
 
       case 'TYPING_INDICATOR':
         // Handle typing indicator

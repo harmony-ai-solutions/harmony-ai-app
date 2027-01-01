@@ -221,6 +221,31 @@ describe('EntitySessionService — connection-exact routing (recreation hijack)'
     expect(received.mock.calls[0][0]).toBe(only.interactionId);
   });
 
+  it('routes TTS_PLAY_HELD to playback:play-held for the named held reply', async () => {
+    const svc = EntitySessionService.getInstance();
+
+    const session = await svc.startInteractionSession('user', ['Isabella 2', 'user']);
+    const playHeld = jest.fn();
+    svc.on('playback:play-held', playHeld);
+
+    await (svc as any).handleEntityEvent(
+      'Isabella 2',
+      {
+        event_type: 'TTS_PLAY_HELD',
+        status: 'NEW',
+        event_id: 'evt-play-held-1',
+        payload: { message_id: 'msg-held-1', entity_id: 'Isabella 2' },
+      },
+      session.connections.get('Isabella 2')!.connectionId,
+    );
+
+    expect(playHeld).toHaveBeenCalledWith(
+      session.interactionId,
+      'msg-held-1',
+      'Isabella 2',
+    );
+  });
+
   it('drops events whose delivering connection belongs to no live session (stale socket)', async () => {
     const svc = EntitySessionService.getInstance();
 
@@ -358,6 +383,61 @@ describe('EntitySessionService — playback signals', () => {
       expect.objectContaining({
         event_type: 'TTS_PLAYBACK_DONE',
         payload: '',
+      }),
+    );
+  });
+
+  it('sends TTS_PLAYBACK_INTERRUPTED with the exact held/cut payload on the speaker connection', async () => {
+    const svc = EntitySessionService.getInstance();
+    const session = {
+      interactionId: 'ix-play-3',
+      interaction: null,
+      participantIds: ['char-entity', 'user-entity'],
+      ownEntityId: 'user-entity',
+      connections: new Map([
+        ['char-entity', { connectionId: 'entity-char', status: 'active' as const }],
+        ['user-entity', { connectionId: 'entity-user', status: 'active' as const }],
+      ]),
+      pendingTranscriptions: new Map(),
+      replyMode: 'instant',
+      initRetryCount: 0,
+    };
+    (svc as any).sessions.set(session.interactionId, session);
+
+    await svc.sendPlaybackSignal('ix-play-3', 'char-entity', 'interrupted', {
+      messageId: 'msg-held',
+      state: 'held',
+      playedMs: 0,
+    });
+    expect(mockConnectionManager.sendEvent).toHaveBeenLastCalledWith(
+      'entity-char',
+      expect.objectContaining({
+        event_type: 'TTS_PLAYBACK_INTERRUPTED',
+        status: 'NEW',
+        payload: {
+          message_id: 'msg-held',
+          entity_id: 'char-entity',
+          played_ms: 0,
+          state: 'held',
+        },
+      }),
+    );
+
+    await svc.sendPlaybackSignal('ix-play-3', 'char-entity', 'interrupted', {
+      messageId: 'msg-cut',
+      state: 'cut',
+      playedMs: 1234.6,
+    });
+    expect(mockConnectionManager.sendEvent).toHaveBeenLastCalledWith(
+      'entity-char',
+      expect.objectContaining({
+        event_type: 'TTS_PLAYBACK_INTERRUPTED',
+        payload: {
+          message_id: 'msg-cut',
+          entity_id: 'char-entity',
+          played_ms: 1235,
+          state: 'cut',
+        },
       }),
     );
   });

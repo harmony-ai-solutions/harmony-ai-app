@@ -5,7 +5,9 @@
 
 import type { AudioPlaybackEvent } from '../AudioPlayer';
 import {
+  buildPlaybackInterruptedSignal,
   createPlaybackSignalReporter,
+  playbackCutSignalForEvent,
   playbackSignalForEvent,
 } from '../playbackSignals';
 
@@ -68,5 +70,60 @@ describe('playback signals', () => {
     expect(reporter.handle(event())).toBe('started');
     expect(reporter.handle(event({ playing: false, reason: 'stopped' }))).toBe('done');
     expect(send.mock.calls.map(call => call[0])).toEqual(['started', 'done']);
+  });
+
+  it('builds interrupted payloads for held and cut with rounded played_ms', () => {
+    expect(buildPlaybackInterruptedSignal('m1', 'char-entity', 'held')).toEqual({
+      message_id: 'm1',
+      entity_id: 'char-entity',
+      played_ms: 0,
+      state: 'held',
+    });
+    expect(buildPlaybackInterruptedSignal('m1', 'char-entity', 'cut', 1234.6)).toEqual({
+      message_id: 'm1',
+      entity_id: 'char-entity',
+      played_ms: 1235,
+      state: 'cut',
+    });
+    expect(buildPlaybackInterruptedSignal('m1', 'char-entity', 'cut', -5)).toEqual({
+      message_id: 'm1',
+      entity_id: 'char-entity',
+      played_ms: 0,
+      state: 'cut',
+    });
+    expect(buildPlaybackInterruptedSignal('', 'char-entity', 'cut', 100)).toBeNull();
+    expect(buildPlaybackInterruptedSignal('m1', '', 'cut', 100)).toBeNull();
+  });
+
+  it('builds the cut signal from a stopped partner playback event at the player position', () => {
+    expect(
+      playbackCutSignalForEvent(
+        event({ playing: false, reason: 'stopped' }),
+        2.345,
+      ),
+    ).toEqual({
+      message_id: 'm1',
+      entity_id: 'char-entity',
+      played_ms: 2345,
+      state: 'cut',
+    });
+    expect(
+      playbackCutSignalForEvent(event({ playing: false, reason: 'ended' }), 2),
+    ).toBeNull();
+    expect(
+      playbackCutSignalForEvent(event({ playing: true, reason: 'playing' }), 2),
+    ).toBeNull();
+    expect(
+      playbackCutSignalForEvent(
+        event({ playing: false, reason: 'stopped', drivesAvatar: false }),
+        2,
+      ),
+    ).toBeNull();
+    expect(
+      playbackCutSignalForEvent(
+        event({ playing: false, reason: 'stopped', messageId: null }),
+        2,
+      ),
+    ).toBeNull();
   });
 });

@@ -123,7 +123,10 @@ describe('engine contract — version gate', () => {
     // 1.23.0 adds the local speech model status/download endpoints the app's
     // local VAD gate calls, so 1.22.0 artifacts are too old.
     expect(checkContractVersion('1.22.0').ok).toBe(false);
-    expect(checkContractVersion('1.23.0').ok).toBe(true);
+    // 1.24.0 adds the conversation-message playback interruption record
+    // (`playback_state`, `played_ms`), so 1.23.0 artifacts lack those fields.
+    expect(checkContractVersion('1.23.0').ok).toBe(false);
+    expect(checkContractVersion('1.24.0').ok).toBe(true);
     expect(checkContractVersion('1.6.0').ok).toBe(false);
     expect(checkContractVersion('1.5.0').ok).toBe(false);
     expect(checkContractVersion('1.4.0').ok).toBe(false);
@@ -149,6 +152,10 @@ describe('engine contract — mapper conformance against shared fixtures', () =>
     expect(mapped.created_at).toBeInstanceOf(Date);
     expect(mapped.created_at.toISOString()).toBe('2026-10-12T09:00:00.000Z');
     expect(mapped.deleted_at).toBeNull();
+    expect(conversationMessageFixture.playback_state).toBeNull();
+    expect(conversationMessageFixture.played_ms).toBeNull();
+    expect(mapped.playback_state).toBeNull();
+    expect(mapped.played_ms).toBeNull();
   });
 
   it('interaction maps every field', () => {

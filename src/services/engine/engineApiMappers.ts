@@ -88,6 +88,8 @@ export function mapConversationMessage(dto: ConversationMessageDto): Conversatio
     edit_of_message_id: dto.edit_of_message_id ?? null,
     reactions_json: dto.reactions_json ?? null,
     reply_to_message_id: dto.reply_to_message_id ?? null,
+    playback_state: dto.playback_state ?? null,
+    played_ms: dto.played_ms ?? null,
     is_pinned: dto.is_pinned ?? false,
     is_read: dto.is_read ?? false,
     created_at: toDate(dto.created_at),

@@ -70,6 +70,12 @@ export interface CallModeDevFeed {
   start(onPcm: (pcm: Uint8Array) => void): (() => void) | Promise<() => void>;
 }
 
+export interface SpeechSuppressionInfo {
+  durationMs: number;
+  /** True when the transition is shorter than the phrase threshold. */
+  shortTransition: boolean;
+}
+
 export interface CallModeOpenMicDeps {
   entityId: string;
   startStream: (options: StartAudioStreamOptions) => Promise<AudioStreamHandle>;
@@ -82,6 +88,11 @@ export interface CallModeOpenMicDeps {
   dispatchStageEvent?: (event: StageEvent) => void;
   onStateChange?: (state: CallModeOpenMicState) => void;
   onShortPhraseDropped?: (durationMs: number, transcript: StreamTranscript) => void;
+  /** Detector speech starts suppress playback; speech stops lift it. */
+  onSpeechSuppressionChange?: (
+    suppressed: boolean,
+    info?: SpeechSuppressionInfo,
+  ) => void;
   onError?: (error: Error, phase: 'stream' | 'recorder' | 'send' | 'devFeed') => void;
   format?: AudioFormat;
   now?: () => number;
@@ -119,6 +130,7 @@ export class CallModeOpenMic {
   private cleanupSource: (() => void) | null = null;
   private sourceKind: 'mic' | 'dev' | null = null;
   private stageListening = false;
+  private speechSuppressed = false;
 
   private voiceStartedAt: number | null = null;
   private activePhraseChunks: Uint8Array[] = [];
@@ -320,6 +332,25 @@ export class CallModeOpenMic {
     this.recentBytes = 0;
     this.completedPhrases = [];
     this.seenTranscriptIds.clear();
+    this.speechSuppressed = false;
+  }
+
+  private updateSpeechSuppression(
+    suppressed: boolean,
+    info?: SpeechSuppressionInfo,
+  ): void {
+    // Detector events during stop grace still complete a final phrase, but
+    // must not release/alter suppression after the call is being torn down.
+    if (this.state === 'stopping' || this.state === 'idle' || this.state === 'error') {
+      return;
+    }
+    if (this.speechSuppressed === suppressed) return;
+    this.speechSuppressed = suppressed;
+    try {
+      this.deps.onSpeechSuppressionChange?.(suppressed, info);
+    } catch (error) {
+      log.warn('Speech suppression handler failed:', error);
+    }
   }
 
   private setState(next: CallModeOpenMicState): void {
@@ -387,6 +418,7 @@ export class CallModeOpenMic {
       // Include the recent pre-roll because the detector reports speech one
       // analysis chunk after the audio was fed.
       this.activePhraseChunks = this.recentChunks.slice();
+      this.updateSpeechSuppression(true);
       this.dispatchStage('STT_SPEECH_STARTED');
       return;
     }
@@ -397,6 +429,10 @@ export class CallModeOpenMic {
     this.completedPhrases.push({ durationMs, pcm });
     this.voiceStartedAt = null;
     this.activePhraseChunks = [];
+    this.updateSpeechSuppression(false, {
+      durationMs,
+      shortTransition: durationMs < MIN_PHRASE_DURATION_MS,
+    });
     this.dispatchStage('STT_SPEECH_STOPPED');
   }
 

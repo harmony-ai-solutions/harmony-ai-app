@@ -81,7 +81,7 @@ import type { LanSyncPairingPayload, SyncPairingPayload } from '../../sync/syncC
  * otherwise (bumping one side without the other is the deliberate-drift canary
  * the plan asks for).
  */
-export const FIXTURE_CONTRACT_VERSION = '1.23.0';
+export const FIXTURE_CONTRACT_VERSION = '1.24.0';
 
 /** 1.21.0 additions on the library item wire shape. */
 export type AvatarLibraryItemFixture = AvatarLibraryItemDto & {
@@ -121,6 +121,8 @@ export const conversationMessageFixture: ConversationMessageDto = {
   is_edited: false,
   edit_of_message_id: null,
   reply_to_message_id: null,
+  playback_state: null,
+  played_ms: null,
   created_at: CREATED,
   updated_at: UPDATED,
   deleted_at: null,

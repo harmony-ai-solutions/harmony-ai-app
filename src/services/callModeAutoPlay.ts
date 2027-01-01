@@ -20,6 +20,15 @@ export interface AutoPlayMessage {
   [key: string]: unknown;
 }
 
+export interface SpeechSuppressionOptions {
+  /**
+   * True when the detector's speech interval was shorter than the phrase
+   * threshold (a false transition): held replies are released without
+   * supersession so the transition holds nothing.
+   */
+  shortTransition?: boolean;
+}
+
 export interface CallModeAutoPlayerDeps {
   fetchAudio: (message: AutoPlayMessage) => Promise<string | null>;
   isMessageLoaded: (messageId: string) => boolean;
@@ -30,11 +39,26 @@ export interface CallModeAutoPlayerDeps {
   onActiveMessageChange: (messageId: string | null) => void;
   onPlaybackStart?: (message: AutoPlayMessage) => void;
   onPlaybackEnd?: (message: AutoPlayMessage, reason: string) => void;
+  /**
+   * Retained for compatibility; held replies are no longer dismissed with a
+   * `done` signal when another reply plays. Their audio stays on the engine
+   * until the user taps them or `TTS_PLAY_HELD` plays them.
+   */
+  onPlaybackSuperseded?: (message: AutoPlayMessage) => void;
+  /** Called once per message at the moment it is held (interrupted state held). */
+  onMessageHeld?: (message: AutoPlayMessage) => void;
+  /** Current held reply ids (for visible transcript text while held). */
+  onHeldMessageIdsChange?: (messageIds: string[]) => void;
   onError?: (error: unknown, message?: AutoPlayMessage) => void;
 }
 
 export class CallModeAutoPlayer {
   private queue: AutoPlayMessage[] = [];
+  /** Replies that arrived while detector speech was suppressing playback. */
+  private held: AutoPlayMessage[] = [];
+  /** Messages for which the held interruption signal was already emitted. */
+  private heldSignalledIds: Set<string> = new Set();
+  private suppressed = false;
   private active: AutoPlayMessage | null = null;
   private activeStarted = false;
   private enabled = false;
@@ -55,6 +79,9 @@ export class CallModeAutoPlayer {
 
     if (!enabled) {
       this.queue = [];
+      this.clearHeld();
+      this.heldSignalledIds.clear();
+      this.suppressed = false;
       const current = this.active;
       const started = this.activeStarted;
       this.active = null;
@@ -71,14 +98,74 @@ export class CallModeAutoPlayer {
       return;
     }
 
+    this.suppressed = false;
     void this.drain();
   }
 
-  /** Queue one new partner utterance; duplicates of the active/queued item are ignored. */
+  /**
+   * Suppress partner speech while the detector reports user speech. Replies
+   * arriving while suppressed are held (the active playback continues).
+   *
+   * A phrase's speech-stop only lifts suppression: held replies stay held and
+   * nothing plays by itself. A short false transition releases all held replies
+   * in arrival order.
+   */
+  setSpeechSuppressed(
+    suppressed: boolean,
+    options: SpeechSuppressionOptions = {},
+  ): void {
+    if (this.disposed || !this.enabled) return;
+    if (suppressed) {
+      this.suppressed = true;
+      return;
+    }
+    if (!this.suppressed) return;
+    this.suppressed = false;
+    if (options.shortTransition === true) {
+      this.releaseShortTransitionHeld();
+    }
+    void this.drain();
+  }
+
+  isSpeechSuppressed(): boolean {
+    return this.suppressed;
+  }
+
+  /** Current held reply ids, in arrival order. */
+  getHeldMessageIds(): string[] {
+    return this.held.map(message => message.id);
+  }
+
+  /**
+   * Release one named held reply (engine `TTS_PLAY_HELD`): remove it from the
+   * hold and put it at the front of the auto-play queue so it plays in full.
+   */
+  playHeld(messageId: string): boolean {
+    if (this.disposed || !this.enabled || !messageId) return false;
+    const index = this.held.findIndex(message => message.id === messageId);
+    if (index < 0) return false;
+    const [message] = this.held.splice(index, 1);
+    this.notifyHeldChange();
+    this.queue.unshift(message);
+    void this.drain();
+    return true;
+  }
+
+  /** Queue one new partner utterance; duplicates of active/queued/held items are ignored. */
   enqueue(message: AutoPlayMessage): void {
     if (this.disposed || !this.enabled || !message || !message.id) return;
     if (this.active?.id === message.id) return;
     if (this.queue.some(item => item.id === message.id)) return;
+    if (this.held.some(item => item.id === message.id)) return;
+    if (this.suppressed) {
+      this.held.push(message);
+      this.notifyHeldChange();
+      if (!this.heldSignalledIds.has(message.id)) {
+        this.heldSignalledIds.add(message.id);
+        this.deps.onMessageHeld?.(message);
+      }
+      return;
+    }
     this.queue.push(message);
     void this.drain();
   }
@@ -89,6 +176,9 @@ export class CallModeAutoPlayer {
     this.enabled = false;
     this.epoch += 1;
     this.queue = [];
+    this.clearHeld();
+    this.heldSignalledIds.clear();
+    this.suppressed = false;
     this.active = null;
     this.activeStarted = false;
     this.deps.onActiveMessageChange(null);
@@ -96,10 +186,18 @@ export class CallModeAutoPlayer {
   }
 
   private async drain(): Promise<void> {
-    if (this.disposed || !this.enabled || this.draining || this.active) return;
+    if (this.disposed || !this.enabled || this.draining || this.active || this.suppressed) {
+      return;
+    }
     this.draining = true;
     try {
-      while (!this.disposed && this.enabled && !this.active && this.queue.length > 0) {
+      while (
+        !this.disposed &&
+        this.enabled &&
+        !this.suppressed &&
+        !this.active &&
+        this.queue.length > 0
+      ) {
         const message = this.queue.shift()!;
         const epoch = this.epoch;
         this.active = message;
@@ -109,6 +207,10 @@ export class CallModeAutoPlayer {
           let bytes = message.audio_data || null;
           if (!bytes) bytes = await this.deps.fetchAudio(message);
           if (epoch !== this.epoch || !this.enabled || this.disposed) return;
+          if (this.suppressed) {
+            this.requeueUnstarted(message);
+            return;
+          }
           if (!bytes) {
             this.releaseActive();
             continue;
@@ -117,6 +219,10 @@ export class CallModeAutoPlayer {
           if (!this.deps.isMessageLoaded(message.id)) {
             await this.deps.loadAudio(message, bytes);
             if (epoch !== this.epoch || !this.enabled || this.disposed) return;
+            if (this.suppressed) {
+              this.requeueUnstarted(message);
+              return;
+            }
           }
 
           await this.deps.resume();
@@ -134,10 +240,49 @@ export class CallModeAutoPlayer {
       }
     } finally {
       this.draining = false;
-      if (!this.disposed && this.enabled && !this.active && this.queue.length > 0) {
+      if (
+        !this.disposed &&
+        this.enabled &&
+        !this.suppressed &&
+        !this.active &&
+        this.queue.length > 0
+      ) {
         void this.drain();
       }
     }
+  }
+
+  private requeueUnstarted(message: AutoPlayMessage): void {
+    this.queue.unshift(message);
+    this.active = null;
+    this.activeStarted = false;
+  }
+
+  private releaseShortTransitionHeld(): void {
+    if (this.held.length === 0) return;
+    const held = this.held;
+    this.held = [];
+    this.notifyHeldChange();
+    // A false transition holds nothing back: release everything in arrival
+    // order without superseding.
+    this.queue.push(...held);
+  }
+
+  private clearHeld(): void {
+    if (this.held.length === 0) return;
+    this.held = [];
+    this.notifyHeldChange();
+  }
+
+  private removeHeldSilently(messageId: string): void {
+    const index = this.held.findIndex(message => message.id === messageId);
+    if (index < 0) return;
+    this.held.splice(index, 1);
+    this.notifyHeldChange();
+  }
+
+  private notifyHeldChange(): void {
+    this.deps.onHeldMessageIdsChange?.(this.held.map(message => message.id));
   }
 
   private releaseActive(): void {
@@ -147,7 +292,23 @@ export class CallModeAutoPlayer {
   }
 
   private handlePlaybackEvent(event: AudioPlaybackEvent): void {
-    if (this.disposed || !this.enabled || !this.active) return;
+    if (this.disposed || !this.enabled) return;
+
+    // A held bubble played by a tap (or another path) leaves the hold without
+    // a supersession done; its own started/done are reported by the player.
+    if (
+      event.messageId &&
+      (event.kind === 'loaded' ||
+        (event.kind === 'state' &&
+          (event.playing ||
+            event.reason === 'ended' ||
+            event.reason === 'stopped' ||
+            event.reason === 'error')))
+    ) {
+      this.removeHeldSilently(event.messageId);
+    }
+
+    if (!this.active) return;
 
     if (event.kind === 'loaded') {
       if (event.messageId && event.messageId !== this.active.id) {
